@@ -130,8 +130,41 @@ P.modifierProfil = async (id, f = {}) => {
 // Paramètres communs (lecture : tous les actifs ; écriture : administrateur).
 const PARAMS = { agence: 'Point de départ des tournées', page_tournee_url: 'Page publique de la tournée pour Waze',
   objectifs: 'Objectifs mensuels de marge en euros : defaut et par profil', ia: 'Assistant IA : plafond mensuel par personne (quota_mensuel_usd, en dollars)',
-  marge_cible: "Marge visée sur le prix d'achat, en %", questionnaire: "Fiche de prospection : sections et questions (sans les conditions d'affichage)" };
+  marge_cible: "Marge visée sur le prix d'achat, en %", questionnaire: "Fiche de prospection : sections et questions (sans les conditions d'affichage)",
+  logo: 'Logo en tête des documents remis au client : { image: PNG en data URL, 600 x 200 px au plus }',
+  marches: "Appels d'offres : départements suivis sur le BOAMP et dernière recherche" };
 P.param = cle => { const l = St().ligne('parametres', cle); return l && !l.deleted_at ? O.copie(l.valeur) : null; };
+// Logo : PNG redessiné dans l'appli (jamais l'image d'origine, donc ni script SVG ni métadonnées), 400 Ko au plus.
+const LOGO = /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, LOGO_MAX = 400000;
+P.logo = () => { const l = St().ligne('parametres', 'logo'), v = l && !l.deleted_at && l.valeur && typeof l.valeur === 'object' ? l.valeur.image : null;
+  return typeof v === 'string' && v.length <= LOGO_MAX && LOGO.test(v) ? v : null; };
+P.definirLogo = async image => {
+  if (image == null) return ecrireParam('logo', {});
+  if (typeof image !== 'string' || image.length > LOGO_MAX || !LOGO.test(image)) throw erreur('Logo illisible : choisis une image PNG, JPEG, WebP ou SVG.');
+  return ecrireParam('logo', { image, maj: O.jourISO() });
+};
+// Image choisie -> PNG d'au plus 600 x 200 px.
+P.preparerLogo = fichier => new Promise((ok, ko) => {
+  if (!fichier) return ko(erreur('Aucun fichier choisi.'));
+  if (!/^image\/(png|jpeg|webp|gif|svg\+xml)$/.test(fichier.type || '')) return ko(erreur('Choisis une image PNG, JPEG, WebP ou SVG.'));
+  if (fichier.size > 5e6) return ko(erreur('Image trop lourde : 5 Mo au plus.'));
+  const url = URL.createObjectURL(fichier), img = new Image();
+  const fin = () => URL.revokeObjectURL(url);
+  img.onload = () => {
+    try {
+      const w0 = img.naturalWidth || 600, h0 = img.naturalHeight || 200, k = Math.min(1, 600 / w0, 200 / h0), cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(w0 * k)); cv.height = Math.max(1, Math.round(h0 * k));
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      const d = cv.toDataURL('image/png'); fin();
+      if (d.length > LOGO_MAX) return ko(erreur('Logo trop détaillé : essaie une image plus simple.'));
+      ok(d);
+    } catch (e) { fin(); ko(erreur('Image illisible.')); }
+  };
+  img.onerror = () => { fin(); ko(erreur('Image illisible.')); };
+  img.src = url;
+});
+// En-tête des documents remis au client : le logo s'il est réglé ; sinon rien (le cadre « Ta société » reste en démonstration).
+C.logoHTML = () => { const l = P.logo(); return l ? `<img class="logo-doc" src="${l}" alt="">` : C.estDemo() ? '<span class="logo-ste" title="Logo de ta société, réglé dans Administration">Ta société</span>' : ''; };
 const ecrireParam = async (cle, valeur) => {
   exigerAdmin();
   const avant = St().ligne('parametres', cle);
@@ -163,6 +196,75 @@ P.definirAgence = async r => {
   return ecrireParam('agence', { nom: texte(ancien.nom, 80) || 'Agence', adresse: r.type === 'municipality' ? '' : texte(r.adresse, 200) || '',
     cp: texte(r.cp, 10) || '', ville: texte(r.ville, 120) || '', lat, lon });
 };
+
+// ---------- Appels d'offres (administrateur) : import du BOAMP et saisie à la main ----------
+// Paramètre « marches » : { departements: ['88', …], derniere: date ISO, vus, retenus }.
+const deptDuCp = cp => { const s = String(cp || ''); if (/^20\d{3}$/.test(s)) return +s < 20200 ? '2A' : '2B'; return /^97/.test(s) ? s.slice(0, 3) : s.slice(0, 2); };
+P.suiviMarches = () => {
+  const v = objet(P.param('marches')), B = window.Boamp, deps = B ? B.departements(v.departements || []) : [];
+  const derniere = typeof v.derniere === 'string' && !isNaN(Date.parse(v.derniere)) ? v.derniere : null;
+  // Proposés par défaut : le département de l'agence (paramètre, sinon adresse affichée).
+  const cp = objet(P.param('agence')).cp || ((window.D && D.agence && /\b(\d{5})\b/.exec(D.agence.adresse || '')) || [])[1];
+  return { departements: deps, proposes: deps.length || !B ? deps : B.departements(deptDuCp(cp)), derniere,
+    retenus: Number.isFinite(Number(v.retenus)) ? Number(v.retenus) : null };
+};
+const cleMarche = l => `${l.source}|${l.reference}`;
+const MAJ_MARCHE = ['titre', 'acheteur_nom', 'acheteur_siret', 'type_procedure', 'metier', 'date_limite', 'url'];
+// Avis ouverts du BOAMP sur nos métiers : ajoutés, ou mis à jour (rectificatif, date repoussée). Un avis retiré ne revient pas.
+P.importerBoamp = async deps => {
+  exigerAdmin();
+  const B = window.Boamp;
+  if (!B) throw erreur('Recherche BOAMP indisponible.');
+  const d = B.departements(deps);
+  if (!d.length) throw erreur('Indique au moins un département suivi (par exemple 88).', 'departements');
+  let r;
+  try { r = await B.chercher(d); } catch (e) { if (e && e.name === 'AbortError') throw e; throw erreur(e.message); }
+  const connus = new Map(St().toutes('marches').map(l => [cleMarche(l), l]));
+  let nouveaux = 0, maj = 0;
+  for (const l of r.lignes) {
+    const a = connus.get(cleMarche(l));
+    if (!a) { await St().enregistrer('marches', l); nouveaux++; continue; }
+    if (a.deleted_at) continue;
+    const champs = {};
+    MAJ_MARCHE.forEach(k => { if (l[k] == null) return; if (k === 'date_limite' ? Date.parse(a[k]) !== Date.parse(l[k]) : !O.memeValeur(a[k], l[k])) champs[k] = l[k]; });
+    if (Object.keys(champs).length) { await St().enregistrer('marches', { id: a.id, ...champs }); maj++; }
+  }
+  await ecrireParam('marches', { departements: d, derniere: new Date().toISOString(), vus: r.vus, retenus: r.lignes.length });
+  return { vus: r.vus, retenus: r.lignes.length, nouveaux, maj };
+};
+// Avis repéré ailleurs (profil d'acheteur, courrier, relation) : f = { titre, acheteur, date, heure, metier, source, procedure, montant, url, siret, reference }.
+P.ajouterMarche = async f => {
+  exigerAdmin();
+  const titre = texte(f.titre, 500), acheteur = texte(f.acheteur, 200);
+  if (!titre) throw erreur('Objet du marché manquant.', 'titre');
+  if (!acheteur) throw erreur('Acheteur manquant.', 'acheteur');
+  const j = jour(f.date, 'Date limite');
+  if (!j) throw erreur('Date limite de réponse manquante.', 'date');
+  const h = vide(f.heure) ? '12:00' : String(f.heure).trim();
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(h)) throw erreur('Heure limite illisible.', 'heure');
+  const [a, m, jj] = j.split('-').map(Number), [hh, mi] = h.split(':').map(Number), limite = new Date(a, m - 1, jj, hh, mi);
+  if (limite.getTime() <= Date.now()) throw erreur('La date limite est déjà passée.', 'date');
+  let url = null;
+  if (!vide(f.url)) {
+    let u; try { u = new URL(String(f.url).trim()); } catch (e) { throw erreur("Lien de l'avis illisible.", 'url'); }
+    if (u.protocol !== 'https:' || u.username || u.password) throw erreur("Le lien de l'avis doit commencer par https://.", 'url');
+    url = u.href;
+  }
+  const siret = vide(f.siret) ? null : String(f.siret).replace(/\s/g, '');
+  if (siret && !/^\d{14}$/.test(siret)) throw erreur("SIRET de l'acheteur : 14 chiffres.", 'siret');
+  const source = ['profil_acheteur', 'autre'].includes(f.source) ? f.source : 'autre';
+  const reference = texte(f.reference, 60) || 'saisie-' + O.uuid().slice(0, 8);
+  if (St().toutes('marches').some(l => l.source === source && l.reference === reference)) throw erreur('Cette référence est déjà enregistrée.', 'reference');
+  return St().enregistrer('marches', { source, reference, titre, acheteur_nom: acheteur, acheteur_siret: siret, type_procedure: texte(f.procedure, 120),
+    metier: METIERS_BASE.includes(f.metier) ? f.metier : codeMetier(f.metier), date_limite: limite.toISOString(),
+    montant_estime: nombre(f.montant, 'Montant estimé'), url, details: { saisi: true } });
+};
+P.retirerMarche = async id => {
+  exigerAdmin();
+  const l = St().ligne('marches', id);
+  if (!l || l.deleted_at) throw erreur("Appel d'offres introuvable.");
+  return St().supprimer('marches', id);
+};
 // qui : identifiant de profil ou 'defaut' ; montant vide : la clé est retirée.
 P.definirObjectif = async (qui, montant) => {
   exigerAdmin();
@@ -193,18 +295,73 @@ P.serialiserQ = sections => (Array.isArray(sections) ? sections : []).map(s => (
 const sectionsDe = v => { const s = Array.isArray(v) ? v : v && Array.isArray(v.sections) ? v.sections : null;
   return s && s.length && s.every(x => x && typeof x === 'object' && Array.isArray(x.qs)) ? s : null; };
 P.questionnaire = () => sectionsDe(P.param('questionnaire')) || P.serialiserQ(window.Q);
-P.ajouterQuestion = async ({ section, libelle, type } = {}) => {
+// Éditeur : modifier, retirer, déplacer. Les questions de la fiche de base (window.Q, sauf ajouts x_…) gardent leurs choix,
+// lus par les pistes ; une question dont une autre dépend (condition) ne se retire pas.
+const TYPES_LIB = { oui: 'Oui / non', ch: 'Un choix', multi: 'Plusieurs choix', txt: 'Texte court', long: 'Texte long', num: 'Nombre', eur: 'Montant en €', date: 'Date' };
+const choixDe = v => [...new Set((Array.isArray(v) ? v : String(v == null ? '' : v).split(/\n|;/)).map(x => texte(x, 120)).filter(Boolean))].slice(0, 30);
+const baseQ = () => new Map((Array.isArray(window.Q) ? window.Q : []).flatMap(s => (s && Array.isArray(s.qs) ? s.qs : [])).filter(q => q && !/^x_/.test(q.id)).map(q => [q.id, q]));
+const ecrireQ = Q => { const avant = P.param('questionnaire');
+  return ecrireParam('questionnaire', Array.isArray(avant) && sectionsDe(avant) ? Q : { ...(sectionsDe(avant) ? objet(avant) : {}), sections: Q }); };
+const trouverQ = (Q, id) => { for (const s of Q) { const i = s.qs.findIndex(q => q && q.id === id); if (i >= 0) return { s, i, q: s.qs[i] }; } throw erreur('Question introuvable.'); };
+const dependantsDe = (Q, id) => { const base = baseQ(), re = new RegExp(`\\ba\\.${id}\\b`);
+  return Q.flatMap(s => s.qs).filter(q => q && q.id !== id && (q.cond && typeof q.cond === 'object' ? q.cond.q === id : !('cond' in q) && base.has(q.id) && typeof base.get(q.id).show === 'function' && re.test(String(base.get(q.id).show)))); };
+P.modifierQuestion = async (id, { libelle, aide, options } = {}) => {
+  exigerAdmin();
+  const Q = P.questionnaire(), { q } = trouverQ(Q, String(id));
+  const l = texte(libelle, 200); if (!l) throw erreur('Écris la question.', 'libelle');
+  q.l = l;
+  const a = texte(aide, 400); if (a) q.aide = a; else delete q.aide;
+  if (['ch', 'multi'].includes(q.ty)) {
+    const o = choixDe(options);
+    if (o.length < 2) throw erreur('Au moins deux choix, un par ligne.', 'options');
+    const b = baseQ().get(q.id), manque = b && Array.isArray(b.o) ? b.o.filter(x => !o.includes(x)) : [];
+    if (manque.length) throw erreur(`Choix de la fiche de base, lus par les pistes : garde ${manque.map(x => `« ${x} »`).join(', ')}.`, 'options');
+    q.o = o;
+  }
+  await ecrireQ(Q);
+  return O.copie(q);
+};
+P.supprimerQuestion = async id => {
+  exigerAdmin();
+  const Q = P.questionnaire(), { s, i, q } = trouverQ(Q, String(id)), d = dependantsDe(Q, q.id);
+  if (d.length) throw erreur(`« ${d[0].l} » ne s'affiche que selon cette question : retire-la d'abord.`);
+  if (Q.flatMap(x => x.qs).length <= 1) throw erreur('Le questionnaire garde au moins une question.');
+  s.qs.splice(i, 1);
+  await ecrireQ(Q);
+  return O.copie(q);
+};
+// sens < 0 : vers le haut. En bout de section, la question passe dans la section voisine.
+P.deplacerQuestion = async (id, sens) => {
+  exigerAdmin();
+  const Q = P.questionnaire(), { s, i, q } = trouverQ(Q, String(id)), d = Number(sens) < 0 ? -1 : 1, j = i + d;
+  let cible = s;
+  if (j >= 0 && j < s.qs.length) { s.qs.splice(i, 1); s.qs.splice(j, 0, q); }
+  else { cible = Q[Q.indexOf(s) + d]; if (!cible) return null; s.qs.splice(i, 1); if (d < 0) cible.qs.push(q); else cible.qs.unshift(q); }
+  await ecrireQ(Q);
+  return { section: String(cible.id), index: cible.qs.indexOf(q) };
+};
+// Retour à la fiche de l'appli : le paramètre est effacé (suppression douce), la fiche de base s'applique.
+P.reinitialiserQuestionnaire = async () => {
+  exigerAdmin();
+  const l = St().ligne('parametres', 'questionnaire');
+  if (!l || l.deleted_at) return null;
+  return St().supprimer('parametres', 'questionnaire');
+};
+P.ajouterQuestion = async ({ section, libelle, type, options, aide } = {}) => {
   exigerAdmin();
   const l = texte(libelle, 200); if (!l) throw erreur('Écris la question.', 'libelle');
-  if (!['oui', 'txt', 'num', 'date'].includes(type)) throw erreur('Type de réponse inconnu.', 'type');
-  const avant = P.param('questionnaire'), Q = P.questionnaire(), s = Q.find(x => String(x.id) === section);
+  if (!TYPES_LIB[type]) throw erreur('Type de réponse inconnu.', 'type');
+  const Q = P.questionnaire(), s = Q.find(x => String(x.id) === section);
   if (!s) throw erreur('Section inconnue.', 'section');
   const ids = new Set(Q.flatMap(x => x.qs.map(q => q && q.id)));
   let id; do { id = 'x_' + O.uuid().replace(/-/g, '').slice(0, 10); } while (ids.has(id));
-  const q = type === 'oui' ? { id, l, ty: type, o: ['Oui', 'Non'] } : { id, l, ty: type };
+  const q = { id, l, ty: type };
+  if (type === 'oui') q.o = ['Oui', 'Non'];
+  if (['ch', 'multi'].includes(type)) { q.o = choixDe(options); if (q.o.length < 2) throw erreur('Au moins deux choix, un par ligne.', 'options'); }
+  const a = texte(aide, 400); if (a) q.aide = a;
   s.qs.push(q);
   // Le format déjà enregistré est gardé (tableau, ou objet et ses autres clés).
-  await ecrireParam('questionnaire', Array.isArray(avant) && sectionsDe(avant) ? Q : { ...(sectionsDe(avant) ? objet(avant) : {}), sections: Q });
+  await ecrireQ(Q);
   return { section: String(s.id), question: O.copie(q) };
 };
 
@@ -263,24 +420,43 @@ C.screens.contrats = { render() {
 }, after() { C.fig('fig-trim', drawTrim); } };
 
 // ---------- Marchés publics ----------
-const calendrier = () => { const ev = [[0, 8, 'Rendez-vous', 'Les mairies arbitrent leurs dépenses : ton projet doit être chiffré.'], [1, 15, "Débat d'orientation budgétaire", 'Communes de 3 500 habitants et plus.'], [3, 15, 'Vote du budget', 'Date limite. Après, un projet non inscrit attend souvent un an.'], [8, 15, 'Préparation du budget suivant', 'Les services remontent leurs besoins.']];
+const calendrier = () => { const ev = [[0, 8, 'Arbitrages budgétaires', 'Les mairies arbitrent leurs dépenses : ton projet doit être chiffré.'], [1, 15, "Débat d'orientation budgétaire", 'Communes de 3 500 habitants et plus.'], [3, 15, 'Vote du budget', 'Date limite. Après, un projet non inscrit attend souvent un an.'], [8, 15, 'Préparation du budget suivant', 'Les services remontent leurs besoins.']];
   const pos = (m, j) => (m + (j - 1) / 30) / 12 * 100, auj = new Date(), pa = pos(auj.getMonth(), auj.getDate());
   return `<div class="cal"><div class="cal-m">${['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'].map(m => `<span>${m}</span>`).join('')}</div>
-    <div class="cal-r">${ev.map(([m, j, l, x], i) => `<span class="ev ${i % 2 ? 'b' : ''}" style="left:${pos(m, j)}%" tabindex="0" data-tip="${l}\n${x}"><i></i><b>${l}</b></span>`).join('')}<span class="nowc" style="left:${pa}%" data-tip="Aujourd'hui" tabindex="0"></span></div></div>`; };
+    <div class="cal-r">${ev.map(([m, j, l, x], i) => `<span class="ev ${i % 2 ? 'b' : ''}" style="left:${pos(m, j)}%" tabindex="0" data-tip="${l}\n${x}"><i></i><b>${l}</b></span>`).join('')}<span class="nowc" style="left:${pa}%" data-tip="Aujourd'hui, ${auj.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}" tabindex="0"></span></div></div>`; };
 const affaireDuMarche = id => D.opps.find(o => o._ligne && o._ligne.marche_id != null && String(o._ligne.marche_id) === String(id));
 const ligneMarche = m => { const aff = affaireDuMarche(m.id), url = m.url && /^https:\/\//i.test(m.url) ? m.url : null;
-  return `<div class="ao"><span class="borne ${m.limite.j <= 15 ? 'r' : ''}" data-tip="Réponse avant le ${C.fdate(C.rel(m.limite))}"><b>J-${m.limite.j}</b></span><div class="t"><b>${esc(m.titre)}</b><small>${esc(m.acheteur)}, ${esc(m.type.charAt(0).toLowerCase() + m.type.slice(1))}, ${esc(m.estim)}</small>${m.lie ? `<a class="lie" href="#" data-compte="${esc(m.lie)}">${C.icon('portefeuille')}${C.isAdmin() ? "Dans les comptes de l'équipe" : 'Dans ton portefeuille'}</a>` : ''}${url ? `<a class="lie" href="${esc(url)}">${C.icon('globe')}Voir l'avis</a>` : ''}</div><span class="met ${C.mc(m.metier)}">${esc(m.metier)}</span>${aff ? `<button class="btn sm" data-go="pipeline">${C.icon('check')}Dans le pipeline</button>` : `<button class="btn sm" data-opp="${esc(m.id)}">${C.icon('ajout')}Affaire</button>`}</div>`; };
+  return `<div class="ao"><span class="borne ${m.limite.j <= 15 ? 'r' : ''}" data-tip="Réponse avant le ${C.fdate(C.rel(m.limite))}"><b>J-${m.limite.j}</b></span><div class="t"><b>${esc(m.titre)}</b><small>${esc(m.acheteur)}, ${esc(m.type.charAt(0).toLowerCase() + m.type.slice(1))}, ${esc(m.estim)}</small>${m.lie ? `<a class="lie" href="#" data-compte="${esc(m.lie)}">${C.icon('portefeuille')}${C.isAdmin() ? "Dans les comptes de l'équipe" : 'Dans ton portefeuille'}</a>` : ''}${url ? `<a class="lie" href="${esc(url)}">${C.icon('globe')}Voir l'avis</a>` : ''}</div><span class="met ${C.mc(m.metier)}">${esc(m.metier)}</span><span class="ao-acts">${aff ? `<button class="btn sm" data-go="pipeline">${C.icon('check')}Dans le pipeline</button>` : `<button class="btn sm" data-opp="${esc(m.id)}">${C.icon('ajout')}Affaire</button>`}${C.isAdmin() ? `<button class="btn sm ghost" data-retmarche="${esc(m.id)}" title="Retirer cet appel d'offres de la liste de l'équipe">Retirer</button>` : ''}</span></div>`; };
+// Sous-titre de la liste : départements suivis et dernière recherche BOAMP.
+const sousMarches = (demo, sources) => {
+  const s = P.suiviMarches();
+  if (s.derniere) { const d = new Date(s.derniere); return `BOAMP ${esc(s.departements.join(', '))}, vu le ${d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} à ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`; }
+  return demo ? 'BOAMP, Vosges (88)' : sources.length ? `Source${sources.length > 1 ? 's' : ''} : ${esc(sources.join(', '))}` : '';
+};
+const actsMarches = () => (C.isAdmin() ? `<button class="btn sm" id="boamp">${C.icon('refresh')}BOAMP</button><button class="btn sm" id="addmarche">${C.icon('ajout')}Ajouter</button>` : '');
+// Recherche BOAMP automatique : à l'ouverture du radar par l'administrateur, au plus une fois toutes les 20 heures.
+let boampEnCours = false;
+const boampAuto = () => {
+  const s = P.suiviMarches();
+  if (!C.isAdmin() || C.estDemo() || boampEnCours || !s.departements.length || navigator.onLine === false) return;
+  if (s.derniere && Date.now() - Date.parse(s.derniere) < 20 * 3600e3) return;
+  boampEnCours = true;
+  P.importerBoamp(s.departements).then(r => { if (r.nouveaux) dit(`BOAMP : ${pl(r.nouveaux, "nouvel appel d'offres", "nouveaux appels d'offres")}`); })
+    .catch(() => {}).finally(() => { boampEnCours = false; });
+};
 C.screens.radar = { render() {
   const demo = C.estDemo(), renouv = tous().filter(x => x.c.type !== 'Entreprise' && C.mois(x.d) > 0 && C.mois(x.d) <= 18), n = D.marches.length, urg = D.marches.filter(m => m.limite.j <= 25).length;
   const sources = [...new Set(D.marches.map(m => m.source))];
+  const aucun = C.isAdmin() ? `<p class="empty">Aucun appel d'offres ouvert. Cherche sur le BOAMP dans tes départements, ou ajoute un avis repéré ailleurs.</p>`
+    : `<p class="empty">Aucun appel d'offres ouvert${demo ? ' sur tes métiers' : ''} pour le moment : l'administrateur les ajoute au radar de l'équipe.</p>`;
   return `<div class="head"><div><h1>${urg} appel${urg > 1 ? 's' : ''} d'offres à rendre sous 25 jours</h1><p>${demo ? `${n} ouverts sur tes métiers` : `${n} ouvert${n > 1 ? 's' : ''}`}, ${pl(renouv.length, 'renouvellement')} à préparer</p></div>
     <div class="chips">${C.METIERS.map(m => `<span class="pill"><span class="met ${C.mc(m)}">${m}</span></span>`).join('')}${demo ? '<span class="pill">Vosges (88)</span>' : ''}</div></div>
-  <div class="grid g2"><section class="card wide"><div class="bandh"><h2>Appels d'offres ouverts</h2><span class="sub">${demo ? 'BOAMP, chaque nuit' : sources.length ? `Source${sources.length > 1 ? 's' : ''} : ${esc(sources.join(', '))}` : ''}</span></div>
-    ${D.marches.map(ligneMarche).join('') || `<p class="empty">Aucun appel d'offres ouvert${demo ? ' sur tes métiers' : ''} pour le moment.</p>`}</section>
-    <section class="card wide"><div class="bandh"><h2>Calendrier budgétaire des collectivités</h2><span class="sub">${new Date().getFullYear() + (new Date().getMonth() > 3 ? 1 : 0)}</span></div>${calendrier()}</section>
+  <div class="grid g2"><section class="card wide"><div class="bandh"><h2>Appels d'offres ouverts</h2><span class="bandh-acts"><span class="sub">${sousMarches(demo, sources)}</span>${actsMarches()}</span></div>
+    ${D.marches.map(ligneMarche).join('') || aucun}</section>
+    <section class="card wide"><div class="bandh"><h2>Calendrier budgétaire des collectivités</h2><span class="sub">budget ${new Date().getFullYear() + (new Date().getMonth() > 3 ? 1 : 0)}</span></div>${calendrier()}</section>
     <section class="card wide"><div class="bandh"><h2>Renouvellements à préparer</h2><span class="sub" tabindex="0" data-tip="Avant un marché, l'acheteur peut consulter des fournisseurs pour préparer son besoin (sourcing) : c'est le moment d'être connu.">sourcing possible ${C.icon('info')}</span></div>
       ${renouv.map(x => `<div class="row"><span class="met ${C.mc(x.k.type)}">${esc(x.k.type)}</span><div class="t"><a href="#" data-compte="${esc(x.c.id)}"><b>${esc(x.c.nom)}</b></a><br><small>Fin le ${C.fdate(x.d)}</small>${x.k.source ? `<span class="src">${C.icon('globe')}${esc(x.k.source)}</span>` : ''}</div>${C.pillMois(x.d)}</div>`).join('') || '<p class="empty">Aucun contrat public ne finit dans les 18 mois.</p>'}</section></div>`;
-} };
+}, after: boampAuto };
 
 // ---------- Pipeline ----------
 const mesOpps = () => D.opps.filter(x => C.isAdmin() || x.owner === S.as);
@@ -297,8 +473,8 @@ const drawStations = (W, H) => { const o = mesOpps(), E = D.etapes, n = E.length
 C.screens.pipeline = { render() {
   const o = mesOpps(), cours = o.filter(x => x.etape !== 'Gagné'), pond = cours.reduce((s, x) => s + x.montant * proba(x.etape), 0);
   const head = o.length ? `<h1>${C.eur(cours.reduce((s, x) => s + x.montant, 0))} en cours, ${C.eur(pond)} pondérés</h1><p>${pl(cours.length, 'affaire ouverte', 'affaires ouvertes')}${C.isAdmin() ? ", toute l'équipe" : ''}</p>`
-    : "<h1>Aucune affaire en cours</h1><p>Crée une affaire depuis un appel d'offres (Marchés publics), une fiche de prospection ou le simulateur.</p>";
-  return `<div class="head"><div>${head}</div></div>
+    : "<h1>Aucune affaire en cours</h1><p>Crée une affaire ici, depuis un compte, un appel d'offres, une fiche de prospection ou le simulateur.</p>";
+  return `<div class="head"><div>${head}</div><div class="acts"><button class="btn pri" id="nouvaff">${C.icon('ajout')}Nouvelle affaire</button></div></div>
   <section class="card mb"><div class="bandh"><h2>De la découverte à la signature</h2>${jumeau('fig-stn')}</div><div class="fig h240" id="fig-stn"><svg role="img" aria-label="Montant des affaires à chaque étape du pipeline"></svg></div>
     ${tableau('fig-stn', ['Étape', 'Affaires', 'Montant', 'Probabilité'], D.etapes.map(([e, p]) => { const l = o.filter(x => x.etape === e); return [e, l.length, C.eur(l.reduce((s, x) => s + x.montant, 0)), Math.round(p * 100) + ' %']; }))}</section>
   <div class="kan">${D.etapes.map(([e]) => { const c = o.filter(x => x.etape === e); return `<section class="col" data-etape="${esc(e)}" aria-label="${esc(e)}"><div class="colh"><b>${esc(e)}</b><span class="sub">${C.eur(c.reduce((s, x) => s + x.montant, 0))}</span></div>
@@ -414,19 +590,20 @@ C.screens.admin = { render() {
       <label class="f mt2">Marge visée sur le prix d'achat<span class="unit"><input type="number" id="margecible" value="${marge != null ? esc(marge) : ''}" min="0" max="200" step="any"><i>%</i></span></label>
       <p class="foot-note">${C.icon('cadenas')}Prix d'achat visibles par tous les commerciaux</p></section>
     ${carteIA()}
-    <section class="card"><div class="bandh"><h2>${demo ? 'Documents et tournées' : 'Tournées'}</h2></div>
-      ${demo ? `<div class="row"><span class="logo-ste big">Ta société</span><div class="t"><b>Logo en en-tête</b><br><small>Propositions, rapports d'économies, courriers</small></div><button class="btn sm" id="logo">${C.icon('upload')}Changer</button></div>` : ''}
+    <section class="card"><div class="bandh"><h2>Documents et tournées</h2></div>
+      ${ligneLogo()}
       <div class="row"><div class="t"><b>Agence, point de départ</b><br><small>${esc(D.agence.adresse)}</small></div>${D.agence.lat != null ? `<span class="pill ok">${C.icon('check')}localisée</span>` : '<span class="pill amb">à régler</span>'}</div>
       <div class="pil-ac"><label class="f">Nouvelle adresse de l'agence<input type="text" id="agence_q" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="agence_lb" autocomplete="off" spellcheck="false" placeholder="Numéro, rue et ville"></label><ul class="pil-lb" id="agence_lb" role="listbox" aria-label="Adresses trouvées" hidden></ul></div>
       <label class="f mt2">Adresse de la page Tournée (Waze)<input type="text" id="pagetour" inputmode="url" spellcheck="false" value="${esc(D.pageTournee)}"></label>
       <p class="foot-note" tabindex="0" data-tip="Page publique sans aucune donnée : les arrêts voyagent dans le lien du QR code et restent sur le téléphone.">${C.icon('info')}Page à publier une fois, sans donnée client</p></section>
-    <section class="card"><div class="bandh"><h2>Questionnaire</h2><button class="btn sm" id="addq">${C.icon('ajout')}Question</button></div>
+    <section class="card"><div class="bandh"><h2>Questionnaire</h2><span class="bandh-acts"><button class="btn sm" id="editq">Modifier</button><button class="btn sm" id="addq">${C.icon('ajout')}Question</button></span></div>
       <p class="sub">${pl(q.length, 'question')} : ${q.length - aj} de la fiche papier, ${aj} ajoutée${aj > 1 ? 's' : ''}</p>
       ${Q.map(s => `<div class="row"><div class="t"><b>${esc(s.titre || s.id)}</b></div><span class="sub">${s.qs.length}</span></div>`).join('')}</section>
+    ${carteListes()}
     <section class="card wide"><div class="bandh"><h2>Sécurité et sauvegardes</h2></div><div class="grid g3 sec3">
       <div class="row"><div class="t"><b>Base de données</b><br><small>${esc(baseTxt)}</small></div>${basePill}</div>
       <div class="row"><div class="t"><b>Export des données</b><br><small>${window.Natif.estTauri ? 'Tout ce que tu vois, dans un fichier JSON (non chiffré)' : "Disponible dans l'appli installée"}</small></div><button class="btn sm" id="save">${C.icon('doc')}Exporter</button></div>
-      <div class="row"><div class="t"><b>Journal</b><br><small>${demo ? `${C.fdate(C.rel({ j: -1 }))} : 3 comptes réattribués` : 'Tenu par le serveur à chaque modification'}</small></div></div></div></section></div>`;
+      <div class="row"><div class="t"><b>Journal</b><br><small>${demo ? `${C.fdate(C.rel({ j: -1 }))} : 3 comptes réattribués` : 'Tenu par le serveur à chaque modification'}</small></div>${demo ? '' : `<button class="btn sm" id="journal">${C.icon('doc')}Consulter</button>`}</div></div></section></div>`;
 }, after() { if (C.estDemo()) { const d = P.plafondEquipe(); C.fig('fig-ia', drawIA(d != null ? d : D.ia.budget)); } else chargerIA(false); } };
 
 // ---------- Fenêtres ----------
@@ -468,6 +645,190 @@ const modalAffaireMarche = m => {
     ${lie ? '' : `<p class="foot-note">${C.icon('info')}Aucun compte de ton portefeuille n'a été rapproché de « ${esc(m.acheteur)} » : choisis le bon, ou crée-le d'abord.</p>`}
     <div class="acts"><button class="btn pri" type="submit">${C.icon('ajout')}Créer l'affaire</button><button class="btn" type="button" data-close>Annuler</button></div></form>`);
 };
+// Appels d'offres (administrateur) : recherche BOAMP et avis saisi à la main.
+const modalBoamp = () => {
+  const s = P.suiviMarches(), d = s.derniere ? new Date(s.derniere) : null;
+  C.modal(`<h2>Chercher sur le BOAMP</h2><p class="sub">Avis de marché encore ouverts, gardés s'ils touchent tes métiers : copieurs, téléphonie, internet, informatique</p>
+  <form id="bp_f" class="grid mt2" novalidate><label class="f">Départements suivis<input type="text" id="bp_deps" maxlength="120" value="${esc(s.proposes.join(', '))}" placeholder="88, 54, 70" autocomplete="off"></label>
+    <p class="foot-note">${C.icon('info')}Sépare les départements par une virgule. La recherche repart d'elle-même quand tu ouvres le radar, au plus une fois par jour. Un avis que tu retires ne revient pas.${d ? ` Dernière recherche le ${C.fdate(d)} à ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}${s.retenus != null ? `, ${pl(s.retenus, 'avis retenu')}` : ''}.` : ''}</p>
+    <div class="acts"><button class="btn pri" type="submit" id="bp_ok">${C.icon('refresh')}Chercher</button><button class="btn" type="button" data-close>Annuler</button></div></form>`);
+  const i = C.$('#bp_deps'); if (i) i.focus();
+};
+const SOURCES_SAISIE = [['profil_acheteur', "Profil d'acheteur"], ['autre', 'Autre (courrier, relation, presse)']];
+const modalMarche = () => {
+  const demain = new Date(); demain.setDate(demain.getDate() + 14);
+  C.modal(`<h2>Ajouter un appel d'offres</h2><p class="sub">Avis repéré hors du BOAMP : il apparaît dans le radar de toute l'équipe</p>
+  <form id="am_f" class="grid mt2" novalidate><label class="f">Objet du marché<input type="text" id="am_titre" maxlength="500" required placeholder="Location et maintenance de copieurs multifonctions"></label>
+    <div class="grid g2"><label class="f">Acheteur<input type="text" id="am_acheteur" maxlength="200" required placeholder="Commune de …"></label>
+      <label class="f">SIRET de l'acheteur, facultatif<input type="text" id="am_siret" maxlength="17" inputmode="numeric" placeholder="14 chiffres"></label>
+      <label class="f">Réponse avant le<input type="date" id="am_date" value="${O.jourISO(demain)}"></label>
+      <label class="f">Heure limite<input type="time" id="am_heure" value="12:00"></label>
+      <label class="f">Métier<select id="am_metier">${optsMetier('Copieurs')}</select></label>
+      <label class="f">Montant estimé, facultatif<span class="unit"><input type="number" id="am_montant" min="0" step="any"><i>€</i></span></label>
+      <label class="f">Procédure, facultatif<input type="text" id="am_proc" maxlength="120" placeholder="Procédure adaptée"></label>
+      <label class="f">Trouvé sur<select id="am_source">${SOURCES_SAISIE.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label></div>
+    <label class="f">Lien de l'avis, facultatif<input type="url" id="am_url" maxlength="500" placeholder="https://…"></label>
+    <div class="acts"><button class="btn pri" type="submit">${C.icon('ajout')}Ajouter</button><button class="btn" type="button" data-close>Annuler</button></div></form>`);
+  const t = C.$('#am_titre'); if (t) t.focus();
+};
+// Nouvelle affaire depuis la page d'un compte (même formulaire, sans appel d'offres), et ouverture d'une affaire existante.
+// Sans compte donné (bouton du pipeline) : choix parmi les comptes du portefeuille.
+const modalNouvelleAffaire = c => {
+  const comptes = c ? [] : C.mesComptes().slice().sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
+  if (!c && !comptes.length) return C.modal(`<h2>Nouvelle affaire</h2><p class="empty mt">Aucun compte où rattacher l'affaire : crée d'abord le compte.</p>
+    <div class="acts"><button class="btn pri" data-go="portefeuille" data-close>Ouvrir le portefeuille</button></div>`);
+  C.modal(`<h2>Nouvelle affaire</h2>${c ? `<p class="sub">${esc(c.nom)}</p>` : ''}
+  <form id="aff_f" class="grid mt2">${c ? `<input type="hidden" id="aff_compte" value="${esc(c.id)}">`
+    : `<label class="f">Compte<select id="aff_compte"><option value="">Choisis le compte</option>${comptes.map(k => `<option value="${esc(k.id)}">${esc(k.nom)}${k.ville ? ` (${esc(k.ville)})` : ''}</option>`).join('')}</select></label>`}
+    <label class="f">Titre<input type="text" id="aff_titre" maxlength="200" required placeholder="Renouvellement du copieur de l'accueil"></label>
+    <div class="grid g2"><label class="f">Métier<select id="aff_metier">${optsMetier('Copieurs')}</select></label>
+      <label class="f">Montant estimé, facultatif<span class="unit"><input type="number" id="aff_montant" min="0" step="any"><i>€</i></span></label></div>
+    <p class="foot-note">${C.icon('info')}L'affaire démarre en « Découverte » ; tu la fais avancer depuis le pipeline ou depuis ce compte.</p>
+    <div class="acts"><button class="btn pri" type="submit">${C.icon('ajout')}Créer l'affaire</button><button class="btn" type="button" data-close>Annuler</button></div></form>`);
+  const t = C.$(c ? '#aff_titre' : '#aff_compte'); if (t) t.focus();
+};
+C.nouvelleAffaire = id => { const c = C.compte(id); if (c) modalNouvelleAffaire(c); };
+C.ouvrirAffaire = id => { const o = D.opps.find(x => x.id === id); if (o) modalAffaire(o); };
+// ---------- Listes de référence (administrateur) : règles de l'import Excel ----------
+const LISTES = {
+  opposition: ['Opposition', "Structures, personnes, e-mails ou SIRET à ne pas démarcher : signalés et écartés à l'import", 'Mairie de …, prénom nom, e-mail ou SIRET'],
+  groupe: ['Groupes', "Enseignes et groupes privés : signalés à l'import (la décision se prend au siège)", 'Nom du groupe'],
+  centrale: ["Centrales d'achat", "Achats centralisés : signalés à l'import", 'Nom de la centrale'],
+  naf_hors_cible: ['Activités hors cible', "Codes NAF écartés à l'import, en plus de ceux prévus d'office", '56.10A'] };
+P.listes = type => St().lignes('listes_reference').filter(l => l.type === type).sort((a, b) => String(a.valeur).localeCompare(String(b.valeur), 'fr'));
+P.ajouterReference = async (type, valeur, notes) => {
+  exigerAdmin();
+  if (!LISTES[type]) throw erreur('Liste inconnue.');
+  let v = texte(valeur, 300);
+  if (!v) throw erreur('Valeur manquante.', 'valeur');
+  if (type === 'naf_hors_cible') {
+    v = v.replace(/\s/g, '').toUpperCase();
+    if (!/^\d{2}\.?\d{2}[A-Z]$/.test(v)) throw erreur('Code NAF : quatre chiffres et une lettre, par exemple 56.10A.', 'valeur');
+    if (!v.includes('.')) v = `${v.slice(0, 2)}.${v.slice(2)}`;
+  }
+  const cle = O.norm(v), deja = St().toutes('listes_reference').find(l => l.type === type && O.norm(l.valeur) === cle);
+  if (deja && !deja.deleted_at) throw erreur('Déjà dans la liste.', 'valeur');
+  if (deja) return St().enregistrer('listes_reference', { id: deja.id, valeur: v, notes: texte(notes, 500), deleted_at: null });
+  return St().enregistrer('listes_reference', { type, valeur: v, notes: texte(notes, 500) });
+};
+P.retirerReference = async id => {
+  exigerAdmin();
+  const l = St().ligne('listes_reference', id);
+  if (!l || l.deleted_at) throw erreur('Valeur introuvable.');
+  return St().supprimer('listes_reference', id);
+};
+const R = { type: 'opposition' };
+const corpsListe = () => {
+  const l = P.listes(R.type), [, sous, ex] = LISTES[R.type];
+  return `<p class="sub">${esc(sous)}</p>
+  <form id="lr_f" class="grid g2 mt2" novalidate><label class="f">Ajouter<input type="text" id="lr_v" maxlength="300" placeholder="${esc(ex)}" autocomplete="off"></label>
+    <label class="f">Note, facultatif<input type="text" id="lr_n" maxlength="500" autocomplete="off" placeholder="Demande reçue le …"></label>
+    <div class="acts wide"><button class="btn pri" type="submit">${C.icon('ajout')}Ajouter</button></div></form>
+  <div class="mt2">${l.map(x => `<div class="row"><div class="t"><b>${esc(x.valeur)}</b>${x.notes ? `<br><small>${esc(x.notes)}</small>` : ''}</div><button class="btn sm ghost" type="button" data-lrsuppr="${esc(x.id)}">Retirer</button></div>`).join('') || '<p class="empty">Liste vide.</p>'}</div>`;
+};
+const modalListes = () => {
+  C.modal(`<h2>Listes de l'import</h2><div class="chips mt2" role="group" aria-label="Liste">${Object.entries(LISTES).map(([k, [l]]) => `<button class="chip" type="button" data-lr="${k}" aria-pressed="${k === R.type}">${l} <span class="sub">${P.listes(k).length}</span></button>`).join('')}</div>
+    <div id="lr_corps">${corpsListe()}</div><div class="acts"><button class="btn" type="button" data-close>Fermer</button></div>`, true);
+  const i = C.$('#lr_v'); if (i) i.focus();
+};
+const rafraichirListes = () => {
+  const b = C.$('#lr_corps'); if (b) b.innerHTML = corpsListe();
+  document.querySelectorAll('[data-lr]').forEach(x => { x.setAttribute('aria-pressed', String(x.dataset.lr === R.type)); const s = x.querySelector('.sub'); if (s) s.textContent = P.listes(x.dataset.lr).length; });
+  const i = C.$('#lr_v'); if (i) i.focus();
+};
+const carteListes = () => `<section class="card"><div class="bandh"><h2>Listes de l'import</h2><button class="btn sm" id="listes">${C.icon('filtre')}Gérer</button></div>
+  ${Object.entries(LISTES).map(([k, [l]]) => `<div class="row"><div class="t"><b>${l}</b></div><span class="sub">${P.listes(k).length}</span></div>`).join('')}
+  <p class="foot-note">${C.icon('info')}Appliquées à chaque import Excel, en plus des règles prévues</p></section>`;
+// ---------- Journal des modifications (administrateur, lu sur le serveur, jamais gardé sur le poste) ----------
+const TABLES_J = { profils: 'Utilisateur', comptes: 'Compte', contacts: 'Contact', documents: 'Document', catalogue_produits: 'Catalogue', grilles_location: 'Grille de location',
+  grilles_location_tranches: 'Tranche de grille', parametres: 'Réglage', listes_reference: 'Liste de référence', imports: 'Import' };
+const COLS_J = { owner: 'commercial', ne_pas_contacter: 'opposition', opposition_le: "date d'opposition", role: 'rôle', statut: 'statut', secteur: 'secteur',
+  quota_ia_mensuel_usd: 'plafond IA', chemin_storage: 'fichier', pa: "prix d'achat", pv: 'prix de vente', fas_pa: 'FAS achat', fas_pv: 'FAS vente', actif: 'actif',
+  majoration_hors_prelevement: 'majoration', coefficient_pct: 'coefficient', montant_min: 'minimum', montant_max: 'maximum', valeur: 'valeur', type: 'type', nom_fichier: 'fichier' };
+const FILTRES_J = [['', 'Tout'], ['comptes,contacts,documents', 'Comptes et contacts'], ['profils', 'Utilisateurs'],
+  ['catalogue_produits,grilles_location,grilles_location_tranches,imports', 'Tarifs et imports'], ['parametres,listes_reference', 'Réglages']];
+P.lireJournal = async ({ tables = '', avant = null, limite = 50 } = {}) => {
+  exigerAdmin();
+  if (C.estDemo()) return [];
+  let q = `select=id,cree_le,auteur,table_nom,operation,ligne_id,colonnes,details&order=id.desc&limit=${Math.max(1, Math.min(200, limite | 0))}`;
+  const t = String(tables || '').split(',').filter(x => TABLES_J[x]);
+  if (t.length) q += `&table_nom=in.(${t.join(',')})`;
+  if (avant != null && Number.isFinite(Number(avant))) q += `&id=lt.${Number(avant)}`;
+  const l = await window.Supa.lire('journal', q);
+  return Array.isArray(l) ? l : [];
+};
+const court = s => (s.length > 80 ? s.slice(0, 77) + '…' : s);
+const valJ = (col, v) => {
+  if (v == null || v === '') return '—';
+  if (col === 'owner') return nomDe(String(v));
+  if (col === 'deleted_at') return v ? 'oui' : 'non';
+  if (typeof v === 'boolean') return v ? 'oui' : 'non';
+  if (typeof v === 'object') { const s = JSON.stringify(v); return s === '{}' || s === '[]' ? '—' : s.includes('data:image') ? 'image' : court(s); }
+  const s = String(v);
+  if (/^data:/.test(s)) return 'image';
+  if (/^\d{4}-\d{2}-\d{2}(T|$)/.test(s)) { const d = new Date(s.length === 10 ? s + 'T12:00:00' : s); return isNaN(d) ? s : C.fdate(d); }
+  return court(s);
+};
+const changeJ = (d, k) => (d && typeof d === 'object' && d[k] && typeof d[k] === 'object' && ('avant' in d[k] || 'apres' in d[k]) ? d[k] : null);
+P.actionJournal = j => {
+  if (j.operation === 'insert') return 'créé';
+  if (j.operation === 'delete') return 'effacé pour de bon';
+  const x = changeJ(j.details, 'deleted_at');
+  if (x && !x.avant && x.apres) return 'supprimé';
+  if (x && x.avant && !x.apres) return 'rétabli';
+  return 'modifié';
+};
+const objetJ = j => {
+  const id = j.ligne_id, d = j.details || {}, v = k => { const x = d[k]; return x && typeof x === 'object' && ('apres' in x || 'avant' in x) ? x.apres || x.avant : x; };
+  if (j.table_nom === 'comptes') { const l = St().ligne('comptes', id); return l ? l.nom : ''; }
+  if (j.table_nom === 'contacts') { const l = St().ligne('contacts', id); return l ? [l.prenom, l.nom].filter(Boolean).join(' ') : ''; }
+  if (j.table_nom === 'profils') return nomDe(String(id));
+  if (j.table_nom === 'parametres') return PARAMS[id] ? PARAMS[id].split(/ :|,/)[0] : String(id || '');
+  if (j.table_nom === 'catalogue_produits') { const l = St().ligne('catalogue_produits', id); return l ? l.libelle : ''; }
+  if (j.table_nom === 'imports') return valJ('', v('nom_fichier'));
+  if (j.table_nom === 'listes_reference') return [v('type'), v('valeur')].filter(x => x != null && typeof x !== 'object').join(' : ');
+  return '';
+};
+P.detailsJournal = j => {
+  const d = j.details || {};
+  return (Array.isArray(j.colonnes) ? j.colonnes : []).filter(k => k !== 'deleted_at' && !(j.table_nom === 'parametres' && k === 'valeur' && j.operation !== 'update')).map(k => {
+    const x = changeJ(d, k), nom = COLS_J[k] || k;
+    return x ? `${nom} : ${valJ(k, x.avant)} → ${valJ(k, x.apres)}` : d[k] == null ? '' : `${nom} : ${valJ(k, d[k])}`;
+  }).filter(Boolean).join(' ; ');
+};
+const J = { lignes: [], filtre: '', fin: false, charge: false };
+const ligneJ = j => {
+  const d = new Date(j.cree_le), o = objetJ(j), det = P.detailsJournal(j);
+  return `<div class="row jr"><div class="t"><b>${esc(TABLES_J[j.table_nom] || j.table_nom)} ${esc(P.actionJournal(j))}</b>${o ? ` : ${esc(o)}` : ''}${det ? `<br><small>${esc(det)}</small>` : ''}</div>
+    <small class="sub nowrap">${isNaN(d) ? '' : `${d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })}, ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`}<br>${esc(j.auteur ? nomDe(String(j.auteur)) : 'Serveur')}</small></div>`;
+};
+const chargerJournal = async nouveau => {
+  if (J.charge) return;
+  J.charge = true;
+  if (nouveau) { J.lignes = []; J.fin = false; }
+  const boite = () => C.$('#jr_liste'), plus = () => C.$('#jr_plus');
+  if (nouveau && boite()) boite().innerHTML = '<p class="sub">Lecture du journal…</p>';
+  try {
+    const l = await P.lireJournal({ tables: J.filtre, avant: J.lignes.length ? J.lignes[J.lignes.length - 1].id : null, limite: 50 });
+    J.lignes.push(...l); J.fin = l.length < 50;
+    if (boite()) boite().innerHTML = J.lignes.map(ligneJ).join('') || '<p class="empty">Rien dans le journal pour ce choix.</p>';
+    if (plus()) plus().hidden = J.fin;
+  } catch (e) {
+    if (boite()) boite().innerHTML = `<div class="alerte bad">${esc(e && e.message ? e.message : 'Lecture du journal impossible')}. Vérifie la connexion puis réessaie.</div>`;
+  } finally { J.charge = false; }
+};
+const modalJournal = () => {
+  J.filtre = '';
+  C.modal(`<h2>Journal des modifications</h2><p class="sub">Tenu par le serveur : rôles, attributions de comptes, oppositions, tarifs, réglages. Personne ne peut le modifier ni l'effacer.</p>
+    <div class="chips mt2" role="group" aria-label="Filtrer le journal">${FILTRES_J.map(([v, l]) => `<button class="chip" type="button" data-jf="${v}" aria-pressed="${v === J.filtre}">${l}</button>`).join('')}</div>
+    <div id="jr_liste" class="mt2" aria-live="polite"></div>
+    <div class="acts"><button class="btn" type="button" id="jr_plus" hidden>Plus ancien</button><button class="btn" type="button" data-close>Fermer</button></div>`, true);
+  chargerJournal(true);
+};
+// Logo des documents remis au client (Administration).
+const ligneLogo = () => { const l = P.logo();
+  return `<div class="row">${l ? `<img class="logo-apercu" src="${l}" alt="Logo actuel">` : '<span class="logo-ste big">Ta société</span>'}<div class="t"><b>Logo des documents</b><br><small>Propositions, études d'économies, réponses aux marchés</small>
+    <span class="bandh-acts logo-acts">${l ? '<button class="btn sm ghost" id="logosuppr">Retirer</button>' : ''}<button class="btn sm" id="logo">${C.icon('import')}${l ? 'Changer' : 'Choisir'}</button></span></div><input type="file" id="logofile" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden></div>`; };
 const modalProfil = u => {
   const p = u._ligne || {}, soi = u.id === S.as, obj = P.objectifs(), def = P.plafondEquipe(), unite = C.estDemo() ? D.ia.unite : '$';
   C.modal(`<h2>${esc(u.nom)}</h2><p class="sub">${u.email ? esc(u.email) + ', ' : ''}${esc(u.statut)}</p>
@@ -479,12 +840,46 @@ const modalProfil = u => {
     ${soi ? `<p class="foot-note">${C.icon('info')}Ton propre rôle se change par un autre administrateur.</p>` : `<p class="foot-note">${C.icon('cadenas')}Le rôle Admin ouvre tous les comptes, après double authentification.</p>`}
     <div class="acts"><button class="btn pri" type="submit">Enregistrer</button><button class="btn" type="button" data-close>Annuler</button></div></form>`);
 };
-const modalQuestion = () => { const Q = P.questionnaire();
+const modalQuestion = retour => { const Q = P.questionnaire();
   C.modal(`<h2>Nouvelle question</h2><p class="sub">Elle s'ajoute à la fiche de prospection de toute l'équipe.</p>
-  <form id="nq_f" class="grid mt2"><label class="f">Section<select id="nq_s">${Q.map(s => `<option value="${esc(s.id)}">${esc(s.titre)}</option>`).join('')}</select></label>
+  <form id="nq_f" class="grid mt2" novalidate${retour ? ' data-retour="1"' : ''}><label class="f">Section<select id="nq_s">${Q.map(s => `<option value="${esc(s.id)}">${esc(s.titre)}</option>`).join('')}</select></label>
     <label class="f">Question<input type="text" id="nq_l" maxlength="200" required placeholder="Par exemple : projet de vidéoprotection ?"></label>
-    <label class="f">Type de réponse<select id="nq_t"><option value="oui">Oui / non</option><option value="txt">Texte</option><option value="num">Nombre</option><option value="date">Date</option></select></label>
-    <div class="acts"><button class="btn pri" type="submit" id="nq_ok">Ajouter au questionnaire</button><button class="btn" type="button" data-close>Annuler</button></div></form>`); };
+    <label class="f">Type de réponse<select id="nq_t">${Object.entries(TYPES_LIB).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+    <label class="f qe-choix" id="nq_ob" hidden>Choix, un par ligne<textarea id="nq_o" rows="4" maxlength="3000" placeholder="Mairie&#10;École&#10;Ateliers"></textarea></label>
+    <label class="f">Aide, facultatif<input type="text" id="nq_a" maxlength="400" placeholder="Affichée sous la question"></label>
+    <div class="acts"><button class="btn pri" type="submit" id="nq_ok">Ajouter au questionnaire</button><button class="btn" type="button" ${retour ? 'id="qe_retour"' : 'data-close'}>${retour ? 'Retour' : 'Annuler'}</button></div></form>`, !!retour);
+  const l = C.$('#nq_l'); if (l) l.focus(); };
+// Éditeur du questionnaire : sections, questions, déplacer, modifier, retirer.
+const corpsQE = () => {
+  const Q = P.questionnaire(), n = Q.flatMap(s => s.qs).length;
+  return Q.map((s, k) => `<h3 class="qe-s">${esc(s.titre || s.id)} <span class="sub">${s.qs.length}</span></h3>
+  ${s.qs.map((q, i) => {
+    const haut = k === 0 && i === 0, bas = k === Q.length - 1 && i === s.qs.length - 1;
+    const meta = [TYPES_LIB[q.ty] || q.ty, Array.isArray(q.o) && q.ty !== 'oui' ? q.o.slice(0, 4).join(', ') + (q.o.length > 4 ? '…' : '') : '', q.t ? 'fiche papier' : '', typeof q.si === 'string' ? q.si : ''].filter(Boolean).join(' · ');
+    return `<div class="row qe"><div class="t"><b>${esc(q.l)}</b><br><small>${esc(meta)}</small></div><span class="qe-acts">
+      <button class="btn sm ghost ico" type="button" data-qmonte="${esc(q.id)}" aria-label="Monter « ${esc(q.l)} »" data-tip="Monter"${haut ? ' disabled' : ''}>↑</button>
+      <button class="btn sm ghost ico" type="button" data-qdescend="${esc(q.id)}" aria-label="Descendre « ${esc(q.l)} »" data-tip="Descendre"${bas ? ' disabled' : ''}>↓</button>
+      <button class="btn sm ghost" type="button" data-qmodif="${esc(q.id)}">Modifier</button>
+      <button class="btn sm ghost" type="button" data-qsuppr="${esc(q.id)}"${n <= 1 ? ' disabled' : ''}>Retirer</button></span></div>`; }).join('') || '<p class="empty">Aucune question : la section n\'apparaît pas sur la fiche.</p>'}`).join('');
+};
+const modalQuestionnaire = () => {
+  C.modal(`<h2>Questionnaire de l'équipe</h2><p class="sub">La fiche de prospection de toute l'équipe. Les questions de la fiche de base nourrissent les pistes : les retirer les désactive.</p>
+  <div id="qe_corps" class="mt2">${corpsQE()}</div>
+  <div class="acts"><button class="btn pri" type="button" id="qe_add">${C.icon('ajout')}Question</button>${P.param('questionnaire') ? '<button class="btn ghost" type="button" id="qe_reset">Revenir à la fiche de base</button>' : ''}<button class="btn" type="button" data-close>Fermer</button></div>`, true);
+};
+const rafraichirQE = () => { const b = C.$('#qe_corps'); if (b) b.innerHTML = corpsQE(); };
+const modalModifierQ = id => {
+  let q; try { q = trouverQ(P.questionnaire(), String(id)).q; } catch (e) { echec(e); return; }
+  const choix = ['ch', 'multi'].includes(q.ty), b = baseQ().get(q.id);
+  C.modal(`<h2>Modifier la question</h2><p class="sub">${esc([TYPES_LIB[q.ty] || q.ty, q.t ? 'fiche papier' : '', typeof q.si === 'string' ? q.si : ''].filter(Boolean).join(' · '))}</p>
+  <form id="eq_f" class="grid mt2" data-qid="${esc(q.id)}" novalidate>
+    <label class="f">Question<input type="text" id="eq_l" maxlength="200" required value="${esc(q.l)}"></label>
+    ${choix ? `<label class="f">Choix, un par ligne<textarea id="eq_o" rows="5" maxlength="3000">${esc((q.o || []).join('\n'))}</textarea></label>
+    ${b ? `<p class="foot-note">${C.icon('info')}Choix de la fiche de base : tu peux en ajouter ou changer l'ordre, pas en retirer (les pistes les lisent)</p>` : ''}` : ''}
+    <label class="f">Aide, facultatif<input type="text" id="eq_a" maxlength="400" value="${esc(q.aide || '')}" placeholder="Affichée sous la question"></label>
+    <div class="acts"><button class="btn pri" type="submit">Enregistrer</button><button class="btn" type="button" id="qe_retour">Retour</button></div></form>`, true);
+  const l = C.$('#eq_l'); if (l) l.focus();
+};
 const nomDe = id => (D.equipe.find(u => u.id === id) || {}).nom || 'Utilisateur';
 
 // ---------- Glisser-déposer du pipeline (souris) ; au clavier, Entrée sur une carte ouvre l'affaire ----------
@@ -535,6 +930,20 @@ document.addEventListener('click', e => {
   if (t.dataset.twin) { const f = C.$('#' + t.dataset.twin), tb = C.$('#t-' + t.dataset.twin); if (!f || !tb) return; const on = t.getAttribute('aria-pressed') !== 'true'; t.setAttribute('aria-pressed', on); f.hidden = on; tb.hidden = !on; t.lastChild.textContent = on ? 'Graphique' : 'Tableau'; }
   if (t.dataset.etapeSet) { const o = D.opps.find(x => x.id === t.dataset.oid), et = t.dataset.etapeSet; if (!o) return;
     if (et === 'Gagné') modalGagne(o); else if (et === o.etape) C.close(); else ecrire(() => P.changerEtape(o.id, et), `« ${o.titre} » passe en ${et}`, () => C.close()); }
+  if (t.id === 'nouvaff') modalNouvelleAffaire(null);
+  if (t.id === 'boamp') modalBoamp();
+  if (t.id === 'journal') modalJournal();
+  if (t.id === 'listes') modalListes();
+  if (t.dataset.lr) { R.type = t.dataset.lr; rafraichirListes(); }
+  if (t.dataset.lrsuppr) ecrire(() => P.retirerReference(t.dataset.lrsuppr), 'Retiré de la liste', rafraichirListes);
+  if (t.dataset.jf !== undefined) { J.filtre = t.dataset.jf; document.querySelectorAll('[data-jf]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.jf === J.filtre))); chargerJournal(true); }
+  if (t.id === 'jr_plus') chargerJournal(false);
+  if (t.id === 'addmarche') modalMarche();
+  // Retrait d'un appel d'offres : second clic pour confirmer.
+  if (t.dataset.retmarche) {
+    if (t.dataset.confirme !== '1') { t.dataset.confirme = '1'; t.textContent = 'Confirmer le retrait'; t.classList.replace('ghost', 'pri'); return; }
+    ecrire(() => P.retirerMarche(t.dataset.retmarche), "Appel d'offres retiré de la liste de l'équipe");
+  }
   if (t.dataset.opp) { const m = D.marches.find(x => x.id === t.dataset.opp); if (m) modalAffaireMarche(m); else C.toast("Appel d'offres introuvable"); }
   if (t.dataset.valider) { const id = t.dataset.valider; ecrire(() => P.validerProfil(id), `Compte de ${nomDe(id)} validé : il peut se connecter`); }
   if (t.dataset.bloquer) { const id = t.dataset.bloquer;
@@ -548,18 +957,29 @@ document.addEventListener('click', e => {
     if (!window.Natif.estTauri) C.toast("Export des données : disponible dans l'appli installée");
     else P.exporter().then(chemin => { if (chemin) C.toast('Données exportées'); }).catch(echec);
   }
-  if (t.id === 'majtarifs') {
-    if (C.tarifs && typeof C.tarifs.ouvrirImport === 'function') Promise.resolve().then(() => C.tarifs.ouvrirImport()).catch(echec);
-    else C.toast(C.estDemo() ? "Dans l'appli : choisis les fichiers TARIFS, les prix sont relus et comparés avant d'être appliqués" : 'Mise à jour des tarifs : bientôt disponible');
-  }
-  if (t.id === 'logo') C.toast("Dans l'appli : choisis l'image du logo (PNG ou SVG)");
+  if (t.id === 'majtarifs') Promise.resolve().then(() => C.tarifs.ouvrirImport()).catch(echec);
+  if (t.id === 'logo') { const i = C.$('#logofile'); if (i) i.click(); }
+  if (t.id === 'logosuppr') ecrire(() => P.definirLogo(null), 'Logo retiré des documents');
   if (t.id === 'addq') modalQuestion();
+  if (t.id === 'editq' || t.id === 'qe_retour') modalQuestionnaire();
+  if (t.id === 'qe_add') modalQuestion(true);
+  if (t.dataset.qmonte || t.dataset.qdescend) ecrire(() => P.deplacerQuestion(t.dataset.qmonte || t.dataset.qdescend, t.dataset.qmonte ? -1 : 1), null, () => {
+    rafraichirQE(); const b = C.$(`[data-q${t.dataset.qmonte ? 'monte' : 'descend'}="${t.dataset.qmonte || t.dataset.qdescend}"]`); if (b && !b.disabled) b.focus(); });
+  if (t.dataset.qmodif) modalModifierQ(t.dataset.qmodif);
+  if (t.dataset.qsuppr) {
+    if (t.dataset.confirme !== '1') { t.dataset.confirme = '1'; t.textContent = 'Confirmer'; t.classList.replace('ghost', 'pri'); return; }
+    ecrire(() => P.supprimerQuestion(t.dataset.qsuppr), 'Question retirée du questionnaire', rafraichirQE);
+  }
+  if (t.id === 'qe_reset') {
+    if (t.dataset.confirme !== '1') { t.dataset.confirme = '1'; t.textContent = 'Confirmer : tout revient à la fiche de base'; t.classList.replace('ghost', 'pri'); return; }
+    ecrire(() => P.reinitialiserQuestionnaire(), 'Fiche de base rétablie pour toute l\'équipe', modalQuestionnaire);
+  }
 });
 
 // ---------- Formulaires des fenêtres ----------
 document.addEventListener('submit', e => {
   const f = e.target, v = s => { const el = C.$(s); return el ? el.value : ''; };
-  if (!f || !['opp_f', 'perdue_f', 'gagne_f', 'aff_f', 'pf_f', 'nq_f'].includes(f.id)) return;
+  if (!f || !['opp_f', 'perdue_f', 'gagne_f', 'aff_f', 'pf_f', 'nq_f', 'eq_f', 'bp_f', 'am_f', 'lr_f'].includes(f.id)) return;
   e.preventDefault();
   // Un nombre mal saisi se lit comme un champ vide : on le signale au lieu d'effacer la valeur.
   const mauvais = [...f.querySelectorAll('input[type="number"]')].find(x => x.validity && x.validity.badInput);
@@ -569,18 +989,28 @@ document.addEventListener('submit', e => {
   if (f.id === 'perdue_f') ecrire(() => P.perdre(f.dataset.oid, v('#opp_motif')), `« ${titre} » classée perdue`, () => C.close());
   if (f.id === 'gagne_f') ecrire(() => P.gagner(f.dataset.oid, { marge: v('#g_marge'), date: v('#g_date') }), `« ${titre} » gagnée : bravo !`, () => C.close());
   if (f.id === 'aff_f') ecrire(() => P.creerAffaire({ compteId: v('#aff_compte'), titre: v('#aff_titre'), metier: v('#aff_metier'), montant: v('#aff_montant'), marcheId: f.dataset.marche }), 'Affaire créée dans le pipeline', () => C.close());
+  if (f.id === 'lr_f') ecrire(() => P.ajouterReference(R.type, v('#lr_v'), v('#lr_n')), 'Ajouté à la liste', rafraichirListes);
+  if (f.id === 'bp_f') {
+    const b = C.$('#bp_ok'), lib = b ? b.innerHTML : '';
+    if (b) { if (b.disabled) return; b.disabled = true; b.textContent = 'Recherche en cours…'; }
+    ecrire(() => P.importerBoamp(v('#bp_deps')), r => `${pl(r.retenus, 'avis retenu')} sur ${pl(r.vus, 'avis ouvert')} : ${pl(r.nouveaux, 'nouveau', 'nouveaux')}, ${pl(r.maj, 'mis à jour', 'mis à jour')}`,
+      () => C.close(), () => { if (b) { b.disabled = false; b.innerHTML = lib; } });
+  }
+  if (f.id === 'am_f') ecrire(() => P.ajouterMarche({ titre: v('#am_titre'), acheteur: v('#am_acheteur'), siret: v('#am_siret'), date: v('#am_date'), heure: v('#am_heure'),
+    metier: v('#am_metier'), montant: v('#am_montant'), procedure: v('#am_proc'), source: v('#am_source'), url: v('#am_url') }), "Appel d'offres ajouté au radar de l'équipe", () => C.close());
   if (f.id === 'pf_f') { const role = C.$('#pf_role'), champs = { secteur: v('#pf_secteur'), quota: v('#pf_quota'), objectif: v('#pf_obj') };
     if (role && !role.disabled) champs.role = role.value;
     ecrire(() => P.modifierProfil(f.dataset.id, champs), `Profil de ${nomDe(f.dataset.id)} enregistré`, () => C.close()); }
-  // En démonstration, la question apparaît aussi tout de suite dans la fiche (window.Q), comme dans la maquette.
-  if (f.id === 'nq_f') ecrire(() => P.ajouterQuestion({ section: v('#nq_s'), libelle: v('#nq_l'), type: v('#nq_t') }), 'Question ajoutée au questionnaire', r => {
-    if (C.estDemo() && r && Array.isArray(window.Q)) { const s = window.Q.find(x => x.id === r.section); if (s && !s.qs.some(x => x.id === r.question.id)) s.qs.push(O.copie(r.question)); }
-    C.close(); });
+  if (f.id === 'nq_f') ecrire(() => P.ajouterQuestion({ section: v('#nq_s'), libelle: v('#nq_l'), type: v('#nq_t'), options: v('#nq_o'), aide: v('#nq_a') }), 'Question ajoutée au questionnaire', () => {
+    if (f.dataset.retour) modalQuestionnaire(); else C.close(); });
+  if (f.id === 'eq_f') ecrire(() => P.modifierQuestion(f.dataset.qid, { libelle: v('#eq_l'), aide: v('#eq_a'), options: v('#eq_o') }), 'Question enregistrée', modalQuestionnaire);
 });
 
 // ---------- Réglages saisis dans l'administration ----------
 document.addEventListener('change', e => {
   const el = e.target, v = el.value;
+  if (el.id === 'nq_t') { const b = C.$('#nq_ob'); if (b) b.hidden = !['ch', 'multi'].includes(v); return; }
+  if (el.id === 'logofile') { const fi = el.files && el.files[0]; el.value = ''; if (fi) ecrire(() => P.preparerLogo(fi).then(P.definirLogo), 'Logo enregistré : il figure sur les documents remis au client'); return; }
   if (['margecible', 'plafond', 'objdefaut'].includes(el.id) && el.validity && el.validity.badInput) { C.toast('Nombre illisible : corrige le champ'); return; }
   if (el.id === 'margecible') ecrire(() => P.definirMargeCible(v), () => `Marge visée : ${P.margeCible().toLocaleString('fr-FR')} %`, null, () => { const m = P.margeCible(); el.value = m == null ? '' : m; });
   if (el.id === 'plafond') { const u = C.estDemo() ? D.ia.unite : '$';

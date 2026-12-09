@@ -247,10 +247,54 @@ T.suitesDe = (compteId, A, le) => {
     relance = { echeance: date || O.jourISO(j7), motif: `${action || 'Relancer'} (suite à la visite du ${C.fdate(O.lireDate(le) || new Date())})` };
     if (St().par('relances', 'compte_id', id).some(r => !r.faite && r.echeance === relance.echeance && r.motif === relance.motif)) { relance = null; relanceDeja = true; }
   }
-  return { affaires, relance, deja, relanceDeja };
+  const { contrats, contratsDeja, contratsNous } = contratsSuites(id, A);
+  return { affaires, relance, deja, relanceDeja, contrats, contratsDeja, contratsNous };
+};
+// Contrats relevés sur place, un par métier renseigné. Un contrat du même métier déjà connu est complété (même
+// prestataire, ou le seul de ce métier) ; le nôtre n'est jamais remplacé par ce qu'a dit le client.
+const jourOk = v => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+const entier = v => { const n = nombre(v); return n != null && Number.isInteger(n) && n <= 240 ? n : null; };
+const deuxNombres = v => String(v || '').split('/').map(x => { const m = /\d[\d\s]*(?:[.,]\d+)?/.exec(x); return m ? nombre(m[0]) : null; });
+const joindre = l => l.filter(Boolean).join(', ') || null;
+const normP = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+T.contratsDe = A => {
+  const l = [], t = (v, n = 120) => texte(v, n);
+  if (t(A.imp_presta) || t(A.imp_marque) || jourOk(A.imp_debut) || nombre(A.imp_loyer)) {
+    const [cnb, ccoul] = deuxNombres(A.imp_cc), loyer = A.imp_mode !== 'Achat' ? nombre(A.imp_loyer) : null, nb = entier(A.imp_nb);
+    l.push({ m: 'Copieurs', metier: 'copieurs', prestataire: t(A.imp_presta),
+      detail: joindre([t(A.imp_marque), nb ? `${nb} copieur${nb > 1 ? 's' : ''}` : '', Array.isArray(A.imp_format) ? A.imp_format.join(' + ') : '', A.imp_mode === 'Achat' ? 'matériel acheté' : '']),
+      debut: jourOk(A.imp_debut), duree_mois: entier(A.imp_duree), loyer, periodicite: loyer != null ? 'mois' : null, cout_page_nb: cnb, cout_page_couleur: ccoul });
+  }
+  const op = typeof A.tel_op === 'string' && A.tel_op && A.tel_op !== 'Autre' ? A.tel_op : null, budget = nombre(A.tel_budget);
+  if (t(A.tel_presta) || op || jourOk(A.tel_fin) || budget) {
+    const analog = entier(A.tel_analog);
+    l.push({ m: 'Téléphonie', metier: 'telephonie', prestataire: t(A.tel_presta) || op,
+      detail: joindre([t(A.tel_std), analog ? `${analog} ligne${analog > 1 ? 's' : ''} analogique${analog > 1 ? 's' : ''}` : '', t(A.tel_postes) ? 'postes ' + t(A.tel_postes) : '', op && t(A.tel_presta) && normP(op) !== normP(A.tel_presta) ? 'lignes ' + op : '']),
+      fin: jourOk(A.tel_fin), loyer: budget, periodicite: budget != null ? 'mois' : null });
+  }
+  if (typeof A.net_lien === 'string' && A.net_lien) l.push({ m: 'Internet', metier: 'internet', prestataire: null, detail: 'Lien ' + A.net_lien });
+  if (t(A.it_presta) || t(A.it_mat) || t(A.it_engag)) {
+    const postes = entier(A.it_postes);
+    l.push({ m: 'Informatique', metier: 'informatique', prestataire: t(A.it_presta), detail: joindre([t(A.it_mat), t(A.it_marque, 80), postes ? `${postes} postes` : '']), notes: t(A.it_engag, 300) ? 'Engagement : ' + t(A.it_engag, 300) : null });
+  }
+  return l.map(k => { if (k.debut && k.duree_mois && !k.fin && T.finContrat) k.fin = T.finContrat(k.debut, k.duree_mois); return k; });
+};
+const CHAMPS_K = ['prestataire', 'detail', 'debut', 'fin', 'duree_mois', 'loyer', 'periodicite', 'cout_page_nb', 'cout_page_couleur', 'notes'];
+const contratsSuites = (id, A) => {
+  const connus = St().par('contrats', 'compte_id', id).filter(k => !k.deleted_at), contrats = [], contratsDeja = [], contratsNous = [];
+  T.contratsDe(A).forEach(x => {
+    const memes = connus.filter(k => k.metier === x.metier);
+    if (memes.some(k => k.est_notre_contrat)) { contratsNous.push(x.m); return; }
+    const cible = (x.prestataire && memes.find(k => normP(k.prestataire) === normP(x.prestataire))) || (memes.length === 1 ? memes[0] : null);
+    const champs = {}; CHAMPS_K.forEach(c => { if (x[c] != null && (!cible || String(cible[c] == null ? '' : cible[c]) !== String(x[c]))) champs[c] = x[c]; });
+    if (!Object.keys(champs).length) { contratsDeja.push(x.m); return; }
+    contrats.push({ m: x.m, metier: x.metier, id: cible ? String(cible.id) : null, champs, prestataire: x.prestataire || (cible && cible.prestataire) || null, fin: x.fin || (cible && cible.fin) || null });
+  });
+  return { contrats, contratsDeja, contratsNous };
 };
 T.creerSuites = async (compteId, A, le) => {
   const s = T.suitesDe(compteId, A, le), id = String(compteId);
+  for (const k of s.contrats) await St().enregistrer('contrats', k.id ? { id: k.id, ...k.champs } : { compte_id: id, metier: k.metier, est_notre_contrat: false, ...k.champs, source: 'Fiche de prospection' });
   for (const a of s.affaires) await St().enregistrer('opportunites', { compte_id: id, titre: a.titre, metier: a.metier, etape: 'decouverte', source: 'Fiche de prospection', ...(a.montant != null ? { montant: a.montant } : {}) });
   if (s.relance) await St().enregistrer('relances', { compte_id: id, echeance: s.relance.echeance, motif: s.relance.motif });
   return s;
@@ -258,9 +302,15 @@ T.creerSuites = async (compteId, A, le) => {
 const compteRendu = () => {
   T.ficheFlush();
   const c = C.compte(S.ficheCompte), a = S.A, l = pistesDe(a), le = O.lireDate(S.ficheLe) || new Date();
-  const s = c ? T.suitesDe(c.id, a, S.ficheLe) : { affaires: [], relance: null, deja: [] }, ok = !!c && peutEcrire(), nb = s.affaires.length;
-  const lib = nb && s.relance ? `Créer ${nb} affaire${nb > 1 ? 's' : ''} et la relance` : nb ? `Créer ${nb} affaire${nb > 1 ? 's' : ''}` : s.relance ? 'Programmer la relance' : '';
-  const suites = [...s.affaires.map(x => `<div class="row"><span class="met ${C.mc(x.m)}">${esc(x.m)}</span><div class="t">${esc(x.titre)}<br><small>${x.montant != null ? `${C.eur(x.montant)} estimés sur 12 mois` : 'montant à chiffrer'}</small></div></div>`),
+  const s = c ? T.suitesDe(c.id, a, S.ficheLe) : { affaires: [], relance: null, deja: [], contrats: [], contratsDeja: [], contratsNous: [] }, ok = !!c && peutEcrire(), nb = s.affaires.length, nk = s.contrats.length;
+  const parts = [nk ? `${nk} contrat${nk > 1 ? 's' : ''}` : '', nb ? `${nb} affaire${nb > 1 ? 's' : ''}` : '', s.relance ? 'la relance' : ''].filter(Boolean);
+  const lib = parts.length ? 'Enregistrer ' + (parts.length > 1 ? parts.slice(0, -1).join(', ') + ' et ' + parts[parts.length - 1] : parts[0]) : '';
+  // Rendez-vous noté sur la fiche (jour seulement) : à planifier avec l'heure, s'il n'existe pas déjà ce jour-là.
+  const jourRdv = jourOk(a.rdv) && O.joursEntre(a.rdv) >= 0 ? a.rdv : null;
+  const rdvDeja = !!(c && jourRdv && St().par('rdv', 'compte_id', c.id).some(r => !r.deleted_at && r.statut !== 'annule' && O.jourISO(O.lireDate(r.debut)) === jourRdv));
+  const ligneRdv = c && jourRdv ? `<div class="row"><span class="pill">RDV</span><div class="t">Rendez-vous le ${C.fdate(O.lireDate(jourRdv))}${a.rdv_contact ? ' avec ' + esc(a.rdv_contact) : ''}<br><small>${rdvDeja ? 'déjà dans ton agenda' : "l'heure reste à fixer"}</small></div>${!rdvDeja && ok && C.planifierRdv ? '<button class="btn sm" id="planrdv">Planifier</button>' : ''}</div>` : '';
+  const suites = [...s.contrats.map(x => `<div class="row"><span class="met ${C.mc(x.m)}">${esc(x.m)}</span><div class="t">${x.id ? 'Contrat complété' : 'Contrat relevé'}${x.prestataire ? ' chez ' + esc(x.prestataire) : ''}<br><small>${[x.fin ? 'fin le ' + C.fdate(O.lireDate(x.fin)) : 'fin inconnue', x.champs.loyer != null ? C.eur(x.champs.loyer) + ' par mois' : ''].filter(Boolean).join(', ')}</small></div></div>`),
+    ...s.affaires.map(x => `<div class="row"><span class="met ${C.mc(x.m)}">${esc(x.m)}</span><div class="t">${esc(x.titre)}<br><small>${x.montant != null ? `${C.eur(x.montant)} estimés sur 12 mois` : 'montant à chiffrer'}</small></div></div>`),
     ...(s.relance ? [`<div class="row"><span class="pill">Relance</span><div class="t">${esc(s.relance.motif)}<br><small>le ${C.fdate(O.lireDate(s.relance.echeance))}</small></div></div>`] : [])].join('');
   // La partie .paper est la feuille imprimée (bouton PDF) ; le statut et les boutons restent à l'écran.
   C.modal(`<h2>Compte-rendu de visite</h2><p class="sub">${esc(a.raison || (c && c.nom) || 'Structure')}, le ${C.fdate(le)}, par ${esc(C.me().nom)}</p>
@@ -269,7 +319,8 @@ const compteRendu = () => {
     <p class="pm"><span>Structure : ${esc(a.raison || (c && c.nom) || '')}</span> · <span>Commercial : ${esc(C.me().nom)}</span></p>
     <div class="grid g2 mt2"><div><h3>Situation actuelle</h3><p>Copieurs : ${esc(a.imp_presta || '?')}, ${esc(a.imp_mode || '?')}${a.imp_loyer ? ', ' + esc(a.imp_loyer) + ' €/mois' : ''}.<br>Téléphonie : ${esc(a.tel_op || '?')}, ${esc(a.tel_analog || 0)} ligne(s) analogique(s).<br>Internet : ${esc(a.net_lien || '?')}.<br>Informatique : ${esc(a.it_presta || '?')}.</p></div>
     <div><h3>Pistes (${l.length})</h3><ul>${l.map(p => `<li>${esc(texteP(p, a))}</li>`).join('')}</ul></div></div>
-    <div class="suites mt2"><h3>Suites</h3>${suites || `<p class="empty">${s.deja.length || s.relanceDeja ? 'Rien de nouveau à créer : les suites de cette visite existent déjà.' : 'Rien à créer : aucune piste sur nos métiers, ni relance prévue.'}</p>`}
+    <div class="suites mt2"><h3>Suites</h3>${suites || `<p class="empty">${s.deja.length || s.relanceDeja || s.contratsDeja.length || s.contratsNous.length ? 'Rien de nouveau à créer : les suites de cette visite existent déjà.' : 'Rien à créer : aucune piste sur nos métiers, ni relance prévue.'}</p>`}${ligneRdv}
+      ${s.contratsDeja.length ? `<p class="sub mt">Contrat déjà connu, rien à changer : ${esc(s.contratsDeja.join(", "))}.</p>` : ""}${s.contratsNous.length ? `<p class="sub mt">Équipé par nous, contrat gardé tel quel : ${esc(s.contratsNous.join(", "))}.</p>` : ""}
       ${s.deja.length ? `<p class="sub mt">Affaire déjà en cours, pas recréée : ${esc(s.deja.join(', '))}.</p>` : ''}
       ${s.affaires.some(x => x.montant != null) ? '<p class="sub mt">Montants estimés sur 12 mois à partir du loyer ou du budget mensuel relevés : à ajuster dans le pipeline.</p>' : ''}</div></div>
     <div class="acts mt2">${lib ? `<button class="btn pri" id="creeropps" data-close ${ok ? '' : 'disabled'}>${lib}</button>` : ''}<button class="btn" id="lancerimpression">${C.icon('print')}PDF</button><button class="btn" data-close>Fermer</button></div>`);
@@ -278,7 +329,7 @@ const creerSuites = () => {
   const c = C.compte(S.ficheCompte); if (!c || !peutEcrire()) return;
   const A = O.copie(S.A), le = S.ficheLe;
   T.ficheFlush().then(() => T.creerSuites(c.id, A, le)).then(s => {
-    const n = s.affaires.length, msg = [n ? `${n} affaire${n > 1 ? 's' : ''} créée${n > 1 ? 's' : ''}` : '', s.relance ? `relance programmée le ${C.fdate(O.lireDate(s.relance.echeance))}` : ''].filter(Boolean).join(', ');
+    const n = s.affaires.length, k = s.contrats.length, msg = [k ? `${k} contrat${k > 1 ? "s" : ""} enregistré${k > 1 ? "s" : ""}` : "", n ? `${n} affaire${n > 1 ? 's' : ''} créée${n > 1 ? 's' : ''}` : '', s.relance ? `relance programmée le ${C.fdate(O.lireDate(s.relance.echeance))}` : ''].filter(Boolean).join(', ');
     if (msg) T.dit(cap(msg)); else C.toast('Déjà créé : rien de nouveau');
   }).catch(err => { console.error(err); C.toast(err && err.message ? err.message : "L'enregistrement n'a pas abouti"); });
 };
@@ -286,13 +337,23 @@ const creerSuites = () => {
 // ---------- Impression ----------
 // Une feuille A4 : pré-remplie avec ce que l'on sait déjà (le reste en blanc), ou vierge pour en avoir d'avance.
 const repTexte = (q, v) => q.ty === 'date' ? C.fdate(new Date(v + 'T12:00')) : q.ty === 'eur' ? v + ' €' : v;
-const feuille = (a, vierge) => `<div class="paper">${C.entete('Fiche de prospection', 'Date : ' + (vierge ? '___ / ___ / ______' : C.fdate(new Date())))}
+const feuille = (a, vierge, le, cls = '') => `<div class="paper${cls}">${C.entete('Fiche de prospection', 'Date : ' + (vierge ? '___ / ___ / ______' : C.fdate(le || new Date())))}
   <p class="pm"><span>Structure : ${vierge ? '______________________________' : esc(a.raison || '')}</span><span>Commercial : ${vierge ? '______________' : esc(C.me().nom)}</span></p>
   ${sections().map(s => `<div class="pb">${esc(s.titre)}</div><div class="pg">${s.qs.map(q => {
     const v = vierge ? undefined : a[q.id], cond = q.show ? ` <i>(${esc(q.si || 'selon la réponse précédente')})</i>` : '';
     const rep = q.o ? `<span class="po">${q.o.map(o => { const on = Array.isArray(v) ? v.includes(o) : v === o; return `<span${on ? ' class="on"' : ''}>${on ? '☒' : '☐'} ${esc(o)}</span>`; }).join('')}</span>`
       : answered(v) ? `<span class="pa">${esc(repTexte(q, v))}</span>` : q.ty === 'long' ? '<span class="pl"></span><span class="pl"></span>' : '<span class="pl"></span>';
     return `<div class="pq ${q.ty === 'long' ? 'w' : ''}"><span>${esc(q.l)}${cond}</span>${rep}</div>`; }).join('')}</div>`).join('')}</div>`;
+// Fiche à emporter pour un compte de la tournée : la dernière fiche connue (sans « Notes et suite »,
+// propre à chaque visite), puis les coordonnées à jour du compte. le : jour de la tournée.
+T.reponsesConnues = c => {
+  const der = St().par('interactions', 'compte_id', c.id).filter(l => l.type === 'visite' && l.reponses && typeof l.reponses === 'object')
+    .sort((x, y) => (String(x.date_interaction) < String(y.date_interaction) ? 1 : -1))[0];
+  const propres = new Set(sections().filter(s => /notes|suite/i.test(s.titre)).flatMap(s => s.qs.map(q => q.id))), ids = new Set(questions().map(q => q.id)), a = {};
+  if (der) Object.entries(der.reponses).forEach(([k, v]) => { if (ids.has(k) && !propres.has(k) && answered(v)) a[k] = O.copie(v); });
+  return { ...a, ...preremplir(c) };
+};
+T.feuilleCompte = (c, le, cls = '') => feuille(T.reponsesConnues(c), false, le, cls);
 const imprimer = (mode = S.printMode || 'connu') => {
   S.printMode = mode; const vierge = mode === 'vierge';
   C.modal(`<h2>Imprimer la fiche</h2><p class="sub">${vierge ? 'Fiche vierge, à remplir à la main' : esc(S.A.raison || 'Structure') + ' : les réponses connues sont imprimées, les autres cases restent vides'}</p>
@@ -325,6 +386,7 @@ document.addEventListener('click', e => {
     C.toast(avant ? "Nouvelle fiche : la précédente reste dans l'historique du compte" : 'Nouvelle fiche, coordonnées reprises du compte');
   }
   if (t.id === 'creeropps') creerSuites();
+  if (t.id === 'planrdv') { const c = C.compte(S.ficheCompte), a = S.A; if (c && C.planifierRdv) C.planifierRdv(c.id, { date: a.rdv, objet: a.rdv_contact ? 'Rendez-vous avec ' + String(a.rdv_contact).slice(0, 150) : 'Rendez-vous' }); }
 });
 document.addEventListener('input', e => { const id = e.target.dataset && e.target.dataset.qi; if (id && e.target.closest('#qform')) { S.A[id] = e.target.value; apresReponse(null); } });
 document.addEventListener('change', e => { if (e.target.id === 'fichecpt') { C.ficheNouvelle(e.target.value); C.render(); } });

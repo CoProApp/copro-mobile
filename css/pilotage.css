@@ -20,3 +20,10 @@
 
 /* Marchés publics : deux liens sous le titre */
 .ao .t .lie+.lie{margin-left:14px}
+.ao-acts{display:flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
+@media (max-width:700px){.bandh:has(> .bandh-acts){flex-wrap:wrap}.bandh:has(> .bandh-acts)>h2{flex:1 1 100%}.bandh-acts{justify-content:flex-start}}
+.qe-s{font-size:14px;margin:16px 0 2px;display:flex;gap:8px;align-items:baseline}
+.qe-s:first-child{margin-top:0}
+.qe-acts{display:flex;gap:4px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
+label.f.qe-choix[hidden]{display:none}
+@media (max-width:640px){.row.qe{flex-wrap:wrap}.row.qe .qe-acts{width:100%;justify-content:flex-start}}

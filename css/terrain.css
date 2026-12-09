@@ -12,3 +12,8 @@
 /* Nom d'un contact : bouton qui ouvre sa fiche, présenté comme le nom en gras de la maquette. */
 .nom-lien{padding:0;border:0;background:none;font:inherit;font-weight:700;color:inherit;text-align:left;cursor:pointer}
 .nom-lien:hover{color:var(--brand-t);text-decoration:underline}
+/* Page du compte : boutons d'en-tête de carte (Noter, Rendez-vous, Nouvelle), lien léger dans l'historique. */
+.bandh-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.bandh h2 .sub{margin-left:4px}
+.nom-lien.leger{font-weight:inherit}
+.logo-acts{justify-content:flex-start;margin-top:8px}

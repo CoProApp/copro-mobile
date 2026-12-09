@@ -127,7 +127,7 @@ function construire({ utilisateurId } = {}) {
     return { id, nom: l.nom, type: TYPES[l.type] || 'Autre', statut: STATUTS[l.statut] || 'Prospect', taille: taille(l), ville, cp,
       adresse: [l.adresse, [cp, ville].filter(Boolean).join(' ')].filter(Boolean).join(', '), lat: num(l.lat), lon: num(l.lon), x: null, y: null,
       owner: l.owner ? String(l.owner) : null, tel: l.telephone || '', horaires: l.horaires || '', ouv: ouverture(l.horaires_ouverture),
-      email: l.email || '', site: l.site_web || '', siret: l.siret || null,
+      email: l.email || '', site: l.site_web || '', siret: l.siret || null, npc: !!l.ne_pas_contacter, npcMotif: l.ne_pas_contacter_motif || '',
       contacts: (contacts.get(id) || []).map(contact), contrats: (contrats.get(id) || []).map(contrat), histo: (histos.get(id) || []).map(echange), _ligne: l };
   });
   if (!demo) D.comptes.sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
@@ -152,11 +152,13 @@ function construire({ utilisateurId } = {}) {
 
   // Marchés ouverts, rattachés à un compte par SIRET ou par nom
   const parSiret = new Map(), parNom = new Map();
-  D.comptes.forEach(c => { if (c.siret) parSiret.set(c.siret, c.id); parNom.set(O.norm(c.nom), c.id); });
+  // Par le nom : « COMMUNE DE VITTEL », « Mairie de Vittel » et « Vittel » se rejoignent.
+  const cleNom = s => O.norm(s).replace(/^(mairie|commune|ville) (de la |de l |du |des |de |d )?/, '');
+  D.comptes.forEach(c => { if (c.siret) parSiret.set(c.siret, c.id); parNom.set(cleNom(c.nom), c.id); });
   const maintenant = Date.now();
   D.marches = L('marches').filter(m => m.date_limite && temps(m.date_limite) >= maintenant).sort((a, b) => temps(a.date_limite) - temps(b.date_limite)).map(m => {
     const det = m.details && typeof m.details === 'object' ? m.details : {};
-    const lie = (m.acheteur_siret && parSiret.get(m.acheteur_siret)) || (m.acheteur_nom && parNom.get(O.norm(m.acheteur_nom))) || null;
+    const lie = (m.acheteur_siret && parSiret.get(m.acheteur_siret)) || (m.acheteur_nom && parNom.get(cleNom(m.acheteur_nom))) || null;
     return { id: String(m.id), titre: m.titre, acheteur: m.acheteur_nom || 'Acheteur inconnu', type: m.type_procedure || 'Procédure non précisée',
       limite: { j: Math.max(0, O.joursEntre(m.date_limite)) }, estim: det.estimation || (m.montant_estime != null ? eur(m.montant_estime) + ' HT' : 'montant non communiqué'),
       metier: METIERS[m.metier] || 'Autre', source: SOURCES_MARCHE[m.source] || 'Autre', lie, url: m.url || null, _ligne: m };

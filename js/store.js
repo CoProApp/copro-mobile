@@ -325,6 +325,8 @@ const Store = {
   async effacer() { pret(); await toutEffacer(); emettre('change', { table: '*', ids: [], origine: 'local' }); emettreEtat(); },
 
   lignes(t) { return [...table(t).values()].filter(l => !l.deleted_at); },
+  // Toutes les lignes gardées, supprimées comprises (pour ne pas recréer ce qui a été retiré).
+  toutes(t) { return [...table(t).values()]; },
   ligne(t, id) { return id == null ? null : table(t).get(String(id)) || null; },
   par(t, colonne, valeur) {
     const v = valeur == null ? null : String(valeur);

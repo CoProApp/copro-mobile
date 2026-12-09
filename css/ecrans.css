@@ -106,6 +106,8 @@ div.f{display:grid;gap:6px;font-size:14px;font-weight:600}
 svg.spark{display:block;flex:none;overflow:visible}
 .logo-ste{display:inline-grid;place-items:center;padding:2px 8px;border:1px dashed var(--line2);border-radius:6px;font-size:11px;font-weight:700;color:var(--mute);white-space:nowrap}
 .logo-ste.big{width:96px;height:48px;font-size:13px}
+.logo-doc{max-width:170px;max-height:44px;object-fit:contain;display:block}
+.logo-apercu{width:96px;height:48px;object-fit:contain;border-radius:6px;background:#fff;border:1px solid var(--line)}
 
 /* Graphiques SVG : grille discrète, axes nets, texte jamais dans la couleur d'une série */
 .fig .grid{stroke:var(--line);stroke-width:1}
@@ -300,7 +302,7 @@ div.tl{container-type:inline-size}
 .tl-axis>div span:last-child{transform:translateX(-100%)}
 .tl-row{grid-template-columns:minmax(150px,230px) minmax(0,1fr);align-items:center;gap:16px}
 }
-@container (max-width:760px){
+@container (max-width:920px){
 .tl-axis>div span:nth-child(even){display:none}
 }
 
@@ -526,7 +528,8 @@ div.tl{container-type:inline-size}
 .ao .borne{grid-row:1/3}
 .ao .t{grid-column:2/-1}
 .ao>.met{grid-column:2;grid-row:2}
-.ao>.btn{grid-column:3;grid-row:2}
+.ao>.met{justify-self:start}
+.ao>.ao-acts{grid-column:2/-1;grid-row:3;justify-content:flex-start}
 }
 
 /* Pipeline : stations le long de la route, colonnes à glisser */
@@ -866,6 +869,8 @@ ol.qs li::marker{font-weight:700;color:var(--brand-t)}
 }
 
 /* Impression : seule la feuille ouverte part sur le papier */
+/* Fiches jointes à la feuille de route : imprimées seulement (case « Joindre une fiche »). */
+@media screen{.paper.fr-fiche{display:none}}
 @media print{
 body:has(#modal:not([hidden]) .paper) #root,.toast,.tip{display:none!important}
 #modal:has(.paper){position:static;display:block;padding:0;background:none}
@@ -874,6 +879,8 @@ body:has(#modal:not([hidden]) .paper) #root,.toast,.tip{display:none!important}
 .paper{padding:0;border:0;font-size:10.5pt}
 .pq,.rtab tr,.fr tr{break-inside:avoid}
 .pb,.rt{break-after:avoid}
+.paper+.paper{break-before:page}
+.sheet:has(#avecfiches:not(:checked)) .fr-fiche{display:none}
 }
 
 /* Doigts et mouvement : cibles de 44px au toucher, animations seulement si le système les accepte */

@@ -100,5 +100,18 @@ const imprimer = async () => {
   window.print();
 };
 
-window.Natif = { estTauri, estMobile, invoke, config, secret, lienAutorise, ouvrirLien, choisirFichier, nomFichier, lireFichier, enregistrerFichier, sql, imprimer };
+// Mises à jour de l'appli de bureau (src-tauri/src/maj.rs) : la vérification reçoit le jeton
+// de session ; l'installation envoie sa progression puis relance Co'Pro.
+const maj = {
+  disponible: estTauri,
+  async version() { try { return estTauri && T.app ? await T.app.getVersion() : null; } catch (e) { return null; } },
+  verifier: jeton => invoke('maj_verifier', { jeton }),
+  installer(surProgression) {
+    const canal = new T.core.Channel();
+    canal.onmessage = m => { try { if (surProgression) surProgression(m); } catch (e) { /* affichage seulement */ } };
+    return invoke('maj_installer', { progression: canal });
+  }
+};
+
+window.Natif = { estTauri, estMobile, invoke, config, secret, lienAutorise, ouvrirLien, choisirFichier, nomFichier, lireFichier, enregistrerFichier, sql, imprimer, maj };
 }

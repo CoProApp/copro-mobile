@@ -169,6 +169,12 @@ const Supa = {
   async motDePasseOublie(email) { await auth('recover', { email }); },
   async changerMotDePasse(nouveau) { return requete('/auth/v1/user', { methode: 'PUT', corps: { password: nouveau } }); },
   rafraichir,
+  // Jeton de session valide au moins une minute (rafraîchi si besoin), pour un appel hors de ce module.
+  async jetonFrais() {
+    if (!session) throw new ErreurSupa(401, 'session_absente', MESSAGES.session);
+    if (expireBientot()) await rafraichir();
+    return session.access_token;
+  },
   async deconnecter() {
     if (session) { try { await requete('/auth/v1/logout?scope=local', { methode: 'POST', nouvelEssai: false }); } catch (e) { /* hors connexion : la session locale est effacée quand même */ } }
     definirSession(null, 'deconnexion');

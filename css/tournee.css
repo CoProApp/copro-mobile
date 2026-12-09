@@ -27,6 +27,7 @@
 .imp-suivi{display:grid;gap:8px;width:100%}
 .imp-suivi .prog{height:8px}
 .imp-owner{max-width:320px}
-.regle.imp-bientot{grid-template-columns:56px minmax(0,1fr);color:var(--ink2)}
-.regle.imp-bientot .rn{color:var(--mute)}
+.regle.imp-sirene .rn{color:var(--ink2)}
+.regle .imp-sir-acts{grid-column:2/-1;justify-self:start;display:flex;gap:6px}
+@media (min-width:900px){.regle .imp-sir-acts{grid-column:auto;justify-self:end}}
 .btn.imp-danger{background:var(--bad);border-color:var(--bad);color:#fff}

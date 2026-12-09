@@ -9,7 +9,12 @@ const ilya = j => j === 0 ? "aujourd'hui" : j === -1 ? 'hier' : `il y a ${-j} j`
 const txt = v => (v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
 const heure = d => d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }).replace(':', 'h');
 // Jours ouvrés restants dans le mois, après aujourd'hui (fériés fixes retirés).
-const joursOuvres = () => { const d = new Date(), fin = new Date(d.getFullYear(), d.getMonth() + 1, 0), feries = ['1-1', '5-1', '5-8', '7-14', '8-15', '11-1', '11-11', '12-25']; let n = 0;
+// Pâques (algorithme de Meeus) : lundi de Pâques, Ascension et lundi de Pentecôte en découlent.
+const paques = a => { const b = a % 19, c = Math.floor(a / 100), d = a % 100, e = Math.floor(c / 4), f = c % 4, g = Math.floor((c + 8) / 25), h = Math.floor((c - g + 1) / 3),
+  i = (19 * b + c - e - h + 15) % 30, k = Math.floor(d / 4), l = d % 4, m = (32 + 2 * f + 2 * k - i - l) % 7, n = Math.floor((b + 11 * i + 22 * m) / 451), x = i + m - 7 * n + 114;
+  return new Date(a, Math.floor(x / 31) - 1, (x % 31) + 1); };
+const feriesDe = a => { const p = paques(a); return ['1-1', '5-1', '5-8', '7-14', '8-15', '11-1', '11-11', '12-25', ...[1, 39, 50].map(j => { const x = new Date(a, p.getMonth(), p.getDate() + j); return `${x.getMonth() + 1}-${x.getDate()}`; })]; };
+const joursOuvres = () => { const d = new Date(), fin = new Date(d.getFullYear(), d.getMonth() + 1, 0), feries = feriesDe(d.getFullYear()); let n = 0;
   for (let x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1); x <= fin; x.setDate(x.getDate() + 1)) { const w = x.getDay(); if (w > 0 && w < 6 && !feries.includes(`${x.getMonth() + 1}-${x.getDate()}`)) n++; } return n; };
 // Marge et activité : les siennes pour un commercial, celles de l'équipe pour l'admin.
 C.margeDe = () => { const ids = C.isAdmin() ? Object.keys(D.marge) : [S.as], l = ids.map(id => D.marge[id]).filter(Boolean);
@@ -29,6 +34,7 @@ const enLigne = () => !S.offline && C.etat().enLigne !== false && navigator.onLi
 // Droits (règles RLS) : le commercial modifie ses comptes, l'administrateur (double authentification validée) tous.
 const peutModifier = c => !!c && (C.isAdmin() || c.owner === S.as);
 T.peutModifier = peutModifier;
+T.feries = feriesDe;
 // Message après une écriture ; hors connexion, elle part au retour du réseau.
 const dit = msg => C.toast(enLigne() ? msg : `${msg} (hors-ligne : part au retour du réseau)`);
 const echec = err => { console.error(err); C.toast(err && err.message ? err.message : "L'enregistrement n'a pas abouti"); };
@@ -49,6 +55,7 @@ T.colonnesCompte = f => {
   if ('siret' in f) { const v = vide(f.siret) ? null : String(f.siret).replace(/\s/g, ''); if (v && !SIRET.test(v)) throw erreur('Le SIRET compte 14 chiffres.', 'siret'); l.siret = v; }
   if ('email' in f) { const v = net(f.email, 200); if (v && !EMAIL.test(v)) throw erreur('Adresse e-mail incomplète.', 'email'); l.email = v; }
   if ('site_web' in f) { let v = net(f.site_web, 300); if (v && !/^https?:\/\//i.test(v)) v = 'https://' + v; l.site_web = v; }
+  if ('ne_pas_contacter' in f) { l.ne_pas_contacter = !!f.ne_pas_contacter; l.ne_pas_contacter_motif = l.ne_pas_contacter ? net(f.ne_pas_contacter_motif, 300) : null; }
   if ('population' in f) { const v = vide(f.population) ? null : Number(String(f.population).replace(/\s/g, '')); if (v != null && !(Number.isInteger(v) && v >= 0)) throw erreur("Le nombre d'habitants est un nombre entier.", 'population'); l.population = v; }
   return l;
 };
@@ -139,11 +146,106 @@ T.enregistrerContact = async (compteId, f, id) => {
   }
   if (!St().ligne('comptes', compteId)) throw erreur('Compte introuvable.');
   const premier = !St().par('contacts', 'compte_id', compteId).length;
+  if (l.ne_pas_contacter) l.opposition_le = O.jourISO();
   return St().enregistrer('contacts', { compte_id: String(compteId), ...l, principal: premier, source: "Saisie dans Co'Pro" });
 };
 T.supprimerContact = id => St().supprimer('contacts', String(id));
 
 T.relanceFaite = id => St().enregistrer('relances', { id: String(id), faite: true, faite_le: O.maintenantISO() });
+
+// Échanges, relances, rendez-vous et contrats saisis depuis la page d'un compte : mêmes contrôles que la base
+// (types, statuts et métiers permis, fin après le début, montants positifs). Validation complète avant toute écriture.
+const JOUR = /^\d{4}-\d{2}-\d{2}$/;
+const TYPES_ECHANGE = ['appel', 'email', 'visite', 'rdv', 'courrier', 'salon', 'note'];
+const STATUTS_RDV = ['prevu', 'fait', 'annule', 'reporte'];
+const METIERS_CONTRAT = ['copieurs', 'telephonie', 'internet', 'mobile', 'informatique', 'autre'];
+const PERIODES = ['mois', 'trimestre', 'semestre', 'annee'];
+const long = (v, max) => (vide(v) ? null : String(v).trim().slice(0, max));
+const leCompte = id => {
+  const c = vide(id) ? null : St().ligne('comptes', id); if (!c || c.deleted_at) throw erreur('Compte introuvable.');
+  if (!C.isAdmin() && String(c.owner || '') !== String(S.as || '')) throw erreur("Ce compte n'est pas dans ton portefeuille.");
+  return c;
+};
+const leContact = (compteId, id) => {
+  if (vide(id)) return null;
+  const k = St().ligne('contacts', id);
+  if (!k || k.deleted_at || String(k.compte_id) !== String(compteId)) throw erreur("Ce contact n'est pas dans ce compte.", 'contact');
+  return String(k.id);
+};
+const leJour = (v, champ, quoi) => { if (vide(v)) return null; if (!JOUR.test(v) || isNaN(new Date(`${v}T12:00:00`))) throw erreur(`${quoi} illisible.`, champ); return v; };
+T.colonnesRelance = (compteId, f) => {
+  const motif = net(f.motif, 500); if (!motif) throw erreur('Dis pourquoi relancer.', 'motif');
+  const echeance = leJour(f.echeance, 'echeance', 'Date de relance'); if (!echeance) throw erreur('Choisis le jour de la relance.', 'echeance');
+  if (O.joursEntre(echeance) < 0) throw erreur('La relance tombe dans le passé.', 'echeance');
+  return { compte_id: String(compteId), echeance, motif };
+};
+T.prevoirRelance = async (compteId, f) => { leCompte(compteId); return St().enregistrer('relances', T.colonnesRelance(compteId, f)); };
+// Relance reportée : nouveau jour (pas dans le passé), motif éventuellement reformulé.
+T.reporterRelance = async (id, f) => {
+  const r = St().ligne('relances', id);
+  if (!r || r.deleted_at || r.faite) throw erreur('Relance introuvable ou déjà faite.');
+  leCompte(r.compte_id);
+  const col = T.colonnesRelance(r.compte_id, { motif: f.motif == null ? r.motif : f.motif, echeance: f.echeance });
+  return St().enregistrer('relances', { id: String(id), echeance: col.echeance, motif: col.motif });
+};
+// Premier jour ouvré (ni week-end ni férié) à partir de dans n jours.
+T.jourOuvre = (n, depuis = new Date()) => {
+  const d = new Date(depuis.getFullYear(), depuis.getMonth(), depuis.getDate() + n, 12);
+  while (d.getDay() === 0 || d.getDay() === 6 || feriesDe(d.getFullYear()).includes(`${d.getMonth() + 1}-${d.getDate()}`)) d.setDate(d.getDate() + 1);
+  return O.jourISO(d);
+};
+T.noterEchange = async (compteId, f) => {
+  leCompte(compteId);
+  const texte = long(f.texte, 4000); if (!texte) throw erreur("Écris ce qui s'est dit, même en deux mots.", 'texte');
+  const jour = leJour(f.date, 'date', 'Date');
+  if (jour && O.joursEntre(jour) > 0) throw erreur("Un échange se note une fois passé : pour plus tard, prévois une relance ou un rendez-vous.", 'date');
+  // Aujourd'hui : l'heure de la saisie ; un jour passé : midi, faute de mieux.
+  const quand = jour && O.joursEntre(jour) < 0 ? new Date(`${jour}T12:00:00`) : new Date();
+  const ligne = { compte_id: String(compteId), type: TYPES_ECHANGE.includes(f.type) ? f.type : 'note', date_interaction: quand.toISOString(), texte, contact_id: leContact(compteId, f.contact) };
+  const relance = f.relance ? T.colonnesRelance(compteId, f.relance) : null;
+  const r = await St().enregistrer('interactions', ligne);
+  if (relance) await St().enregistrer('relances', relance);
+  return r;
+};
+T.enregistrerRdv = async (compteId, f, id) => {
+  leCompte(compteId);
+  const avant = id ? St().ligne('rdv', id) : null; if (id && (!avant || avant.deleted_at)) throw erreur('Rendez-vous introuvable.');
+  const jour = leJour(f.date, 'date', 'Date'); if (!jour) throw erreur('Choisis le jour du rendez-vous.', 'date');
+  if (vide(f.heure) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(f.heure).slice(0, 5))) throw erreur("Choisis l'heure du rendez-vous.", 'heure');
+  const debut = new Date(`${jour}T${String(f.heure).slice(0, 5)}:00`);
+  const duree = vide(f.duree) ? 60 : Number(f.duree);
+  if (!Number.isInteger(duree) || duree < 5 || duree > 720) throw erreur('La durée va de 5 minutes à 12 heures.', 'duree');
+  const ligne = { debut: debut.toISOString(), duree_minutes: duree, objet: net(f.objet, 200) || 'Rendez-vous', lieu: net(f.lieu, 300), contact_id: leContact(compteId, f.contact) };
+  if ('statut' in f) ligne.statut = STATUTS_RDV.includes(f.statut) ? f.statut : 'prevu';
+  if ('compte_rendu' in f) ligne.compte_rendu = long(f.compte_rendu, 4000);
+  return St().enregistrer('rdv', id ? { id: String(id), ...ligne } : { compte_id: String(compteId), statut: 'prevu', ...ligne });
+};
+T.supprimerRdv = id => St().supprimer('rdv', String(id));
+// Fin d'un contrat : début + durée, la veille du même jour (du 1er mars 2024 sur 36 mois au 28 février 2027).
+T.finContrat = (debut, mois) => { const [a, m, j] = debut.split('-').map(Number); return O.jourISO(new Date(a, m - 1 + mois, j - 1)); };
+T.colonnesContrat = f => {
+  const l = { metier: METIERS_CONTRAT.includes(f.metier) ? f.metier : 'autre', est_notre_contrat: !!f.est_notre_contrat };
+  l.prestataire = l.est_notre_contrat ? null : net(f.prestataire, 120);
+  l.detail = net(f.detail, 300);
+  l.debut = leJour(f.debut, 'debut', 'Date de début');
+  l.fin = leJour(f.fin, 'fin', 'Date de fin');
+  if (vide(f.duree_mois)) l.duree_mois = null;
+  else { const n = Number(f.duree_mois); if (!Number.isInteger(n) || n <= 0 || n > 240) throw erreur('La durée se compte en mois entiers, de 1 à 240.', 'duree_mois'); l.duree_mois = n; }
+  if (!l.fin && l.debut && l.duree_mois) l.fin = T.finContrat(l.debut, l.duree_mois);
+  if (l.debut && l.fin && l.fin < l.debut) throw erreur('La fin tombe avant le début.', 'fin');
+  if (vide(f.loyer)) l.loyer = null;
+  else { const n = Number(String(f.loyer).replace(/\s/g, '').replace(',', '.')); if (!Number.isFinite(n) || n < 0) throw erreur('Le loyer est un montant positif.', 'loyer'); l.loyer = Math.round(n * 100) / 100; }
+  l.periodicite = l.loyer != null && PERIODES.includes(f.periodicite) ? f.periodicite : null;
+  l.notes = long(f.notes, 2000);
+  return l;
+};
+T.enregistrerContrat = async (compteId, f, id) => {
+  leCompte(compteId);
+  const l = T.colonnesContrat(f);
+  if (id) { const avant = St().ligne('contrats', id); if (!avant || avant.deleted_at) throw erreur('Contrat introuvable.'); return St().enregistrer('contrats', { id: String(id), ...l }); }
+  return St().enregistrer('contrats', { compte_id: String(compteId), ...l, source: "Saisie dans Co'Pro" });
+};
+T.supprimerContrat = id => St().supprimer('contrats', String(id));
 
 // Réattribution : administrateur avec la double authentification validée (aal2), vers un utilisateur actif.
 T.reattribuer = async (id, owner) => {
@@ -168,20 +270,32 @@ T.rendreFocus = ecran => { const f = focusNote; focusNote = null; if (!f || f.ec
 
 // ---------- Frise des échéances (partagée avec l'écran Échéances) ----------
 // Une ligne par contrat sur H mois à partir d'aujourd'hui : fenêtre d'approche (18 à 6 mois avant la fin) et date de fin.
-C.frise = (items, H = 24, avecCompte = true) => {
+// Le nom d'un contrat (prestataire) devient un bouton qui l'ouvre quand on peut le modifier (page du compte).
+const lienContrat = k => `<button type="button" class="nom-lien" data-contrat="${esc(k.id)}" aria-haspopup="dialog" aria-label="Modifier le contrat ${esc(k.type.toLowerCase())} ${k.prestataire === 'Nous' ? 'chez nous' : 'chez ' + esc(k.prestataire)}">${esc(k.prestataire)}</button>`;
+C.frise = (items, H = 24, avecCompte = true, modifiable = false) => {
   const pas = H > 12 ? 3 : 2, ticks = Array.from({ length: Math.floor(H / pas) + 1 }, (_, i) => i * pas);
   const pc = m => Math.max(0, Math.min(H, m)) / H * 100;
   return `<div class="tl"><div class="tl-axis" aria-hidden="true"><span></span><div>${ticks.map(m => `<span style="left:${pc(m)}%">${C.rel({ m }).toLocaleDateString('fr-FR', { month: 'short', year: '2-digit' })}</span>`).join('')}</div></div>
     ${items.map(x => { const m = C.mois(x.d), p = pc(m), w0 = pc(m - 18), w1 = pc(m - 6), mc = C.mc(x.k.type), hors = m > H;
-      return `<div class="tl-row"><div class="tl-l"><span class="met ${mc}">${esc(x.k.type)}</span>${avecCompte ? `<a href="#" data-compte="${esc(x.c.id)}"><b>${esc(x.c.nom)}</b></a>` : `<b>${esc(x.k.prestataire)}</b>`}<small>${esc(avecCompte ? x.k.prestataire : x.k.detail)}</small></div>
+      return `<div class="tl-row"><div class="tl-l"><span class="met ${mc}">${esc(x.k.type)}</span>${avecCompte ? `<a href="#" data-compte="${esc(x.c.id)}"><b>${esc(x.c.nom)}</b></a>` : modifiable ? lienContrat(x.k) : `<b>${esc(x.k.prestataire)}</b>`}<small>${esc(avecCompte ? x.k.prestataire : x.k.detail)}</small></div>
         <div class="tl-t">${ticks.map(t => `<i class="tl-g" style="left:${pc(t)}%"></i>`).join('')}${w1 > w0 ? `<i class="tl-win" style="left:${w0}%;width:${w1 - w0}%" data-tip="Période idéale pour l'approcher : de 18 à 6 mois avant la fin du contrat"></i>` : ''}
         ${hors ? `<span class="tl-hors">fin le ${C.fdate(x.d)} ›</span>` : `<i class="tl-end ${mc} ${m <= 6 ? 'urg' : ''}" style="left:${p}%" tabindex="0" data-tip="${esc(x.k.type)} ${x.k.prestataire === 'Nous' ? 'chez nous' : 'chez ' + esc(x.k.prestataire)}\nFin le ${C.fdate(x.d)}${m < 0 ? ' (dépassée)' : ` (dans ${m} mois)`}"></i><span class="tl-d" style="left:${p}%">${m < 0 ? 'dépassée' : C.fmois(x.d)}</span>`}</div></div>`; }).join('')}</div>`;
 };
 
 // ---------- Ma journée ----------
 // Départ et retour : en démonstration les heures de la maquette ; sinon calculés depuis les trajets (55 km/h, 10 min de marge).
+// Arrêts du jour : rendez-vous, plus les visites de la tournée préparée pour aujourd'hui (heure d'arrivée estimée).
+const arretsDuJour = () => {
+  const rdvs = D.rdv.map(r => ({ h: minutes(r.h), c: C.compte(r.compte), objet: r.objet, duree: r.duree })).filter(a => a.c);
+  const tr = C.tournee && C.tournee.duJour ? C.tournee.duJour(O.jourISO()) : null;
+  const visites = tr ? tr.arrets.filter(a => a.compte && C.compte(a.compte) && !rdvs.some(r => r.c.id === a.compte))
+    .map(a => ({ h: Math.round(a.arr / 5) * 5, c: C.compte(a.compte), objet: 'Visite de la tournée', duree: a.duree, tour: true })) : [];
+  return [...rdvs, ...visites].sort((a, b) => a.h - b.h);
+};
+const resumeJour = () => { const a = arretsDuJour(), v = a.filter(x => x.tour).length, r = a.length - v;
+  return [r ? `${r} rendez-vous` : v ? '' : 'Aucun rendez-vous', v ? `${v} visite${v > 1 ? 's' : ''} de tournée` : ''].filter(Boolean).join(', '); };
 const route = () => {
-  const arrets = D.rdv.map(r => ({ h: minutes(r.h), c: C.compte(r.compte), objet: r.objet, duree: r.duree })).filter(a => a.c);
+  const arrets = arretsDuJour();
   if (!arrets.length) return `<div class="bandh"><h2>Route du jour</h2><span class="sub">aucun arrêt</span></div><p class="empty">Aucun rendez-vous aujourd'hui. <a href="#tournee">Prépare la tournée de demain</a></p>`;
   const demo = C.estDemo(), premier = arrets[0], dernier = arrets[arrets.length - 1];
   const trajet = (a, b) => { const k = C.km(a, b); return k ? k / 55 * 60 : 20; };
@@ -248,7 +362,7 @@ const anticiper = () => {
   <div class="proches">${proches.map(x => `<div class="pr">${x.p}<div class="t">${x.html}</div></div>`).join('')}</div>`;
 };
 const relances = rel => `<div class="bandh"><h2>Relances</h2><span class="sub">${rel.length}</span></div>
-  ${rel.map(r => { const c = C.compte(r.compte), j = r.quand.j || 0; return `<div class="row rel"><button class="okbtn" data-fait="${esc(r.id)}" aria-label="Marquer comme faite : ${esc(r.x)}">${C.icon('check')}</button><div class="t">${esc(r.x)}<br><small><a href="#" data-compte="${esc(c.id)}">${esc(c.nom)}</a></small></div><span class="pill ${j < 0 ? 'red' : j === 0 ? 'amb' : ''}">${j < 0 ? 'en retard' : j === 0 ? "aujourd'hui" : 'dans ' + j + ' j'}</span></div>`; }).join('') || '<p class="empty">Aucune relance.</p>'}`;
+  ${rel.map(r => { const c = C.compte(r.compte), j = r.quand.j || 0; return `<div class="row rel"><button class="okbtn" data-fait="${esc(r.id)}" aria-label="Marquer comme faite : ${esc(r.x)}">${C.icon('check')}</button><div class="t">${esc(r.x)}<br><small><a href="#" data-compte="${esc(c.id)}">${esc(c.nom)}</a></small></div><span class="pill ${j < 0 ? 'red' : j === 0 ? 'amb' : ''}">${j < 0 ? 'en retard' : j === 0 ? "aujourd'hui" : 'dans ' + j + ' j'}</span><button class="btn sm ghost ico" data-reporter="${esc(r.id)}" aria-label="Reporter : ${esc(r.x)}" data-tip="Reporter">${C.icon('cal')}</button></div>`; }).join('') || '<p class="empty">Aucune relance.</p>'}`;
 const signaux = () => { const l = D.signaux.filter(s => C.mesComptes().some(c => c.id === s.compte));
   return `<div class="bandh"><h2>Ce qui a bougé chez tes comptes</h2><span class="sub">trouvé par l'analyse IA</span></div>
   ${l.map(s => { const c = C.compte(s.compte); return `<div class="row sig"><span class="sq ${C.mc(s.m)}" aria-hidden="true"></span><div class="t"><b>${esc(s.x)}</b><br><small><a href="#" data-compte="${esc(c.id)}" data-ia="1">${esc(c.nom)}</a><span class="src">${C.icon('globe')}${esc(s.src)}</span></small></div><small class="sub nowrap">${ilya(s.j)}</small></div>`; }).join('') || '<p class="empty">Rien de nouveau.</p>'}`; };
@@ -259,7 +373,7 @@ const semaine = () => { const a = C.activiteDe(), l = [['Rendez-vous', a.rdv], [
 C.screens.accueil = { render() {
   T.noterFocus('accueil');
   const mes = C.mesComptes(), rel = D.relances.filter(r => mes.some(c => c.id === r.compte)), retard = rel.filter(r => (r.quand.j || 0) < 0).length;
-  return `<div class="head" data-ecran="accueil"><div><h1>${cap(C.fjour(new Date()))}</h1><p>${D.rdv.length ? `${D.rdv.length} rendez-vous` : 'Aucun rendez-vous'}${retard ? `, ${retard} relance${retard > 1 ? 's' : ''} en retard` : ''}</p></div>
+  return `<div class="head" data-ecran="accueil"><div><h1>${cap(C.fjour(new Date()))}</h1><p>${resumeJour()}${retard ? `, ${retard} relance${retard > 1 ? 's' : ''} en retard` : ''}</p></div>
     <div class="acts"><button class="btn" data-go="tournee">${C.icon('tournee')}Tournée de demain</button><button class="btn pri" data-go="fiche">${C.icon('ajout')}Nouvelle fiche</button></div></div>
   <div class="grid acc">
     <section class="card span2 routec">${route()}</section>
@@ -288,7 +402,7 @@ C.renderList = () => {
   const l = C.mesComptes().filter(c => garde(c, S.filtre)).filter(c => !q || [c.nom, c.ville, c.type, ...c.contacts.map(k => k.nom)].join(' ').toLowerCase().includes(q));
   const el = C.$('#liste'); if (!el) return;
   el.innerHTML = l.length ? `<div class="scroll"><table class="stack pf"><thead><tr><th>Compte</th><th>Ville</th><th><span class="covh" role="img" aria-label="Métiers : copieurs, téléphonie, internet, informatique">${C.METIERS.map(m => `<i data-tip="${m}">${m.slice(0, 3)}</i>`).join('')}</span></th><th>Prochaine échéance</th><th>Statut</th>${C.isAdmin() ? '<th>Suivi par</th>' : ''}</tr></thead><tbody>
-    ${l.map(c => { const e = C.echeance(c); return `<tr class="click" data-compte="${esc(c.id)}"><td><b>${esc(c.nom)}</b><br><small class="sub">${esc(c.type)}, ${esc(c.taille)}</small></td><td data-l="Ville">${esc(c.ville)}</td><td data-l="Métiers">${couverture(c)}</td>
+    ${l.map(c => { const e = C.echeance(c); return `<tr class="click" data-compte="${esc(c.id)}"><td><b>${esc(c.nom)}</b>${c.npc ? ' <span class="pill red" data-tip="Opposition à la prospection">ne pas démarcher</span>' : ''}<br><small class="sub">${esc(c.type)}, ${esc(c.taille)}</small></td><td data-l="Ville">${esc(c.ville)}</td><td data-l="Métiers">${couverture(c)}</td>
       <td data-l="Échéance">${e ? `<span class="nowrap">${esc(e.type)} ${C.pillMois(e.d)}</span>` : '<span class="sub">inconnue</span>'}</td><td data-l="Statut"><span class="pill ${c.statut === 'Client' ? 'ok' : ''}">${esc(c.statut)}</span></td>
       ${C.isAdmin() ? `<td data-l="Suivi par"><select class="reatt" data-id="${esc(c.id)}" aria-label="Réattribuer ${esc(c.nom)}">${choixSuivi(c)}</select></td>` : ''}</tr>`; }).join('')}
     </tbody></table></div>` : q ? `<p class="empty pad">Aucun compte ne correspond à « ${esc(S.q)} ». <a href="#" id="raz">Effacer la recherche</a></p>`
@@ -396,16 +510,17 @@ const jourDe = d => { const j = O.joursEntre(d); return j === 0 ? "aujourd'hui" 
 const historique = c => {
   const ev = [], par = t => St().par(t, 'compte_id', c.id), metier = m => (V.LIBELLES.METIERS[m] || 'autre').toLowerCase();
   c.histo.forEach(h => { const l = h._ligne || {}, d = O.lireDate(l.date_interaction); if (d) ev.push({ d, pill: h.t, x: h.x || 'Échange', fiche: l.reponses ? h.id : null }); });
-  par('rdv').forEach(r => { const d = O.lireDate(r.debut); if (d) ev.push({ d, pill: 'RDV', x: r.objet || 'Rendez-vous', meta: [ETATS_RDV[r.statut], r.compte_rendu].filter(Boolean).join(' : '), heure: true }); });
+  par('rdv').forEach(r => { const d = O.lireDate(r.debut); if (d) ev.push({ d, pill: 'RDV', x: r.objet || 'Rendez-vous', meta: [ETATS_RDV[r.statut], r.compte_rendu].filter(Boolean).join(' : '), heure: true, rdv: String(r.id) }); });
   par('relances').filter(r => r.faite).forEach(r => { const d = O.lireDate(r.faite_le) || O.lireDate(r.echeance); if (d) ev.push({ d, pill: 'Relance', x: r.motif, meta: 'faite' }); });
   par('opportunites').filter(o => ISSUES[o.etape]).forEach(o => { const d = O.lireDate(o.date_signature_prevue) || O.lireDate(o.updated_at);
     if (d) ev.push({ d, pill: 'Affaire', x: `${ISSUES[o.etape]} : ${o.titre}`, meta: [o.montant != null ? C.eur(+o.montant) : '', o.etape === 'perdu' ? o.motif_perte : ''].filter(Boolean).join(', ') }); });
   par('contrats').filter(k => k.debut).forEach(k => { const d = O.lireDate(k.debut);
     if (d) ev.push({ d, pill: 'Contrat', x: `Début du contrat ${metier(k.metier)} ${k.est_notre_contrat ? 'chez nous' : k.prestataire ? 'chez ' + k.prestataire : ''}`.trim(), meta: k.detail || '' }); });
   const maint = new Date(), l = [...ev.filter(e => e.d > maint).sort((a, b) => a.d - b.d), ...ev.filter(e => e.d <= maint).sort((a, b) => b.d - a.d)];
-  const tout = S.histoTout === c.id, vus = tout ? l : l.slice(0, 8);
-  return `<div class="bandh"><h2>Historique</h2>${l.length ? `<span class="sub">${l.length}</span>` : ''}</div>
-  ${vus.map(e => `<div class="row"><span class="pill">${esc(e.pill)}</span><div class="t">${esc(e.x)}${e.meta ? `<br><small>${esc(e.meta)}</small>` : ''}${e.fiche ? `<br><small><a href="#" data-voirfiche="${esc(e.fiche)}">Voir la fiche</a></small>` : ''}</div><small class="sub nowrap">${e.d > maint ? 'à venir, ' : ''}${jourDe(e.d)}${e.heure ? ', ' + heure(e.d) : ''}</small></div>`).join('') || '<p class="empty">Aucun échange pour le moment.</p>'}
+  const tout = S.histoTout === c.id, vus = tout ? l : l.slice(0, 8), edit = peutModifier(c);
+  const titre = e => (e.rdv && edit ? `<button type="button" class="nom-lien leger" data-rdv="${esc(e.rdv)}" aria-haspopup="dialog">${esc(e.x)}</button>` : esc(e.x));
+  return `<div class="bandh"><h2>Historique${l.length ? ` <span class="sub">${l.length}</span>` : ''}</h2>${edit ? `<span class="bandh-acts"><button class="btn sm" id="addh">${C.icon('ajout')}Noter</button><button class="btn sm" id="addrdv">${C.icon('cal')}Rendez-vous</button></span>` : ''}</div>
+  ${vus.map(e => `<div class="row"><span class="pill">${esc(e.pill)}</span><div class="t">${titre(e)}${e.meta ? `<br><small>${esc(e.meta)}</small>` : ''}${e.fiche ? `<br><small><a href="#" data-voirfiche="${esc(e.fiche)}">Voir la fiche</a></small>` : ''}</div><small class="sub nowrap">${e.d > maint ? 'à venir, ' : ''}${jourDe(e.d)}${e.heure ? ', ' + heure(e.d) : ''}</small></div>`).join('') || '<p class="empty">Aucun échange pour le moment.</p>'}
   ${l.length > vus.length ? `<button class="btn sm wide-btn" id="histotout">Tout l'historique (${l.length})</button>` : ''}`;
 };
 const coordonnees = c => {
@@ -419,30 +534,31 @@ const coordonnees = c => {
 };
 const contacts = c => { const edit = peutModifier(c);
   return `<div class="bandh"><h2>Contacts</h2>${edit ? `<button class="btn sm" id="addc">${C.icon('ajout')}Ajouter</button>` : ''}</div>
-  ${c.contacts.map(k => { const npc = !!(k._ligne && k._ligne.ne_pas_contacter), nom = `${k.civ ? esc(k.civ) + ' ' : ''}${esc(k.nom)}`;
+  ${c.contacts.map(k => { const npc = !!(k._ligne && k._ligne.ne_pas_contacter), bloque = npc || c.npc, nom = `${k.civ ? esc(k.civ) + ' ' : ''}${esc(k.nom)}`;
     return `<div class="row"><div class="av" aria-hidden="true">${esc(C.ini(k.nom))}</div><div class="t">${edit ? `<button type="button" class="nom-lien" data-contact="${esc(k.id)}" aria-haspopup="dialog" aria-label="Modifier ${esc(k.nom)}">${nom}</button>` : `<b>${nom}</b>`}<br><small>${esc(k.fonction)}</small>${npc ? ' <span class="pill red" tabindex="0" data-tip="S\'est opposé à la prospection (RGPD) : ne pas le démarcher">ne pas démarcher</span>' : ''}</div>
-      ${!npc && k.tel ? `<a class="btn sm ico" href="tel:${esc(k.tel.replace(/[^\d+]/g, ''))}" aria-label="Appeler ${esc(k.nom)}" data-tip="${esc(k.tel)}">${C.icon('tel')}</a>` : ''}${!npc && k.email ? `<a class="btn sm ico" href="mailto:${esc(k.email)}" aria-label="Écrire à ${esc(k.nom)}" data-tip="${esc(k.email)}">${C.icon('mail')}</a>` : ''}</div>`; }).join('') || '<p class="empty">Aucun contact : à compléter lors de la visite.</p>'}`; };
+      ${!bloque && k.tel ? `<a class="btn sm ico" href="tel:${esc(k.tel.replace(/[^\d+]/g, ''))}" aria-label="Appeler ${esc(k.nom)}" data-tip="${esc(k.tel)}">${C.icon('tel')}</a>` : ''}${!bloque && k.email ? `<a class="btn sm ico" href="mailto:${esc(k.email)}" aria-label="Écrire à ${esc(k.nom)}" data-tip="${esc(k.email)}">${C.icon('mail')}</a>` : ''}</div>`; }).join('') || '<p class="empty">Aucun contact : à compléter lors de la visite.</p>'}`; };
 const ETAPES = D.etapes.map(e => e[0]);
 C.screens.compte = { render() {
   T.noterFocus('compte');
-  const c = C.compte(S.compte), opps = D.opps.filter(o => o.compte === c.id), mk = D.marches.filter(m => m.lie === c.id);
+  const c = C.compte(S.compte), opps = D.opps.filter(o => o.compte === c.id), mk = D.marches.filter(m => m.lie === c.id), edit = peutModifier(c);
   const ct = c.contrats.filter(k => k.fin).map(k => ({ c, k, d: C.rel(k.fin) })).sort((a, b) => a.d - b.d);
   return `<div class="head" data-ecran="compte"><div><p class="crumb"><a href="#portefeuille">Portefeuille</a> › ${esc(c.type)}</p><h1>${esc(c.nom)}</h1>
-    <p class="meta">${couverture(c)}<span>${esc(c.taille)}${c.ville ? ', ' + esc(c.ville) : ''}</span><span class="pill ${c.statut === 'Client' ? 'ok' : ''}">${esc(c.statut)}</span>${C.isAdmin() ? `<span class="sub">suivi par ${esc(C.nomUser(c.owner) || 'personne')}</span>` : ''}</p></div>
+    <p class="meta">${couverture(c)}<span>${esc(c.taille)}${c.ville ? ', ' + esc(c.ville) : ''}</span><span class="pill ${c.statut === 'Client' ? 'ok' : ''}">${esc(c.statut)}</span>${c.npc ? '<span class="pill red">Ne pas démarcher</span>' : ''}${C.isAdmin() ? `<span class="sub">suivi par ${esc(C.nomUser(c.owner) || 'personne')}</span>` : ''}</p></div>
     <div class="acts"><a class="btn" href="${esc(C.waze(c))}" target="_blank" rel="noopener">${C.icon('nav')}Waze</a><button class="btn" id="totour">${C.icon('tournee')}Tournée</button><button class="btn" id="tosim">${C.icon('simulateur')}Simuler</button><button class="btn pri" id="tofiche">${C.icon('fiche')}Remplir une fiche</button></div></div>
+  ${c.npc ? `<div class="alerte bad mb" role="note">${C.icon('alerte')}<div><b>La structure s'oppose à la prospection${c.npcMotif ? ' : ' + esc(c.npcMotif) : ''}.</b> Pas d'appel, d'e-mail ni de visite commerciale ; tu peux répondre à ses demandes.</div></div>` : ''}
   <div class="cpt">
     <div class="grid">
       <section class="card ia" id="ia" aria-live="polite">${iaPanel(c)}</section>
-      <section class="card"><div class="bandh"><h2>Contrats en place</h2><span class="sub">${c.contrats.length}</span></div>${ct.length ? C.frise(ct, 24, false) : ''}
-        ${c.contrats.filter(k => !k.fin).map(k => `<div class="row"><span class="met ${C.mc(k.type)}">${esc(k.type)}</span><div class="t">${esc(k.prestataire)}<br><small>${esc(k.detail)}</small></div><span class="sub">fin inconnue</span></div>`).join('')}
-        ${c.contrats.length ? '' : `<p class="empty">${C.estDemo() ? 'Aucun contrat connu : la fiche de prospection les remplira.' : 'Aucun contrat connu pour le moment.'}</p>`}</section>
+      <section class="card"><div class="bandh"><h2>Contrats en place${c.contrats.length ? ` <span class="sub">${c.contrats.length}</span>` : ''}</h2>${edit ? `<button class="btn sm" id="addk">${C.icon('ajout')}Ajouter</button>` : ''}</div>${ct.length ? C.frise(ct, 24, false, edit) : ''}
+        ${c.contrats.filter(k => !k.fin).map(k => `<div class="row"><span class="met ${C.mc(k.type)}">${esc(k.type)}</span><div class="t">${edit ? lienContrat(k) : esc(k.prestataire)}<br><small>${esc(k.detail)}</small></div><span class="sub">fin inconnue</span></div>`).join('')}
+        ${c.contrats.length ? '' : `<p class="empty">Aucun contrat connu : la fiche de prospection${edit ? ', l\'import ou « Ajouter »' : ' ou l\'import'} les fera apparaître.</p>`}</section>
       <section class="card" id="histo">${historique(c)}</section>
     </div>
     <div class="grid">
       <section class="card">${coordonnees(c)}</section>
       <section class="card">${contacts(c)}</section>
-      <section class="card"><div class="bandh"><h2>Affaires en cours</h2><a href="#pipeline">Pipeline</a></div>${opps.map(o => { const k = ETAPES.indexOf(o.etape);
-        return `<div class="row opp"><div class="t"><b>${esc(o.titre)}</b><span class="stn" role="img" aria-label="Étape : ${esc(o.etape)}" data-tip="${esc(o.etape)}">${ETAPES.map((e, i) => `<i class="${i <= k ? 'on' : ''}"></i>`).join('')}</span></div>${o._ligne && o._ligne.montant == null ? '<span class="sub nowrap">à chiffrer</span>' : `<b class="num">${C.eur(o.montant)}</b>`}</div>`; }).join('') || '<p class="empty">Aucune affaire.</p>'}</section>
+      <section class="card"><div class="bandh"><h2>Affaires en cours</h2><span class="bandh-acts"><a href="#pipeline">Pipeline</a>${edit && C.nouvelleAffaire ? `<button class="btn sm" id="addopp">${C.icon('ajout')}Nouvelle</button>` : ''}</span></div>${opps.map(o => { const k = ETAPES.indexOf(o.etape);
+        return `<div class="row opp"><div class="t">${edit && C.ouvrirAffaire ? `<button type="button" class="nom-lien" data-ouvriraff="${esc(o.id)}" aria-haspopup="dialog">${esc(o.titre)}</button>` : `<b>${esc(o.titre)}</b>`}<span class="stn" role="img" aria-label="Étape : ${esc(o.etape)}" data-tip="${esc(o.etape)}">${ETAPES.map((e, i) => `<i class="${i <= k ? 'on' : ''}"></i>`).join('')}</span></div>${o._ligne && o._ligne.montant == null ? '<span class="sub nowrap">à chiffrer</span>' : `<b class="num">${C.eur(o.montant)}</b>`}</div>`; }).join('') || '<p class="empty">Aucune affaire.</p>'}</section>
       ${mk.length ? `<section class="card"><div class="bandh"><h2>Appel d'offres en cours</h2></div>${mk.map(m => `<div class="row"><span class="borne ${m.limite.j <= 15 ? 'r' : ''}"><b>J-${m.limite.j}</b></span><div class="t"><b>${esc(m.titre)}</b><br><small>${esc(m.estim)}</small></div></div>`).join('')}</section>` : ''}
     </div>
   </div>`;
@@ -479,17 +595,20 @@ const formCompte = (v, id) => `<form id="cf_form" class="grid g2" novalidate${id
   ${champ('cf_cp', 'Code postal', v.code_postal, 'maxlength="5" inputmode="numeric" autocomplete="off"')}
   ${champ('cf_ville', 'Ville', v.ville, 'maxlength="120" autocomplete="off"')}
   ${champ('cf_tel', 'Téléphone du standard', v.telephone, 'maxlength="40" inputmode="tel" autocomplete="off"')}
-  ${champ('cf_siret', 'SIRET <small class="sub">(facultatif)</small>', v.siret, 'maxlength="17" inputmode="numeric" autocomplete="off"')}
+  ${champ('cf_siret', 'SIRET, facultatif', v.siret, 'maxlength="17" inputmode="numeric" autocomplete="off"')}
   ${id ? `${champ('cf_horaires', "Jours et horaires d'ouverture", v.horaires, 'maxlength="300"', 'wide')}
     ${champ('cf_pop', 'Habitants', v.population, 'maxlength="9" inputmode="numeric"')}
     ${champ('cf_eff', 'Effectif', v.effectif, 'maxlength="60" placeholder="12 salariés"')}
     <label class="f">E-mail<input type="email" id="cf_email" value="${esc(v.email || '')}" maxlength="200" autocomplete="off"></label>
-    ${champ('cf_site', 'Site web', v.site_web, 'maxlength="300" inputmode="url" placeholder="https://"')}` : ''}
+    ${champ('cf_site', 'Site web', v.site_web, 'maxlength="300" inputmode="url" placeholder="https://"')}
+    <label class="check wide"><input type="checkbox" id="cf_npc" ${v.ne_pas_contacter ? 'checked' : ''}>La structure s'oppose à la prospection (RGPD) : ne plus la démarcher</label>
+    ${champ('cf_npc_motif', 'Motif, facultatif', v.ne_pas_contacter_motif, 'maxlength="300" placeholder="Demande du secrétariat, liste d’opposition…"', 'wide')}` : ''}
   <div class="alerte bad wide" id="cf_err" role="alert" hidden></div>
   <div class="acts wide" id="cf_acts"><button class="btn pri" type="submit">${id ? 'Enregistrer' : 'Créer le compte'}</button><button class="btn" type="button" data-close>Annuler</button></div>
 </form>`;
 const lireCompte = () => { const f = { nom: val('cf_nom'), type: val('cf_type'), statut: val('cf_statut'), adresse: val('cf_adresse'), code_postal: val('cf_cp'), ville: val('cf_ville'), telephone: val('cf_tel'), siret: val('cf_siret') };
   if (C.$('#cf_horaires')) Object.assign(f, { horaires: val('cf_horaires'), population: val('cf_pop'), effectif: val('cf_eff'), email: val('cf_email'), site_web: val('cf_site') });
+  if (C.$('#cf_npc')) Object.assign(f, { ne_pas_contacter: C.$('#cf_npc').checked, ne_pas_contacter_motif: val('cf_npc_motif') });
   return f; };
 let verifie = null, enCours = false;
 const cleForm = f => [T.normNom(f.nom), String(f.code_postal || '').replace(/\s/g, '').toUpperCase(), String(f.siret || '').replace(/\s/g, '')].join('|');
@@ -568,7 +687,7 @@ const modalContact = (c, id) => {
     ${champ('ct_fn', 'Fonction', v.fonction, 'maxlength="120" autocomplete="off" placeholder="Secrétaire de mairie"')}
     ${champ('ct_tel', 'Téléphone', v.telephone || v.mobile, 'maxlength="40" inputmode="tel" autocomplete="off"')}
     <label class="f">E-mail<input type="email" id="ct_email" value="${esc(v.email || '')}" maxlength="200" autocomplete="off"></label>
-    ${k ? `<label class="check wide"><input type="checkbox" id="ct_npc" ${v.ne_pas_contacter ? 'checked' : ''}>S'oppose à la prospection (RGPD) : ne plus le démarcher</label>` : ''}
+    <label class="check wide"><input type="checkbox" id="ct_npc" ${v.ne_pas_contacter ? 'checked' : ''}>S'oppose à la prospection (RGPD) : ne plus le démarcher</label>
     <div class="alerte bad wide" id="ct_err" role="alert" hidden></div>
     <div class="acts wide" id="ct_acts"><button class="btn pri" type="submit">Enregistrer</button><button class="btn" type="button" data-close>Annuler</button>${k ? `<button class="btn ghost" type="button" id="ct_suppr">${C.icon('trash')}Supprimer</button>` : ''}</div>
   </form>`);
@@ -587,6 +706,122 @@ const soumettreContact = async () => {
   finally { enCours = false; }
 };
 
+// Échange, rendez-vous, contrat : fenêtres de la page du compte.
+const optsContacts = (c, choisi = '') => `<option value="">Personne en particulier</option>${c.contacts.map(k => `<option value="${esc(k.id)}" ${k.id === choisi ? 'selected' : ''}>${esc(k.nom)}${k.fonction ? ', ' + esc(k.fonction) : ''}</option>`).join('')}`;
+const dansJours = n => O.jourISO(new Date(Date.now() + n * 864e5));
+const modalEchange = c => {
+  const auj = O.jourISO();
+  C.modal(`<h2>Noter un échange</h2><p class="sub">${esc(c.nom)}</p>
+  <form id="hx_form" class="grid g2" novalidate data-cpt="${esc(c.id)}">
+    <label class="f">Type<select id="hx_type">${options([['appel', 'Appel'], ['visite', 'Visite'], ['email', 'E-mail'], ['rdv', 'Rendez-vous'], ['courrier', 'Courrier'], ['salon', 'Salon'], ['note', 'Note']], 'appel')}</select></label>
+    <label class="f">Jour<input type="date" id="hx_date" value="${auj}" max="${auj}"></label>
+    ${c.contacts.length ? `<label class="f wide">Avec<select id="hx_contact">${optsContacts(c)}</select></label>` : ''}
+    <label class="f wide">Ce qui s'est dit<textarea id="hx_texte" rows="4" maxlength="4000" placeholder="Rappel de la secrétaire : devis copieur attendu avant le conseil de mars."></textarea></label>
+    <label class="check wide"><input type="checkbox" id="hx_rel">Prévoir une relance</label>
+    <div class="grid g2 wide" id="hx_relz" hidden>
+      <label class="f">Le<input type="date" id="hx_rel_date" value="${dansJours(7)}" min="${auj}"></label>
+      ${champ('hx_rel_motif', 'Pour', '', 'maxlength="500" autocomplete="off" placeholder="Envoyer le devis"')}
+    </div>
+    <div class="alerte bad wide" id="hx_err" role="alert" hidden></div>
+    <div class="acts wide"><button class="btn pri" type="submit">Enregistrer</button><button class="btn" type="button" data-close>Annuler</button></div>
+  </form>`);
+  const t = C.$('#hx_texte'); if (t) t.focus();
+};
+const DUREES = [[15, '15 min'], [30, '30 min'], [45, '45 min'], [60, '1 h'], [90, '1 h 30'], [120, '2 h'], [180, '3 h'], [240, '4 h']];
+const modalRdv = (c, id, init = {}) => {
+  const r = id ? St().ligne('rdv', id) : null; if (id && (!r || r.deleted_at)) return;
+  const v = r || {}, d = r ? O.lireDate(r.debut) : null, duree = String(v.duree_minutes || 60);
+  const durees = DUREES.map(([m, l]) => [String(m), l]); if (!durees.some(([m]) => m === duree)) durees.push([duree, `${duree} min`]);
+  C.modal(`<h2>${r ? 'Rendez-vous' : 'Nouveau rendez-vous'}</h2><p class="sub">${esc(c.nom)}</p>
+  <form id="rv_form" class="grid g2" novalidate data-cpt="${esc(c.id)}"${r ? ` data-id="${esc(r.id)}"` : ''}>
+    ${champ('rv_objet', 'Objet', r ? v.objet : init.objet, 'maxlength="200" autocomplete="off" placeholder="Présentation de l\'offre copieurs"', 'wide')}
+    <label class="f">Jour<input type="date" id="rv_date" value="${d ? O.jourISO(d) : esc(init.date || dansJours(1))}"></label>
+    <label class="f">Heure<input type="time" id="rv_heure" value="${d ? O.hhmm(O.minutesDuJour(r.debut)) : '09:00'}" step="300"></label>
+    <label class="f">Durée<select id="rv_duree">${options(durees, duree)}</select></label>
+    ${c.contacts.length ? `<label class="f">Avec<select id="rv_contact">${optsContacts(c, v.contact_id ? String(v.contact_id) : '')}</select></label>` : ''}
+    ${champ('rv_lieu', 'Lieu', r ? v.lieu : c.adresse, 'maxlength="300" autocomplete="off" placeholder="Adresse, ou « en visio »"', 'wide')}
+    ${r ? `<label class="f">Statut<select id="rv_statut">${options([['prevu', 'Prévu'], ['fait', 'Fait'], ['reporte', 'Reporté'], ['annule', 'Annulé']], v.statut || 'prevu')}</select></label>
+    <label class="f wide">Compte rendu<textarea id="rv_cr" rows="3" maxlength="4000" placeholder="Décisions, prochaines étapes…">${esc(v.compte_rendu || '')}</textarea></label>` : ''}
+    <p class="foot-note wide">${C.icon('info')}Le rendez-vous du jour s'affiche dans « Ma journée », avec la route et Waze.</p>
+    <div class="alerte bad wide" id="rv_err" role="alert" hidden></div>
+    <div class="acts wide" id="rv_acts"><button class="btn pri" type="submit">Enregistrer</button><button class="btn" type="button" data-close>Annuler</button>${r ? `<button class="btn ghost" type="button" id="rv_suppr">${C.icon('trash')}Supprimer</button>` : ''}</div>
+  </form>`);
+};
+// Depuis la fiche de prospection : rendez-vous pré-rempli (jour, objet).
+C.planifierRdv = (id, init) => { const c = C.compte(id); if (c && peutModifier(c)) modalRdv(c, null, init); };
+const modalContrat = (c, id) => {
+  const k = id ? St().ligne('contrats', id) : null; if (id && (!k || k.deleted_at)) return;
+  const v = k || {}, nous = !!v.est_notre_contrat;
+  C.modal(`<h2>${k ? 'Modifier le contrat' : 'Nouveau contrat'}</h2><p class="sub">${esc(c.nom)}</p>
+  <form id="kt_form" class="grid g2" novalidate data-cpt="${esc(c.id)}"${k ? ` data-id="${esc(k.id)}"` : ''}>
+    <label class="f">Métier<select id="kt_metier">${options([['copieurs', 'Copieurs'], ['telephonie', 'Téléphonie fixe'], ['mobile', 'Téléphonie mobile'], ['internet', 'Internet'], ['informatique', 'Informatique'], ['autre', 'Autre']], v.metier || 'copieurs')}</select></label>
+    ${champ('kt_presta', 'Prestataire', nous ? '' : v.prestataire, `maxlength="120" autocomplete="off" placeholder="Opérateur, loueur…"${nous ? ' disabled' : ''}`)}
+    <label class="check wide"><input type="checkbox" id="kt_nous" ${nous ? 'checked' : ''}>C'est notre contrat : le client est équipé par nous</label>
+    ${champ('kt_detail', 'Matériel ou détail', v.detail, 'maxlength="300" autocomplete="off" placeholder="Copieur A3 couleur, 3 lignes analogiques…"', 'wide')}
+    <label class="f">Début<input type="date" id="kt_debut" value="${esc(v.debut || '')}"></label>
+    <label class="f">Fin<input type="date" id="kt_fin" value="${esc(v.fin || '')}"></label>
+    <label class="f">Durée<span class="unit"><input type="number" id="kt_duree" min="1" max="240" step="1" value="${v.duree_mois != null ? esc(v.duree_mois) : ''}"><i>mois</i></span></label>
+    <label class="f">Loyer<span class="unit"><input type="number" id="kt_loyer" min="0" step="any" value="${v.loyer != null ? esc(v.loyer) : ''}"><i>€</i></span></label>
+    <label class="f">Payé par<select id="kt_per">${options([['mois', 'mois'], ['trimestre', 'trimestre'], ['semestre', 'semestre'], ['annee', 'an']], v.periodicite || 'mois')}</select></label>
+    <label class="f wide">Notes<textarea id="kt_notes" rows="2" maxlength="2000">${esc(v.notes || '')}</textarea></label>
+    <p class="foot-note wide">${C.icon('info')}Sans fin saisie, elle se calcule avec le début et la durée. La fin place le contrat dans les échéances et la frise.</p>
+    <div class="alerte bad wide" id="kt_err" role="alert" hidden></div>
+    <div class="acts wide" id="kt_acts"><button class="btn pri" type="submit">Enregistrer</button><button class="btn" type="button" data-close>Annuler</button>${k ? `<button class="btn ghost" type="button" id="kt_suppr">${C.icon('trash')}Supprimer</button>` : ''}</div>
+  </form>`);
+};
+// Envoi commun : nombre mal saisi signalé, contrôles avant écriture, bouton occupé pendant l'enregistrement.
+const soumettreFenetre = async (formId, boite, champs, lire, travail, message) => {
+  const form = C.$('#' + formId); if (!form || enCours) return;
+  const mauvais = [...form.querySelectorAll('input[type="number"]')].find(x => x.validity && x.validity.badInput);
+  if (mauvais) { montrer(boite, erreur('Nombre illisible : corrige le champ.'), {}); mauvais.focus(); return; }
+  enCours = true; occuper(form, true, 'Enregistrement…');
+  try { const f = lire(); await travail(form, f); C.close(); dit(message(form, f)); }
+  catch (err) { occuper(form, false); montrer(boite, err, champs); }
+  finally { enCours = false; }
+};
+const CHAMPS_ECHANGE = { texte: 'hx_texte', date: 'hx_date', contact: 'hx_contact', motif: 'hx_rel_motif', echeance: 'hx_rel_date' };
+const CHAMPS_RDV = { date: 'rv_date', heure: 'rv_heure', duree: 'rv_duree', contact: 'rv_contact' };
+const CHAMPS_CONTRAT = { debut: 'kt_debut', fin: 'kt_fin', duree_mois: 'kt_duree', loyer: 'kt_loyer' };
+const soumettreEchange = () => soumettreFenetre('hx_form', 'hx_err', CHAMPS_ECHANGE, () => {
+  const rel = C.$('#hx_rel');
+  return { type: val('hx_type'), date: val('hx_date'), contact: val('hx_contact'), texte: val('hx_texte'), relance: rel && rel.checked ? { echeance: val('hx_rel_date'), motif: val('hx_rel_motif') } : null };
+}, (form, f) => T.noterEchange(form.dataset.cpt, f), (form, f) => (f.relance ? 'Échange noté, relance prévue' : 'Échange noté'));
+const soumettreRdv = () => soumettreFenetre('rv_form', 'rv_err', CHAMPS_RDV, () => {
+  const f = { objet: val('rv_objet'), date: val('rv_date'), heure: val('rv_heure'), duree: val('rv_duree'), contact: val('rv_contact'), lieu: val('rv_lieu') };
+  if (C.$('#rv_statut')) { f.statut = val('rv_statut'); f.compte_rendu = val('rv_cr'); }
+  return f;
+}, (form, f) => T.enregistrerRdv(form.dataset.cpt, f, form.dataset.id || null), form => (form.dataset.id ? 'Rendez-vous modifié' : 'Rendez-vous planifié'));
+const soumettreContrat = () => soumettreFenetre('kt_form', 'kt_err', CHAMPS_CONTRAT, () => ({
+  metier: val('kt_metier'), prestataire: val('kt_presta'), est_notre_contrat: !!(C.$('#kt_nous') && C.$('#kt_nous').checked), detail: val('kt_detail'),
+  debut: val('kt_debut'), fin: val('kt_fin'), duree_mois: val('kt_duree'), loyer: val('kt_loyer'), periodicite: val('kt_per'), notes: val('kt_notes')
+}), (form, f) => T.enregistrerContrat(form.dataset.cpt, f, form.dataset.id || null), form => (form.dataset.id ? 'Contrat modifié' : 'Contrat ajouté'));
+// Reporter une relance : choix rapides (jours ouvrés) ou jour au choix.
+const jourCourt = d => new Date(d + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+const modalReporter = r => {
+  const c = C.compte(r.compte), auj = O.jourISO(), lundi = (8 - new Date().getDay()) % 7 || 7;
+  const choix = [['Demain', T.jourOuvre(1)], ['Semaine prochaine', T.jourOuvre(lundi)], ['Dans 15 jours', T.jourOuvre(14)], ['Dans un mois', T.jourOuvre(30)]];
+  C.modal(`<h2>Reporter la relance</h2><p class="sub">${esc(c ? c.nom : '')}</p>
+  <form id="rp_form" class="grid g2" novalidate data-id="${esc(r.id)}">
+    <div class="wide chips" role="group" aria-label="Choix rapides">${choix.map(([l, d]) => `<button class="btn sm" type="button" data-rpj="${d}">${l}<small class="sub"> ${jourCourt(d)}</small></button>`).join('')}</div>
+    <label class="f">Le<input type="date" id="rp_date" value="${T.jourOuvre(1)}" min="${auj}"></label>
+    ${champ('rp_motif', 'Pour', r.x, 'maxlength="500" autocomplete="off"')}
+    <div class="alerte bad wide" id="rp_err" role="alert" hidden></div>
+    <div class="acts wide"><button class="btn pri" type="submit">${C.icon('cal')}Reporter</button><button class="btn" type="button" data-close>Annuler</button></div>
+  </form>`);
+};
+const soumettreReport = () => soumettreFenetre('rp_form', 'rp_err', { echeance: 'rp_date', motif: 'rp_motif' }, () => ({ echeance: val('rp_date'), motif: val('rp_motif') }),
+  (form, f) => T.reporterRelance(form.dataset.id, f), (form, f) => `Relance reportée au ${jourCourt(f.echeance)}`);
+// Suppression confirmée dans la fenêtre même (comme pour un contact).
+const confirmerSuppression = (actsId, question, okId) => {
+  const acts = C.$('#' + actsId); if (!acts) return;
+  acts.innerHTML = `<p class="wide">${question}</p><button class="btn pri" type="button" id="${okId}">${C.icon('trash')}Supprimer</button><button class="btn" type="button" data-close>Annuler</button>`;
+  const ok = C.$('#' + okId); if (ok) ok.focus();
+};
+const supprimerDepuis = (formId, okBtn, travail, message) => {
+  const form = C.$('#' + formId); if (!form) return; okBtn.disabled = true;
+  travail(form.dataset.id).then(() => { C.close(); dit(message); }).catch(err => { okBtn.disabled = false; echec(err); });
+};
+
 // ---------- Actions ----------
 const compteOuvert = () => C.compte(S.compte);
 const relanceFaite = t => {
@@ -594,19 +829,9 @@ const relanceFaite = t => {
   const r = t.closest('.rel'); if (r) r.classList.add('done');
   T.relanceFaite(t.dataset.fait).then(() => dit('Relance faite')).catch(err => { if (r) r.classList.remove('done'); t.disabled = false; echec(err); });
 };
-// Prochaine tournée : par l'écran Tournée (Copro.tournee.ajouterArret) quand il l'offre, sinon comme la maquette.
-// Le message (avec le bon jour : demain ou la date choisie dans l'écran Tournée) vient de ajouterArret.
-const ajouterTournee = c => {
-  const tr = C.tournee;
-  if (tr && typeof tr.ajouterArret === 'function') {
-    Promise.resolve().then(() => tr.ajouterArret(c.id)).catch(echec);
-    return;
-  }
-  if (C.tourInit) C.tourInit();
-  S.tourSel = S.tourSel || [];
-  if (!S.tourSel.includes(c.id) && S.tourDep !== c.id && S.tourArr !== c.id) { S.tourSel.push(c.id); S.tourOpti = null; }
-  C.change('Ajouté à la tournée de demain');
-};
+// Prochaine tournée : par l'écran Tournée (Copro.tournee.ajouterArret). Le message (avec le bon jour : demain ou la date
+// choisie dans l'écran Tournée) vient de ajouterArret.
+const ajouterTournee = c => Promise.resolve().then(() => C.tournee.ajouterArret(c.id)).catch(echec);
 const localiser = (c, b) => {
   b.disabled = true;
   T.localiser(c.id).then(r => { if (r) dit('Compte situé sur la carte'); else { b.disabled = false; C.toast('Adresse introuvable : vérifie-la avec « Modifier »'); } }).catch(err => { b.disabled = false; echec(err); });
@@ -621,6 +846,8 @@ document.addEventListener('click', e => {
   if (t.id === 'tosim') { S.simCompte = S.compte; C.go('simulateur'); }
   if (t.id === 'iaask') { S.askPrompt = 'rdv'; C.go('assistant'); }
   if (t.dataset.fait !== undefined) relanceFaite(t);
+  if (t.dataset.reporter) { const r = D.relances.find(x => x.id === t.dataset.reporter); if (r) modalReporter(r); }
+  if (t.dataset.rpj) { const i = C.$('#rp_date'); if (i) { i.value = t.dataset.rpj; soumettreReport(); } }
   if (t.id === 'nouveau') modalCompte();
   if (t.id === 'histotout') { const c = compteOuvert(); S.histoTout = c ? c.id : null; const h = C.$('#histo'); if (h && c) { h.innerHTML = historique(c); const r = h.querySelectorAll('.row')[8]; if (r) { r.setAttribute('tabindex', '-1'); r.focus(); } } }
   if (t.dataset.voirfiche) { e.preventDefault(); if (C.ficheVoir) C.ficheVoir(t.dataset.voirfiche); }
@@ -632,6 +859,17 @@ document.addEventListener('click', e => {
   if (t.dataset.contact) modalContact(c, t.dataset.contact);
   if (t.id === 'editc') modalModifier(c);
   if (t.id === 'localiser') localiser(c, t);
+  if (t.id === 'addh') modalEchange(c);
+  if (t.id === 'addrdv') modalRdv(c);
+  if (t.dataset.rdv) modalRdv(c, t.dataset.rdv);
+  if (t.id === 'addk') modalContrat(c);
+  if (t.dataset.contrat) modalContrat(c, t.dataset.contrat);
+  if (t.id === 'addopp' && C.nouvelleAffaire) C.nouvelleAffaire(c.id);
+  if (t.dataset.ouvriraff && C.ouvrirAffaire) C.ouvrirAffaire(t.dataset.ouvriraff);
+  if (t.id === 'rv_suppr') confirmerSuppression('rv_acts', 'Supprimer ce rendez-vous ?', 'rv_suppr_ok');
+  if (t.id === 'rv_suppr_ok') supprimerDepuis('rv_form', t, T.supprimerRdv, 'Rendez-vous supprimé');
+  if (t.id === 'kt_suppr') confirmerSuppression('kt_acts', 'Supprimer ce contrat ?', 'kt_suppr_ok');
+  if (t.id === 'kt_suppr_ok') supprimerDepuis('kt_form', t, T.supprimerContrat, 'Contrat supprimé');
   if (t.id === 'ct_suppr') {
     const acts = C.$('#ct_acts'), k = St().ligne('contacts', C.$('#ct_form').dataset.id);
     if (acts && k) { acts.innerHTML = `<p class="wide">Supprimer ${esc([k.civilite, k.prenom, k.nom].filter(Boolean).join(' '))} des contacts de ${esc(c.nom)} ?</p><button class="btn pri" type="button" id="ct_suppr_ok">${C.icon('trash')}Supprimer</button><button class="btn" type="button" data-close>Annuler</button>`; C.$('#ct_suppr_ok').focus(); }
@@ -642,6 +880,14 @@ document.addEventListener('click', e => {
 document.addEventListener('submit', e => {
   if (e.target.id === 'cf_form') soumettreCompte();
   if (e.target.id === 'ct_form') soumettreContact();
+  if (e.target.id === 'hx_form') soumettreEchange();
+  if (e.target.id === 'rv_form') soumettreRdv();
+  if (e.target.id === 'kt_form') soumettreContrat();
+  if (e.target.id === 'rp_form') soumettreReport();
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'hx_rel') { const z = C.$('#hx_relz'); if (z) z.hidden = !e.target.checked; if (e.target.checked) { const m = C.$('#hx_rel_motif'); if (m) m.focus(); } }
+  if (e.target.id === 'kt_nous') { const p = C.$('#kt_presta'); if (p) { p.disabled = e.target.checked; if (e.target.checked) p.value = ''; } }
 });
 document.addEventListener('input', e => { if (e.target.closest && e.target.closest('#cf_form') && !C.$('#cf_form').dataset.id && ['cf_nom', 'cf_cp', 'cf_siret'].includes(e.target.id)) oublierDoublons(); });
 document.addEventListener('change', e => {

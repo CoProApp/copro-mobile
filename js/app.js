@@ -120,7 +120,8 @@ C.gmaps = (arrets, fin) => { const v = p => C.geo(p) || encodeURIComponent(texte
   return `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${v(fin)}${arrets.length ? '&waypoints=' + arrets.map(v).join('%7C') : ''}`; };
 C.marque = (taille = 30) => `<img src="icone.svg" alt="" width="${taille}" height="${taille}">`;
 // En-tête des documents imprimés. Documents internes : l'icône Co'Pro. Documents remis au client : le logo de ta société (réglé par l'admin).
-C.entete = (titre, droite, client) => `<div class="ph"><span class="phm">${client ? '<span class="logo-ste" title="Logo de ta société, réglé dans Administration">Ta société</span>' : C.marque(22)}<b>${titre}</b></span><span>${droite}</span></div>`;
+// client : document remis au client (logo de la société, réglé dans Administration) ; 'neutre' : sans logo ni marque.
+C.entete = (titre, droite, client) => `<div class="ph"><span class="phm">${client === 'neutre' ? '' : client ? (C.logoHTML ? C.logoHTML() : '') : C.marque(22)}<b>${titre}</b></span><span>${droite}</span></div>`;
 C.icon = id => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[id] || ICON.info}"/></svg>`;
 C.toast = msg => { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(C._t); C._t = setTimeout(() => t.hidden = true, 3200); };
 C.modal = (html, large) => {
@@ -130,14 +131,6 @@ C.modal = (html, large) => {
   $('#modal').hidden = false; $('#sheet').scrollTop = 0; $('#sheet .x').focus();
 };
 C.close = () => { if ($('#modal').hidden) return; $('#modal').hidden = true; C.hideTip(); if (C._back && C._back.isConnected) C._back.focus(); };
-// Modification faite par un écran de la maquette. L'enregistrement des écrans n'est pas encore branché sur le Store :
-// en démonstration la maquette garde son comportement ; avec les vraies données rien n'est enregistré, on le dit
-// et D est relu (la modification affichée disparaît).
-C.change = msg => {
-  if (C.estDemo()) { C.toast(S.offline ? msg + ' (hors-ligne : part au retour du réseau)' : msg); C.majSync(); return; }
-  C.toast(`${msg} : pas encore enregistré dans cette version`);
-  setTimeout(() => { C.reconstruire(); C.rafraichir(); }, 400);
-};
 // Action qui demande un serveur (analyse IA, import, création) : vrai si elle n'est pas encore disponible ici.
 C.pasEncore = quoi => { if (C.estDemo()) return false; C.toast(`${quoi} : pas encore disponible dans cette version`); return true; };
 C.go = id => { location.hash = id; };
@@ -215,6 +208,7 @@ const menuHTML = me => {
       <button class="btn" id="demoraz">${C.icon('refresh')}Remettre la démo à zéro</button></div>` : ''}
     ${aal1 ? `<button class="btn" id="mfa">${C.icon('cadenas')}Double authentification</button>` : ''}
     ${!demo && !window.Natif.estMobile ? `<button class="btn" id="ouvrirtel">${C.icon('qr')}Ouvrir sur mon téléphone</button>` : ''}
+    ${window.Maj ? window.Maj.menuHTML() : ''}
     <button class="btn" id="logout">${demo ? 'Quitter la démonstration' : 'Se déconnecter'}</button></div>`;
 };
 C.topbar = () => {
@@ -224,6 +218,7 @@ C.topbar = () => {
   el.innerHTML = `<a class="brand" href="#accueil" aria-label="Co'Pro, ma journée">${C.marque()}<span>Co'Pro</span></a>
     <div class="search ${S.find ? 'open' : ''}">${C.icon('search')}<input id="recherche" type="search" placeholder="Mairie, contact, ville…" value="${esc(S.q)}" aria-label="Rechercher" autocomplete="off"></div>
     ${syncHTML()}
+    ${window.Maj ? window.Maj.pastilleHTML() : ''}
     <button class="ib" id="searchbtn" aria-label="Rechercher" aria-expanded="${S.find}">${C.icon('search')}</button>
     <a class="iabtn" href="#assistant" aria-label="Assistant" ${ici ? 'aria-current="page"' : ''}>${C.icon('assistant')}<span>Assistant</span></a>
     ${C.themeBtn()}
@@ -297,13 +292,15 @@ C.ouvrir = id => {
   etat = St().etat(); adminAvant = !!etat.admin; S.offline = etat.enLigne === false;
   S.as = String(id); S.logged = true; S.menu = false;
   C.reconstruire(); C.shell(); C.render();
+  if (window.Maj) window.Maj.demarrer();
 };
 // Fin de session : l'état de l'interface lié à l'utilisateur est oublié.
 C.fermer = () => {
   S.logged = false; S.menu = false; S.as = null; S.q = ''; S.compte = null; S.A = {}; S.sec = 0; S.find = false;
-  ['ficheCompte', 'simCompte', 'tourPour', 'tourSel', 'tourOpti', 'autour', 'askPrompt', 'csv', 'csvNom', 'csvLignes', 'impEtat', 'impP', 'impMsg'].forEach(k => { delete S[k]; });
+  ['ficheCompte', 'simCompte', 'tourPour', 'tourOpti', 'autour', 'askPrompt', 'csv', 'csvNom', 'csvLignes', 'impEtat', 'impP', 'impMsg'].forEach(k => { delete S[k]; });
   S.ia = {}; S.chat = { msgs: [], titre: '' }; S.chatPj = []; S.chatDocs = {}; S.sims = {}; S.simImport = null; S.impEtape = 0;
   etat = null; C.close(); window.Vue.vider();
+  if (window.Maj) window.Maj.arreter();
 };
 
 // ---------- Événements ----------
@@ -326,7 +323,8 @@ document.addEventListener('click', e => {
     const ee = C.etat();
     if (C.estDemo()) { St().simulerHorsLigne(ee.enLigne !== false).then(() => { if (ee.enLigne === false) C.toast('Réseau retrouvé'); }); }
     else if ((ee.refusees || []).length) C.modal(refusHTML());
-    else { C.toast('Synchronisation…'); St().synchroniser().then(() => { const n = C.etat(); C.toast(n.erreur ? n.erreur : 'Synchronisé'); }); }
+    else if (ee.enLigne === false || navigator.onLine === false) C.toast('Hors connexion : tes modifications partiront au retour du réseau');
+    else { C.toast('Synchronisation…'); St().synchroniser().then(() => { const n = C.etat(); C.toast(n.erreur ? n.erreur : n.enLigne === false ? 'Hors connexion : envoi au retour du réseau' : 'Synchronisé'); }).catch(err => C.toast(err && err.message ? err.message : 'Synchronisation impossible')); }
   }
   if (t.dataset.annuler) { St().annuler(Number(t.dataset.annuler) || t.dataset.annuler).then(ok => { C.toast(ok ? 'Modification annulée : version du serveur rétablie' : 'Déjà traitée'); if ((C.etat().refusees || []).length) C.modal(refusHTML()); else C.close(); })
     .catch(err => C.toast(err.message)); }

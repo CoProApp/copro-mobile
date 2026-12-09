@@ -1,7 +1,7 @@
 // Écran Import Excel. Le fichier est lu sur ce poste (Xlsx.lire) : rien ne part avant l'import.
 // 1. Colonnes : un champ deviné pour chaque colonne (en-tête, sinon contenu), modèle mémorisé sur le poste.
 // 2. Nettoyage : règles calculées sur les vraies lignes (doublons, déjà dans Co'Pro, groupes, fermés, hors cible…),
-//    un choix par règle. SIRENE, BODACC et le code officiel géographique : « bientôt » (sites non autorisés par l'appli).
+//    un choix par règle. Vérification en ligne des SIRET dans le répertoire SIRENE (fermés, inconnus), à la demande.
 // 3. Import : comptes, puis contacts et contrats rattachés, par Store.enregistrer, par paquets, avec un bilan.
 //    Le dernier import peut être annulé (suppression douce des lignes créées, listées dans Store.local).
 //    Ensuite, géolocalisation des adresses (API Adresse, 40 requêtes par seconde au plus), reprise possible.
@@ -188,12 +188,48 @@ const fiche = (v, i, periodicite) => {
     remplis: Object.values(compte).filter(x => x != null && x !== '').length + (contact ? 2 : 0), opp: { compte: false, contact: false } };
 };
 
+// ---------- Vérification en ligne : répertoire SIRENE de l'Insee (recherche-entreprises.api.gouv.fr, sans clé) ----------
+// Un SIRET par requête, environ 6 par seconde (le service en accepte 7). Seul le numéro SIRET part.
+// État gardé le temps de la session (données publiques) : 'A' actif, 'F' fermé, 'X' inconnu du répertoire.
+const SIRENE_API = 'https://recherche-entreprises.api.gouv.fr/search';
+const SIRENE = new Map();
+const etatSirene = async (siret, signal) => {
+  for (let essai = 0; essai < 5; essai++) {
+    let r;
+    try { r = await fetch(`${SIRENE_API}?q=${encodeURIComponent(siret)}&page=1&per_page=1`, { signal, headers: { Accept: 'application/json' } }); }
+    catch (err) { if (signal && signal.aborted) throw err; throw new Error('répertoire SIRENE injoignable (connexion ?)'); }
+    if (r.status === 429) { await O.attendre(Math.min(10, Number(r.headers.get('retry-after')) || essai + 1) * 1000); continue; }
+    if (!r.ok) throw new Error(`répertoire SIRENE indisponible (erreur ${r.status})`);
+    const j = await r.json().catch(() => null), res = j && Array.isArray(j.results) ? j.results : [];
+    for (const u of res) {
+      const e = (Array.isArray(u.matching_etablissements) ? u.matching_etablissements : []).find(x => x && x.siret === siret) || (u.siege && u.siege.siret === siret ? u.siege : null);
+      if (e) return e.etat_administratif === 'F' ? 'F' : 'A';
+    }
+    return 'X';
+  }
+  throw new Error('répertoire SIRENE saturé : réessaie dans une minute');
+};
+// sirets : liste ; suivi(fait, total) ; arret() vrai pour s'arrêter. Rend le nombre vérifié.
+const verifierSirene = async (sirets, { suivi, arret, pause = 160 } = {}) => {
+  const l = [...new Set((sirets || []).filter(s => siretOk(String(s)) && !SIRENE.has(String(s))).map(String))];
+  let fait = 0;
+  for (const s of l) {
+    if (arret && arret()) break;
+    const t0 = Date.now();
+    SIRENE.set(s, await etatSirene(s));
+    fait++; if (suivi) suivi(fait, l.length);
+    const reste = pause - (Date.now() - t0); if (reste > 0 && fait < l.length) await O.attendre(reste);
+  }
+  return fait;
+};
+
 // ---------- Nettoyage : règles calculées sur les lignes ----------
 const REGLES = [
   { id: 'vide', l: 'Lignes sans nom', x: 'Sans nom de structure, une ligne ne peut pas devenir un compte', acts: ['sup'] },
   { id: 'doub', l: 'Doublons dans le fichier', x: 'Même nom dans le même code postal, ou même SIRET : souvent une ligne par contact. Fusionner : un compte avec tous les contacts et contrats', acts: ['fus', 'rev', 'gar'] },
   { id: 'deja', l: "Déjà dans Co'Pro", x: "Même SIRET, ou même nom dans le même code postal, qu'un compte existant. Fusionner : ses contacts et contrats rejoignent ce compte", acts: ['sup', 'fus'] },
   { id: 'ferme', l: 'Établissements fermés', x: 'Indiqués fermés, radiés ou en liquidation dans le fichier', acts: ['sup', 'rev'] },
+  { id: 'radie', l: 'Fermés selon SIRENE', x: "Établissement fermé dans le répertoire de l'Insee (vérification en ligne)", acts: ['sup', 'rev', 'gar'], src: 'SIRENE' },
   { id: 'groupe', l: 'Succursales de grands groupes', x: 'Banques, enseignes, franchises, colonne Groupe ou même SIREN sur 3 sites : les achats se décident au siège', acts: ['sup', 'rev', 'gar'] },
   { id: 'central', l: 'Administrations aux achats centralisés', x: 'Trésor public, gendarmerie, hôpitaux, CPAM… : achat national ou par marché', acts: ['sup', 'rev', 'gar'] },
   { id: 'etab', l: "Plusieurs sites d'une même structure", x: 'Même SIREN : école, médiathèque, ateliers rattachés à la mairie. Regrouper : un compte, les sites dans ses notes', acts: ['reg', 'gar'] },
@@ -201,10 +237,11 @@ const REGLES = [
   { id: 'cible', l: 'Hors cible', x: 'Particuliers, SCI, holdings, codes NAF hors cible', acts: ['sup', 'rev', 'gar'] },
   { id: 'opposition', l: "Liste d'opposition", x: "Structures ou personnes à ne pas démarcher : importées avec « ne pas contacter »", acts: ['gar', 'sup'] },
   { id: 'injoignable', l: 'Injoignables', x: 'Ni téléphone, ni mobile, ni email', acts: ['sup', 'rev', 'gar'] },
-  { id: 'siret', l: 'SIRET invalides', x: 'Ne passent pas le contrôle : le SIRET du fichier est gardé dans les notes du compte', acts: ['rev', 'gar'] }
+  { id: 'siret', l: 'SIRET invalides', x: 'Ne passent pas le contrôle : le SIRET du fichier est gardé dans les notes du compte', acts: ['rev', 'gar'] },
+  { id: 'inconnu', l: 'SIRET inconnus de SIRENE', x: 'Valides mais absents du répertoire : faute de frappe, ou structure qui refuse la diffusion de ses données', acts: ['rev', 'gar'], src: 'SIRENE' }
 ];
-const DEFAUT = { vide: 'sup', doub: 'fus', deja: 'sup', ferme: 'sup', groupe: 'sup', central: 'sup', etab: 'reg', ecole: 'reg', cible: 'rev', opposition: 'gar', injoignable: 'rev', siret: 'rev' };
-const MOTIF = { doub: 'doublon possible dans le fichier', ferme: 'indiqué fermé dans le fichier', groupe: "succursale d'un groupe", central: 'achats centralisés',
+const DEFAUT = { vide: 'sup', doub: 'fus', deja: 'sup', ferme: 'sup', radie: 'sup', inconnu: 'rev', groupe: 'sup', central: 'sup', etab: 'reg', ecole: 'reg', cible: 'rev', opposition: 'gar', injoignable: 'rev', siret: 'rev' };
+const MOTIF = { doub: 'doublon possible dans le fichier', ferme: 'indiqué fermé dans le fichier', radie: 'fermé selon SIRENE', inconnu: 'SIRET inconnu de SIRENE', groupe: "succursale d'un groupe", central: 'achats centralisés',
   cible: 'hors cible', injoignable: 'ni téléphone ni email', siret: 'SIRET non valide' };
 const GROUPES = /\b(credit agricole|caisse d epargne|banque populaire|credit mutuel|cic|bnp|societe generale|lcl|banque postale|hsbc|axa|allianz|groupama|maaf|macif|maif|matmut|generali|carrefour|intermarche|leclerc|auchan|lidl|aldi|super u|hyper u|systeme u|franprix|monoprix|mcdonald s?|burger king|sfr|bouygues telecom|edf|engie|enedis|grdf|veolia|sncf|totalenergies|adecco|manpower|randstad|century 21|orpi|laforet|guy hoquet|foncia|nexity|decathlon|leroy merlin|castorama|brico depot|bricomarche|point p|kiloutou|norauto|feu vert|speedy|midas|optic 2000|afflelou|krys|la poste)\b/;
 const CENTRAL = /\b(tresor public|finances publiques|dgfip|centre des impots|impots|douanes?|gendarmerie|police nationale|commissariat|prefecture|sous prefecture|tribunal|cour d appel|caf|caisse d allocations familiales|cpam|caisse primaire|urssaf|msa|carsat|pole emploi|france travail|centre hospitalier|chu|chr|hopital|caserne|base aerienne|regiment|rectorat|dsden|inspection academique|education nationale|ddt|ddtm|dreal|direction departementale|agence regionale de sante)\b/;
@@ -255,6 +292,8 @@ const analyser = (cols, lignes) => {
     if (!c.telephone && !c.email && !(f.contact && (f.contact.mobile || f.contact.email))) marquer('injoignable', f.i);
     if (f.siretBrut && !c.siret) marquer('siret', f.i);
   });
+  // Répertoire SIRENE (vérification en ligne déjà faite pour ces SIRET).
+  F.forEach(f => { const e = f.nom && f.compte.siret ? SIRENE.get(f.compte.siret) : null; if (e === 'F') marquer('radie', f.i); else if (e === 'X') marquer('inconnu', f.i); });
   const groupes = new Map(); F.forEach(f => { if (f.nom) { const r = racine(f.i); (groupes.get(r) || groupes.set(r, []).get(r)).push(f.i); } });
   const doub = [...groupes.values()].filter(g => g.length > 1); doub.forEach(g => g.forEach(i => marquer('doub', i)));
   // Même SIREN, plusieurs SIRET : sites d'une même structure (tête : la mairie, sinon le plus petit SIRET),
@@ -474,14 +513,39 @@ const vueColonnesR = () => { const f = S.csv, A = analyse(), fam = familles(A), 
       <p class="foot-note">${C.icon('info')}Déduit du code NAF, du type ou du nom de chaque ligne</p>` : '<p class="empty">Choisis la colonne du nom des comptes pour voir les types de structures.</p>'}</section></div>
     ${aNom ? '' : `<div class="alerte warn mt">${C.icon('alerte')}<div><b>Aucune colonne pour le nom du compte</b><p>Choisis la colonne qui donne le nom de chaque structure : sans elle, rien ne peut être importé.</p></div></div>`}
     <div class="acts end"><button class="btn pri" data-impetape="1"${aNom ? '' : ' disabled'}>Continuer vers le nettoyage ${C.icon('fleche')}</button></div>`; };
+// Carte « Vérification en ligne » de l'étape Nettoyage, et son suivi (SV : vérification en cours).
+const SV = { actif: false, fait: 0, total: 0, stop: false, erreur: null };
+const siretsFichier = () => [...new Set(analyse().fiches.filter(f => f.nom && f.compte.siret).map(f => f.compte.siret))];
+const dureeSirene = n => (n < 300 ? "moins d'une minute" : `environ ${Math.ceil(n * 0.17 / 60)} minutes`);
+const carteSirene = () => {
+  const A = analyse(), tous = siretsFichier(), reste = tous.filter(s => !SIRENE.has(s)).length, nR = (A.R.radie || new Set()).size, nX = (A.R.inconnu || new Set()).size;
+  let corps, bouton = '';
+  if (!tous.length) corps = 'Aucun SIRET valide dans le fichier : rien à vérifier dans le répertoire SIRENE.';
+  else if (SV.actif) { corps = `<span id="imp-sir-suivi" role="status">${nf(SV.fait)} sur ${nf(SV.total)} SIRET vérifiés</span>`; bouton = '<button class="btn sm" type="button" id="imp-sir-stop">Arrêter</button>'; }
+  else if (reste) {
+    corps = `${SV.erreur ? `Vérification arrêtée : ${esc(SV.erreur)}. ` : ''}${nf(reste)} SIRET à vérifier dans le répertoire SIRENE de l'Insee (${dureeSirene(reste)}) : établissements fermés, numéros inconnus. Seuls les numéros SIRET partent.`;
+    bouton = `<button class="btn sm pri" type="button" id="imp-sir">${C.icon('globe')}Vérifier</button>`;
+  } else corps = `${nf(tous.length)} SIRET vérifiés dans SIRENE : ${nR ? `${nf(nR)} ligne${nR > 1 ? 's' : ''} fermée${nR > 1 ? 's' : ''}` : 'aucun établissement fermé'}${nX ? `, ${nf(nX)} inconnue${nX > 1 ? 's' : ''} du répertoire` : ''}.`;
+  return `<div class="regle imp-sirene" id="imp-sirene"><div class="rn">${C.icon('globe')}</div><div class="t"><b>Vérification en ligne</b> <span class="src-k">SIRENE</span><br><small>${corps}</small></div>${bouton ? `<div class="imp-sir-acts">${bouton}</div>` : ''}</div>`;
+};
+const lancerSirene = () => {
+  if (SV.actif || !S.csv) return;
+  const l = siretsFichier().filter(s => !SIRENE.has(s)); if (!l.length) return;
+  Object.assign(SV, { actif: true, fait: 0, total: l.length, stop: false, erreur: null });
+  const visible = () => !!document.getElementById('imp-sirene');
+  if (visible()) rendre('#imp-sir-stop');
+  verifierSirene(l, { arret: () => SV.stop, suivi: (k, n) => { SV.fait = k; const s = C.$('#imp-sir-suivi'); if (s) s.textContent = `${nf(k)} sur ${nf(n)} SIRET vérifiés`; } })
+    .catch(err => { SV.erreur = err && err.message ? err.message : 'erreur inconnue'; })
+    .then(() => { SV.actif = false; cache = null; if (visible()) rendre('#imp-sirene'); });
+};
 const vueNettoyageR = () => { const A = analyse(), b = plan().bilan, act = id => S.csv.acts[id] || DEFAUT[id];
-  const actives = REGLES.filter(r => A.R[r.id] && A.R[r.id].size), calmes = REGLES.filter(r => !(A.R[r.id] && A.R[r.id].size)), importes = b.comptes + b.rev;
+  const actives = REGLES.filter(r => A.R[r.id] && A.R[r.id].size), calmes = REGLES.filter(r => !r.src && !(A.R[r.id] && A.R[r.id].size)), importes = b.comptes + b.rev;
   return `<div class="grid nett"><section class="card flush"><div class="bandh pad"><h2>${actives.length ? `${actives.length} vérification${actives.length > 1 ? 's' : ''} à trancher` : 'Rien à nettoyer'}</h2><span class="sub">Comptées sur les ${nf(A.fiches.length)} lignes de ton fichier</span></div>
     ${actives.map(x => { const n = A.R[x.id].size, g = x.id === 'doub' ? A.doub.length : x.id === 'etab' ? A.etab.length : 0;
-      return `<div class="regle" id="r-${x.id}"><div class="rn"><b>${nf(n)}</b><small>ligne${n > 1 ? 's' : ''}</small></div><div class="t"><b>${esc(x.l)}</b> <span class="src-k on">ton fichier</span><br><small>${esc(x.x)}${g ? `, en ${nf(g)} groupe${g > 1 ? 's' : ''}` : ''}.</small><br><small>Par exemple : ${esc(exemples(A, x.id))}</small></div>
+      return `<div class="regle" id="r-${x.id}"><div class="rn"><b>${nf(n)}</b><small>ligne${n > 1 ? 's' : ''}</small></div><div class="t"><b>${esc(x.l)}</b> <span class="src-k on">${x.src || 'ton fichier'}</span><br><small>${esc(x.x)}${g ? `, en ${nf(g)} groupe${g > 1 ? 's' : ''}` : ''}.</small><br><small>Par exemple : ${esc(exemples(A, x.id))}</small></div>
       <div class="seg" role="radiogroup" aria-label="Que faire : ${esc(x.l)}">${x.acts.map(a => `<button role="radio" aria-checked="${act(x.id) === a}" data-regle="${x.id}" data-act="${a}">${C.icon(ACT[a][1])}<span>${ACT[a][0]}</span></button>`).join('')}</div></div>`; }).join('')}
     ${calmes.length ? `<p class="empty pad">${C.icon('check')}Rien à signaler : ${esc(calmes.map(x => x.l.charAt(0).toLowerCase() + x.l.slice(1)).join(', '))}.</p>` : ''}
-    <div class="regle imp-bientot"><div class="rn">${C.icon('globe')}</div><div class="t"><b>Vérifications en ligne</b> <span class="pill amb">bientôt</span><br><small>Établissements radiés (SIRENE), procédures collectives (BODACC), communes fusionnées (code officiel géographique) : ces bases ne sont pas encore reliées à Co'Pro.</small></div></div></section>
+    ${carteSirene()}</section>
     <aside class="card res-imp" aria-live="polite"><div class="kl">Comptes importés</div><div class="big">${nf(importes)}<small> sur ${nf(b.lignes)} lignes</small></div>
       ${barres(b, ISSUES)}<p class="sub">${nf(b.contacts)} contact${b.contacts > 1 ? 's' : ''} et ${nf(b.contrats)} contrat${b.contrats > 1 ? 's' : ''}${b.existants ? `, dont une partie pour ${nf(b.existants)} compte${b.existants > 1 ? 's' : ''} existant${b.existants > 1 ? 's' : ''}` : ''}</p>
       <button class="btn pri wide-btn" data-impetape="2"${importes + b.existants ? '' : ' disabled'}>Continuer ${C.icon('fleche')}</button></aside></div>`; };
@@ -594,6 +658,8 @@ document.addEventListener('click', e => {
       .catch(err => { t.disabled = false; C.toast(err.message); }); }
   if (t.id === 'imp-geo-pause' && geo) { geo.actif = false; setTimeout(() => C.rafraichir(), 300); }
   if (t.id === 'imp-geo-reprendre') { geo = null; geolocaliser(); }
+  if (t.id === 'imp-sir') lancerSirene();
+  if (t.id === 'imp-sir-stop') { SV.stop = true; t.disabled = true; t.textContent = 'Arrêt…'; }
 });
 document.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('label[for=csv]')) { e.preventDefault(); C.$('#csv').click(); } });
 // Fichier choisi : lu sur ce poste. L'en-tête est la première ligne remplie de la première feuille non vide.
@@ -622,5 +688,5 @@ document.addEventListener('change', async e => {
 });
 
 // Pour les tests (tests-tournee.js).
-C.importer = { devine, analyser, planifier, lancer: executer, annuler: annulerImport, lireDate: date, telephone: tel, siretValide: siretOk, contact: contactDe, metiers: metiersDe };
+C.importer = { devine, analyser, planifier, verifierSirene, sirene: SIRENE, lancer: executer, annuler: annulerImport, lireDate: date, telephone: tel, siretValide: siretOk, contact: contactDe, metiers: metiersDe };
 }

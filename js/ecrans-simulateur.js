@@ -209,7 +209,7 @@ const copInfo = (s, T) => { const cp = T.cp; if (!cp.has) return '<p class="empt
   return `<div class="fi"><span>${nf(cp.fNb)} pages noir + ${nf(cp.fCoul)} couleur par mois</span><b>${e2(cp.total)} par mois</b></div>`; };
 
 // « Aujourd'hui » : documents, montants par métier, contrat copieur, volumes.
-const docInfo = d => `${d.type || 'Document'}${d.pages ? `, ${d.pages} pages` : ''}${d.lu ? `, ${d.lignes || 0} montant${d.lignes > 1 ? 's' : ''} repris` : d.msg ? ', à saisir à la main' : ''}`;
+const docInfo = d => `${d.type || 'Document'}${d.pages ? `, ${d.pages} page${d.pages > 1 ? 's' : ''}` : ''}${d.lu ? `, ${d.lignes || 0} montant${d.lignes > 1 ? 's' : ''} repris` : d.msg ? ', à saisir à la main' : ''}`;
 const docHTML = d => `<div class="doc"><span class="doc-ic">${C.icon('doc')}</span><div class="t"><b>${esc(d.nom)}</b><small>${esc(docInfo(d))}</small></div>
   ${d.lu || d.lu == null ? `<span class="pill ok">${C.icon('check')}lu</span>` : `<span class="pill amb" tabindex="0" data-tip="${esc(d.msg || 'Pas encore lu')}">à saisir</span>`}
   ${d.chemin && !C.estDemo() ? `<button class="btn sm ico ghost" data-docouvrir="${esc(d.id)}" aria-label="Ouvrir ${esc(d.nom)}">${C.icon('fleche')}</button>` : ''}</div>`;

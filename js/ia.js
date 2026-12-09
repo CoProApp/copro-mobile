@@ -566,14 +566,16 @@ function rendreAnalyse(a) {
   const src = new Map(sources.filter(s => Number.isInteger(s.numero)).map(s => [s.numero, s]));
   const refs = liste => [...new Set(Array.isArray(liste) ? liste : [])].filter(n => src.has(n)).map(n => { const s = src.get(n);
     return lienOk(s.url) ? `<a class="src-k" href="${esc(s.url)}" title="${esc(t(s.titre) || hote(s.url))}">${n}</a>` : `<span class="src-k">${n}</span>`; }).join('');
-  const date = d => (t(d) ? ` <small class="sub">(${esc(t(d))})</small>` : '');
+  // Dates ISO (2026-12-09) affichées à la française ; une période en clair (« printemps 2027 ») reste telle quelle.
+  const jour = v => (/^\d{4}-\d{2}-\d{2}/.test(t(v)) ? frDate(t(v)) : t(v));
+  const date = d => (t(d) ? ` <small class="sub">(${esc(jour(d))})</small>` : '');
   const idt = c.identite && typeof c.identite === 'object' ? c.identite : {};
   const kv = [['Nom', idt.nom], ['SIREN', idt.siren], ['Type', idt.type], ['Adresse', idt.adresse], ['Activité', idt.activite]].filter(([, v]) => t(v));
   const chiffres = arr(c.chiffres_cles), signaux = arr(c.signaux), dec = arr(c.decideurs), angles = arr(c.angles), vig = arr(c.vigilance);
   const questions = (Array.isArray(c.questions) ? c.questions : []).map(t).filter(Boolean);
   const g = [];
   if (kv.length || chiffres.length) g.push(`<div><h3>Identité</h3><dl class="kv">${kv.map(([k, v], i) => `<dt>${esc(k)}</dt><dd>${esc(t(v))}${i === kv.length - 1 ? refs(idt.sources) : ''}</dd>`).join('')}${chiffres.map(x => `<dt>${esc(t(x.libelle))}</dt><dd>${esc(t(x.valeur))}${date(x.date)}${refs(x.sources)}</dd>`).join('')}</dl></div>`);
-  if (signaux.length) g.push(`<div><h3>Signaux</h3>${signaux.map(s => `<div class="isig"><b>${esc(t(s.titre))}${refs(s.sources)}</b>${t(s.detail) ? `<span>${esc(t(s.detail))}</span>` : ''}${t(s.fenetre) || t(s.date) ? `<small class="sub">${esc([t(s.fenetre), t(s.date)].filter(Boolean).join(' · '))}</small>` : ''}</div>`).join('')}</div>`);
+  if (signaux.length) g.push(`<div><h3>Signaux</h3>${signaux.map(s => `<div class="isig"><b>${esc(t(s.titre))}${refs(s.sources)}</b>${t(s.detail) ? `<span>${esc(t(s.detail))}</span>` : ''}${t(s.fenetre) || t(s.date) ? `<small class="sub">${esc([t(s.fenetre), jour(s.date)].filter(Boolean).join(' · '))}</small>` : ''}</div>`).join('')}</div>`);
   if (angles.length) g.push(`<div><h3>Angle d'attaque</h3>${angles.map(x => { const m = METIERS[x.metier] || 'Autre', sc = Math.max(0, Math.min(100, Math.round(Number(x.score) || 0))), cl = C.mc ? C.mc(m) : 'm1';
     return `<div class="score" tabindex="0" data-tip="${esc(m)} : ${esc(t(x.argument))}"><span class="met ${cl}">${esc(m)}</span><div class="bar"><i class="${cl}" style="width:${sc}%"></i></div><b>${sc}</b><small>${esc(t(x.argument))}${t(x.premiere_action) ? ` Première action : ${esc(t(x.premiere_action))}` : ''}${refs(x.sources)}</small></div>`; }).join('')}</div>`);
   if (dec.length) g.push(`<div><h3>Décideurs</h3><dl class="kv">${dec.map(x => `<dt>${esc(t(x.fonction) || 'Fonction non précisée')}</dt><dd>${esc(t(x.nom))}${date(x.date)}${refs(x.sources)}</dd>`).join('')}</dl></div>`);
@@ -581,7 +583,7 @@ function rendreAnalyse(a) {
   return `<div class="ia-rendu">${t(c.resume) ? `<p class="verdict">${esc(t(c.resume))}</p>` : ''}${g.length ? `<div class="ia-g">${g.join('')}</div>` : ''}`
     + (questions.length ? `<div class="ia-q"><h3>À demander en rendez-vous</h3><ol>${questions.map(q => `<li>${esc(q)}</li>`).join('')}</ol></div>` : '')
     + (vig.length ? `<div class="ia-q"><h3>Points de vigilance</h3><ul class="faits">${vig.map(v => `<li>${esc(t(v.point))}${refs(v.sources)}</li>`).join('')}</ul></div>` : '')
-    + (sources.length ? `<details class="ia-q ia-src"><summary>Sources (${sources.length})</summary><ol>${sources.map(s => `<li${Number.isInteger(s.numero) ? ` value="${s.numero}"` : ''}>${lienOk(s.url) ? `<a href="${esc(s.url)}">${esc(t(s.titre) || hote(s.url))}</a>` : esc(t(s.titre) || t(s.url))}<small class="sub"> ${esc(hote(s.url))}${t(s.date_page) ? `, page du ${esc(t(s.date_page))}` : ''}${t(s.consulte_le) ? `, consultée le ${esc(frDate(s.consulte_le))}` : ''}</small></li>`).join('')}</ol></details>` : '')
+    + (sources.length ? `<details class="ia-q ia-src"><summary>Sources (${sources.length})</summary><ol>${sources.map(s => `<li${Number.isInteger(s.numero) ? ` value="${s.numero}"` : ''}>${lienOk(s.url) ? `<a href="${esc(s.url)}">${esc(t(s.titre) || hote(s.url))}</a>` : esc(t(s.titre) || t(s.url))}<small class="sub"> ${esc(hote(s.url))}${t(s.date_page) ? `, page du ${esc(jour(s.date_page))}` : ''}${t(s.consulte_le) ? `, consultée le ${esc(frDate(s.consulte_le))}` : ''}</small></li>`).join('')}</ol></details>` : '')
     + (vide ? '<p class="empty">Analyse vide : relance-la.</p>' : '') + '</div>';
 }
 
@@ -765,7 +767,8 @@ function documentDe(convId, docId) {
 }
 const modifierDocument = (docId, m) => { modifs.set(docId, { titre: propreTitre(m.titre).slice(0, 200), sections: (Array.isArray(m.sections) ? m.sections : []).map(s => ({ titre: String(s.titre || '').slice(0, 200), contenu: String(s.contenu || '').slice(0, 20000) })) }); };
 function rendreDocument(d) {
-  const client = ['proposition', 'reponse_mapa', 'courrier_resiliation', 'email_relance'].includes(d.type), lettre = d.type === 'courrier_resiliation' || d.type === 'email_relance';
+  // Le courrier de résiliation part de la collectivité vers son prestataire : en-tête neutre, sans notre logo.
+  const client = d.type === 'courrier_resiliation' ? 'neutre' : ['proposition', 'reponse_mapa', 'email_relance'].includes(d.type), lettre = d.type === 'courrier_resiliation' || d.type === 'email_relance';
   const jour = new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
   const tete = C.entete ? C.entete(esc(d.libelle), esc(jour), client) : `<div class="ph"><b>${esc(d.libelle)}</b><span>${esc(jour)}</span></div>`;
   const k = d.contact, dest = destinataire(d);

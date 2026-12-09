@@ -52,3 +52,12 @@ input.code{font:600 26px/1 var(--disp);letter-spacing:.35em;text-align:center;fo
 .code-j{display:block;margin-top:6px;font:700 30px/1.2 var(--disp);letter-spacing:.12em;color:var(--ink)}
 #jcode{letter-spacing:.2em;text-transform:uppercase}
 .st-a .wz-tel{min-height:40px;padding:0 14px}
+/* Mise à jour de l'appli de bureau : pastille de la barre du haut, menu du compte, fenêtre d'installation. */
+.majdispo{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 12px;border-radius:999px;border:1px solid var(--brand);background:var(--brand);color:#fff;font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap;flex:none}
+.majdispo:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+@media (max-width:700px){.majdispo{width:36px;padding:0;justify-content:center}.majdispo span{display:none}}
+.menu .maj-version{margin-top:-8px;text-align:center}
+.maj{display:grid;gap:12px}
+.maj p{margin:0}
+.maj-notes{white-space:pre-line;background:var(--panel);padding:10px 12px;border-radius:10px}
+.maj-suivi{display:grid;gap:6px}

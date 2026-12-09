@@ -495,7 +495,7 @@ const envoiTel = () => {
   <p class="foot-note" tabindex="0" data-tip="Waze n'accepte qu'une destination par lien : la page enchaîne les arrêts à ta place. Elle est en ligne à l'adresse réglée dans Administration, sans aucune donnée client : les arrêts voyagent dans le lien.">${C.icon('info')}Pourquoi une page pour Waze ?</p>`, true);
 };
 const feuille = () => {
-  const t = etat(ecran().date), p = plan(t), n = p.etapes.length, maps = liensMaps(t, p), waze = liensWaze(t, p), jourTxt = C.fjour(dateDe(t.date)), fiches = p.etapes.filter(x => x.p.compte).length;
+  const t = etat(ecran().date), p = plan(t), n = p.etapes.length, maps = liensMaps(t, p), waze = liensWaze(t, p), jourTxt = C.fjour(dateDe(t.date)), fiches = new Set(p.etapes.filter(x => x.p.compte).map(x => x.p.compte.id)).size;
   const qr = (url, ec, titre, sous) => { const s = svgQR(url, 124, ec); return s ? `<div class="${tailleQR(s).trim()}">${s}<p><b>${titre}</b><br>${sous}</p></div>` : ''; };
   C.modal(`<h2>Feuille de route</h2><p class="sub">${esc(jourTxt)}, ${n} visite${n > 1 ? 's' : ''}</p><div class="paper">${C.entete('Feuille de route', esc(jourTxt))}
     <div class="fr-qrs">${maps.map((m, i) => qr(m.url, 'M', `Google Maps${maps.length > 1 ? ' ' + (i + 1) : ''}`, maps.length > 1 ? (m.de > n ? 'dernier trajet' : `arrêts ${m.de} à ${m.a}`) : 'tout le trajet')).join('')}${waze.map((w, i) => qr(w.url, 'L', `Waze${waze.length > 1 ? ' ' + (i + 1) : ''}`, waze.length > 1 ? `arrêts ${w.de} à ${w.a}` : 'arrêt par arrêt')).join('')}</div>
@@ -503,7 +503,8 @@ const feuille = () => {
     <tr><td>${hm(t.h)}</td><td><b>Départ : ${esc(nomLong(p.dep))}</b></td><td></td><td></td></tr>
     ${p.etapes.map((x, i) => { const c = x.p.compte; return `<tr><td>${hm(x.arr)}</td><td><b>${i + 1}. ${esc(x.p.nom)}</b><br>${esc(x.p.adresse || x.p.ville)}</td><td>${esc(c ? c.tel : '')}</td><td>${esc(c ? c.horaires : '')}</td></tr>`; }).join('')}
     <tr><td>${hm(p.fin)}</td><td><b>${esc(finLigne(t, p))}</b></td><td></td><td></td></tr></tbody></table></div>
-    ${fiches && C.estDemo() ? `<label class="check"><input type="checkbox" id="avecfiches" checked> Joindre une fiche de prospection pré-remplie par compte visité (${fiches})</label>` : ''}
+    ${fiches && C.terrain.feuilleCompte ? [...new Map(p.etapes.filter(x => x.p.compte).map(x => [x.p.compte.id, x.p.compte])).values()].map(c => C.terrain.feuilleCompte(c, dateDe(t.date), " fr-fiche")).join("") : ""}
+    ${fiches ? `<label class="check"><input type="checkbox" id="avecfiches" checked> Joindre une fiche de prospection pré-remplie par compte visité (${fiches}) : ce que l'on sait déjà est imprimé, le reste en blanc</label>` : ''}
     <div class="acts"><button class="btn pri" id="imprimerroute">${C.icon('print')}Imprimer ou PDF</button><button class="btn" data-close>Fermer</button></div>`, true);
 };
 
@@ -532,11 +533,8 @@ document.addEventListener('click', e => {
   if (b.dataset.trdomicile) reglerDomicile();
   if (b.id === 'tour-dom-oublier') St().local.ecrire('domicile', null).then(() => { C.close(); C.toast('Domicile oublié sur ce poste'); }).catch(err => C.toast(err.message));
   if (b.id === 'feuille') feuille();
-  if (b.id === 'imprimerroute') {
-    if (!C.estDemo()) { window.Natif.imprimer().catch(err => C.toast(err.message)); return; }
-    const n = plan(etat(ecran().date)).etapes.filter(x => x.p.compte).length, avec = C.$('#avecfiches');
-    C.toast(avec && avec.checked ? `Dans l'appli : la feuille de route et ${n} fiche${n > 1 ? 's' : ''} partent à l'impression` : "Dans l'appli : la feuille de route part à l'impression");
-  }
+  // Les fiches jointes sont dans la fenêtre : l'impression les prend si la case est cochée (ecrans.css, @media print).
+  if (b.id === 'imprimerroute') window.Natif.imprimer().catch(err => C.toast(err && err.message ? err.message : 'Impression impossible'));
 });
 
 // Complétion au clavier : flèches pour parcourir, Entrée pour choisir, Échap pour fermer puis vider.
@@ -599,8 +597,9 @@ C.tournee = {
   ajouterArret, prochaine,
   etat: date => O.copie(etat(date || prochaine())),
   liens: date => { const t = etat(date || prochaine()), p = plan(t); return { waze: liensWaze(t, p), maps: liensMaps(t, p) }; },
-  enregistrer: date => sauver(date || prochaine())
+  enregistrer: date => sauver(date || prochaine()),
+  // Tournée d'un jour pour « Ma journée » : arrêts dans l'ordre, heure d'arrivée estimée (minutes depuis minuit).
+  duJour: date => { const t = etat(date || jour(0)); if (!t.arrets.length) return null; const p = plan(t);
+    return { depart: t.h, fin: p.fin, km: p.km, arrets: p.etapes.map((e, i) => ({ compte: t.arrets[i] && t.arrets[i].compte_id ? String(t.arrets[i].compte_id) : null, nom: e.p.nom, arr: e.arr, duree: e.duree })) }; }
 };
-// Compatibilité avec l'ancien appel de la maquette (S.tourSel…) : lecture seule de la prochaine tournée.
-C.tourInit = () => { const t = etat(prochaine()); S.tourSel = t.arrets.map(cleArret); S.tourDep = t.dep; S.tourArr = t.arr; S.tourH = t.h; };
 }

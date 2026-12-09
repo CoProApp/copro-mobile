@@ -549,7 +549,7 @@ const ouvrirImport = () => { const C1 = window.Copro;
   if (IMP.etape !== 'ecriture') Object.assign(IMP, { fichiers: [], etape: 'choix', prep: null, resultat: null, erreur: null });
   afficher(); };
 const ajouterFichier = async () => { const N = window.Natif;
-  let chemin; try { chemin = await N.choisirFichier({ titre: 'Fichier de tarifs', filtres: [{ nom: 'Excel ou CSV', extensions: ['xlsx', 'xlsb', 'xls', 'csv'] }] }); } catch (e) { window.Copro.toast(e.message); return; }
+  let chemin; try { chemin = await N.choisirFichier({ titre: 'Fichier de tarifs', filtres: [{ nom: 'Excel (.xlsx) ou CSV', extensions: ['xlsx', 'csv'] }] }); } catch (e) { window.Copro.toast(e.message); return; }
   if (!chemin) return;
   const nom = N.nomFichier(chemin), f = { nom };
   try { if (/\.xlsb$/i.test(nom)) throw new Error(verifierFichier(nom, null));
