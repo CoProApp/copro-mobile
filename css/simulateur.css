@@ -1,0 +1,34 @@
+/* Simulateur : contrat en cours, lecture des factures, import des tarifs. */
+.simhp{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}
+button.doc.add{width:100%;font:inherit;text-align:left;color:var(--brand-t)}
+button.doc.add:disabled{opacity:.55;cursor:default}
+.doc .t small{overflow-wrap:anywhere}
+
+/* Contrat copieur en cours */
+.simk{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}
+
+/* Vérification des valeurs lues */
+.simrem{margin:12px 0 0;padding-left:20px;display:grid;gap:4px;font-size:14px;color:var(--ink2)}
+.sheet h3{margin-top:18px}
+.simrvs{display:grid;gap:8px;margin-top:8px}
+.simrv{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:10px 12px;border:1px solid var(--line);border-radius:10px}
+.simrv .check{font-weight:600}
+.simrv .pill{justify-self:start}
+.simrl input[type=checkbox]{width:20px;height:20px}
+@media (min-width:720px){
+  .simrv{grid-template-columns:minmax(170px,1fr) minmax(150px,1.2fr) 150px;align-items:center}
+  .simrv .pill{grid-column:2/-1}
+  .simrl{grid-template-columns:24px 130px minmax(0,1fr) 140px 150px}
+  .simrl .pill{grid-column:3/-1}
+}
+
+/* Import des tarifs */
+.tarif-fic{display:grid;gap:10px;margin-top:12px}
+.tarif-f{display:grid;gap:6px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.tarif-f>b{overflow-wrap:anywhere}
+.tarif-f .alerte{margin-top:4px}
+.tarif-t{width:100%;border-collapse:collapse;font-size:14px}
+.tarif-t th,.tarif-t td{padding:6px 8px;border-top:1px solid var(--line);text-align:left}
+.tarif-t td.num,.tarif-t th.num{text-align:right;font-variant-numeric:tabular-nums}
+.tarif-g{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px}
+.tarif-p .prog{margin-top:8px}

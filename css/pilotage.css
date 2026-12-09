@@ -1,0 +1,22 @@
+/* Styles propres aux écrans « pilotage » (complètent ecrans.css et appli.css). */
+
+/* Administration : actions d'une ligne d'utilisateur, pied de la carte (objectif par défaut) */
+.pil-acts{justify-content:flex-end;flex-wrap:nowrap}
+.pil-pied{padding:14px var(--px,20px) 18px;border-top:1px solid var(--line)}
+.pil-pied label.f{max-width:380px}
+@media (max-width:700px){.pil-acts{flex-wrap:wrap}}
+
+/* Recherche de l'adresse de l'agence (liste propre : les classes de la tournée ont leurs propres écouteurs) */
+.pil-ac{position:relative;margin-top:12px}
+.pil-lb{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:9;max-height:280px;margin:0;padding:6px;list-style:none;overflow-y:auto;overscroll-behavior:contain;border:1px solid var(--line2);border-radius:12px;background:var(--surface);box-shadow:0 8px 24px rgba(0,0,0,.12)}
+.pil-lb[hidden]{display:none}
+.pil-o{min-height:44px;padding:11px 10px;border-radius:8px;font-size:15px;line-height:1.3;cursor:pointer}
+.pil-o:hover,.pil-o[aria-selected=true]{background:var(--brand-soft)}
+.pil-vide{padding:10px;font-size:14px;color:var(--ink2)}
+
+/* Assistant IA : jauge du mois et dépense de l'équipe */
+.pil-jauge{margin-top:12px}
+.pil-ia{margin-top:8px}
+
+/* Marchés publics : deux liens sous le titre */
+.ao .t .lie+.lie{margin-left:14px}

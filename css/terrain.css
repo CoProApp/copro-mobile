@@ -1,0 +1,14 @@
+/* Styles propres aux écrans « terrain » (complètent ecrans.css et appli.css). */
+
+/* Fiche : les questions conditionnelles sont masquées sur place (label.f et .qf imposent display:grid). */
+.qf[hidden]{display:none}
+#fichestat .pill{vertical-align:middle}
+.suites h3{margin-bottom:4px}
+
+/* Fenêtres « Nouveau compte », « Modifier le compte », contact */
+.sheet>form.grid{margin-top:16px}
+.doublons{display:grid;gap:8px}
+
+/* Nom d'un contact : bouton qui ouvre sa fiche, présenté comme le nom en gras de la maquette. */
+.nom-lien{padding:0;border:0;background:none;font:inherit;font-weight:700;color:inherit;text-align:left;cursor:pointer}
+.nom-lien:hover{color:var(--brand-t);text-decoration:underline}

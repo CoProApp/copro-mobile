@@ -1,0 +1,54 @@
+/* Styles propres à l'appli (absents de la maquette) : synchronisation, connexion, double authentification,
+   modifications refusées, aperçu de la page Tournée. Même vocabulaire que ecrans.css, sans color-mix ni dégradé. */
+.sync.err b{background:var(--bad)}
+.sync.err{color:var(--bad);border-color:var(--bad)}
+.sync.envoi b{background:var(--brand-t)}
+.bandeau{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 18px;padding:12px 16px;border-radius:12px;background:var(--warn-soft);color:var(--ink);font-size:15px}
+.bandeau .t{flex:1 1 240px}
+.bandeau svg.i{color:var(--warn)}
+.auth-box{display:grid;gap:18px}
+.auth-box form{display:grid;gap:16px}
+.auth-box .err{color:var(--bad);font-size:14px;font-weight:600}
+.auth-box .ok{color:var(--ok);font-size:14px;font-weight:600}
+.auth-box .liens{display:flex;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;font-size:15px}
+.auth-box .choix{display:grid;gap:10px}
+.auth-box .choix .btn{justify-content:flex-start;height:auto;min-height:52px;padding:10px 16px;white-space:normal;text-align:left}
+.auth-box .choix small{display:block;font-weight:400;color:var(--ink2)}
+.auth-box .choix .btn.pri small{color:#fff;opacity:.85}
+input.code{font:600 26px/1 var(--disp);letter-spacing:.35em;text-align:center;font-variant-numeric:tabular-nums;height:54px}
+.mfa{display:grid;gap:16px;margin-top:12px}
+.mfa ol{margin:0;padding-left:20px;display:grid;gap:6px}
+.mfa-qr{display:flex;gap:20px;flex-wrap:wrap;align-items:center}
+.mfa-qr .q{background:#fff;padding:10px;border-radius:12px;border:1px solid var(--line);line-height:0;flex:none}
+.mfa-qr .q svg{width:180px;height:180px;display:block}
+.mfa-qr code{font:600 15px/1.6 ui-monospace,Consolas,monospace;word-break:break-all;background:var(--panel);padding:6px 10px;border-radius:8px;display:block}
+.refus{display:grid;gap:4px;padding:12px 0;border-top:1px solid var(--line)}
+.refus:first-of-type{border-top:0}
+.refus .acts{margin-top:6px}
+.menu .demo{display:grid;gap:10px}
+/* Aperçu de la page Tournée (la maquette l'affichait dans un cadre, interdit dans l'appli). */
+.tel-apercu{width:260px;min-height:420px;border:10px solid #1d2430;border-radius:36px;background:var(--surface);box-shadow:0 0 0 1px var(--line2);padding:22px 14px;display:grid;align-content:start;gap:12px;font-size:14px}
+.tel-apercu .ta-h{display:grid;gap:2px}
+.tel-apercu .ta-h b{font:600 20px/1.2 var(--disp)}
+.tel-apercu ol{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.tel-apercu li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:12px}
+.tel-apercu .n{display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--brand);color:#fff;font-weight:700;font-size:13px}
+.tel-apercu .t{display:grid;min-width:0}
+.tel-apercu .t b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tel-apercu .t small{color:var(--ink2)}
+.tel-apercu .w{font-weight:700;color:var(--brand-t)}
+/* Ouverture sur le téléphone : QR code et code à 8 caractères (ordinateur), saisie du code (téléphone). */
+.jum{display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start;margin-top:14px}
+.jum-qr{background:#fff;padding:12px;border-radius:12px;border:1px solid var(--line);line-height:0;flex:none}
+.jum-qr svg{width:200px;height:200px;display:block}
+.jum>div:last-child{flex:1 1 240px;display:grid;gap:10px}
+.jum ol{margin:0;padding-left:20px;display:grid;gap:8px}
+.jum-code{display:flex;align-items:baseline;gap:12px;margin:0;color:var(--ink2)}
+.jum-code b{font:700 30px/1 var(--disp);letter-spacing:.12em;color:var(--ink);font-variant-numeric:tabular-nums}
+#jumelage.expire .jum-qr,#jumelage.expire .jum-code b{opacity:.25}
+#jumelage.expire #jum-reste{color:var(--bad);font-weight:600}
+.etapes-tel{margin:0;padding-left:22px;display:grid;gap:10px;font-size:15px;color:var(--ink2)}
+.etapes-tel b{color:var(--ink)}
+.code-j{display:block;margin-top:6px;font:700 30px/1.2 var(--disp);letter-spacing:.12em;color:var(--ink)}
+#jcode{letter-spacing:.2em;text-transform:uppercase}
+.st-a .wz-tel{min-height:40px;padding:0 14px}

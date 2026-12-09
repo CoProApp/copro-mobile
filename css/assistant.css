@@ -1,0 +1,67 @@
+/* Styles propres aux écrans « assistant » (complètent ecrans.css et appli.css). */
+
+/* Texte de l'assistant (markdown restreint de Copro.ia.markdown) */
+.iamd{display:grid;gap:10px;line-height:1.55;overflow-wrap:anywhere}
+.iamd>*{margin:0}
+.iamd h4{margin-top:4px;font-size:16px}
+.iamd :is(ul,ol){display:grid;gap:4px;padding-left:22px}
+.iamd blockquote{padding:4px 12px;border-left:3px solid var(--line2);color:var(--ink2)}
+.iamd code{padding:1px 5px;border-radius:5px;background:var(--panel);font-size:.92em}
+.iamd pre{overflow:auto;padding:10px 12px;border-radius:10px;background:var(--panel);font-size:13px;white-space:pre}
+.iamd pre code{padding:0;background:none}
+.iamd hr{width:100%;border:0;border-top:1px solid var(--line)}
+.iatab{overflow-x:auto}
+.iatab table{min-width:100%;border-collapse:collapse;font-size:14px}
+.iatab :is(th,td){padding:6px 10px;border:1px solid var(--line);text-align:left;vertical-align:top}
+.iatab th{background:var(--panel);font-weight:600}
+.iaref{font-size:11px;line-height:0}
+.iaref a{margin-left:2px;padding:0 4px;border-radius:4px;background:var(--brand-soft);color:var(--brand-t);font-weight:600;text-decoration:none}
+
+/* Sources, réflexion, étapes en échec, réponse en cours */
+:is(.iasrc,.iarefl,.ia-src) summary{font-size:14px;color:var(--ink2);cursor:pointer}
+:is(.iasrc,.ia-src) ol{display:grid;gap:4px;margin:8px 0 0;padding-left:22px;font-size:14px;overflow-wrap:anywhere}
+.iarefl p{margin:8px 0 0;padding:6px 12px;border-left:3px solid var(--line2);font-size:13px;color:var(--ink2);white-space:pre-wrap;overflow-wrap:anywhere}
+.trace .err{color:var(--ink)}
+.trace .err .s{border-color:var(--bad);background:var(--bad);color:#fff}
+.iaattente{margin:0;font-size:14px;color:var(--mute)}
+.msg.ia.encours .ia-av{animation:iapouls 1.6s ease-in-out infinite}
+@keyframes iapouls{50%{opacity:.55}}
+@media (prefers-reduced-motion:reduce){.msg.ia.encours .ia-av{animation:none}}
+.iaissue{margin-top:16px}
+.iaissue .acts{margin-top:8px}
+
+/* Dépense du mois */
+.iaquota{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:6px 0 0;font-size:13px;color:var(--mute)}
+.as-hello .iaquota{justify-content:center}
+.iabar{display:inline-block;width:120px;height:6px;overflow:hidden;border-radius:3px;background:var(--line)}
+.iabar i{display:block;height:100%;background:var(--brand)}
+.iaquota.haut .iabar i{background:var(--bad)}
+
+/* Liste des conversations */
+.iaconvs{display:grid;margin:12px 0 0;padding:0;list-style:none}
+.iaconvs li{display:flex;align-items:center;gap:8px;min-height:52px;padding:6px 0;border-top:1px solid var(--line)}
+.iaconv-o{display:grid;flex:1;gap:2px;min-width:0;padding:6px 8px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.iaconv-o:hover{background:var(--hover)}
+.iaconv-o b{overflow:hidden;font-weight:600;text-overflow:ellipsis;white-space:nowrap}
+.iaconvs li.on .iaconv-o b{color:var(--brand-t)}
+.iaconvs :is(.iaconv-o,.t) small{font-size:13px;color:var(--mute)}
+.iaconvs .t{display:grid;flex:1;gap:2px;min-width:0}
+.iaconvs .acts{flex:none;flex-wrap:nowrap;margin:0}
+.iaren{display:flex;flex:1;flex-wrap:wrap;gap:8px}
+.iaren input{flex:1 1 180px;min-width:0}
+.btn.iadanger{border-color:var(--bad);background:var(--bad);color:#fff}
+
+/* Documents préparés */
+.iadocform{display:grid;gap:14px;margin-top:12px}
+.iadocform label{display:grid;gap:4px;font-size:14px;font-weight:600}
+.iadocform fieldset{display:grid;gap:8px;margin:0;padding:12px;border:1px solid var(--line);border-radius:12px}
+.iadocform textarea{width:100%;min-height:140px;font:inherit;line-height:1.5;resize:vertical}
+.paper .iamd{display:block}
+.paper .iamd>*{margin:0 0 8px}
+.paper .iads{margin:14px 0 4px}
+
+/* Analyse de compte rendue par Copro.ia.rendreAnalyse */
+.ia-rendu .ia-q{margin-top:18px}
+.ia-rendu .ia-q :is(ol,ul){margin:0;padding-left:22px}
+.ia-rendu a.src-k{color:var(--brand-t);text-decoration:none;cursor:pointer}
+.ia-rendu .isig span{color:var(--ink2)}

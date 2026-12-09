@@ -1,0 +1,361 @@
+// Coquille de l'appli (reprise de la maquette) : outils communs des écrans (window.Copro), routeur,
+// barre du haut avec la pastille de synchronisation, reconstruction de D quand le Store change.
+// Les écrans de connexion sont dans connexion.js.
+{
+const O = window.Outils;
+const $ = (s, r = document) => r.querySelector(s);
+const esc = O.esc;
+// « Aujourd'hui » : relu à chaque affichage (l'appli peut rester ouverte plusieurs jours).
+let now = new Date();
+const rel = r => { const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12); if (r.m) d.setMonth(d.getMonth() + r.m); if (r.j) d.setDate(d.getDate() + r.j); return d; };
+const mois = d => Math.round((d - now) / 2629800000);
+const fdate = d => d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+const fjour = d => d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+const fmois = d => d.toLocaleDateString('fr-FR', { month: 'short', year: 'numeric' });
+const eur = n => Math.round(n).toLocaleString('fr-FR') + ' €';
+const eur2 = n => (Math.round(n * 100) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
+const keur = n => Math.abs(n) >= 1000 ? (n / 1000).toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + ' k€' : Math.round(n) + ' €';
+const ini = n => String(n || '').split(' ').map(w => w[0] || '').join('').slice(0, 2);
+const ICON = {
+  accueil: 'M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
+  portefeuille: 'M4 7h16v13H4zM9 7V4h6v3M4 12h16',
+  fiche: 'M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h7',
+  tournee: 'M6 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM6 15V9a3 3 0 0 1 3-3h7M18 9v6a3 3 0 0 1-3 3H8',
+  import: 'M12 3v12M7 10l5 5 5-5M4 19h16',
+  contrats: 'M7 3h10v18H7zM10 8h4M10 12h4M10 16h2',
+  radar: 'M12 12m-8 0a8 8 0 1 0 16 0 8 8 0 1 0-16 0M12 12m-4 0a4 4 0 1 0 8 0 4 4 0 1 0-8 0M12 12l6-6',
+  pipeline: 'M3 12h3M10 12h4M18 12h3M8 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM16 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM20 9l3 3-3 3',
+  tableau: 'M4 20V10M10 20V4M16 20v-7M22 20H2',
+  simulateur: 'M6 3h12v18H6zM9 7h6M9 11h2M13 11h2M9 15h2M13 15h2',
+  admin: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',
+  assistant: 'M12 21l-3.1-3.6H7a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v5.4a4 4 0 0 1-4 4h-1.9zM8 9.5h8M8 13h5',
+  pin: 'M12 21s-6-5.6-6-11a6 6 0 0 1 12 0c0 5.4-6 11-6 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
+  tel: 'M5 4h3l1.5 4-2 1.2a11 11 0 0 0 5.3 5.3l1.2-2 4 1.5v3a2 2 0 0 1-2 2A15 15 0 0 1 3 6a2 2 0 0 1 2-2z',
+  nav: 'M3 11l18-8-8 18-2-8z',
+  check: 'M5 12.5l4.5 4.5L19 7.5',
+  fleche: 'M5 12h14M13 6l6 6-6 6',
+  refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
+  qr: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z',
+  print: 'M7 9V3h10v6M7 17H4v-7h16v7h-3M7 14h10v7H7z',
+  mail: 'M3 6h18v12H3zM3 7l9 7 9-7',
+  mairie: 'M3 10l9-6 9 6M5 10v9M19 10v9M9.5 10v9M14.5 10v9M3 21h18',
+  entreprise: 'M3 21V10l6 4V10l6 4V5h6v16zM3 21h18',
+  globe: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18',
+  cal: 'M4 6h16v15H4zM4 10h16M8 3v5M16 3v5',
+  alerte: 'M12 4l9 16H3zM12 10v4M12 17.5v.5',
+  info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v6M12 7.5v.5',
+  trash: 'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14',
+  merge: 'M6 3v5a6 6 0 0 0 6 6 6 6 0 0 1 6 6v1M18 3v5a6 6 0 0 1-3.5 5.4',
+  eye: 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+  user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
+  elu: 'M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8L3.5 9.2l5.9-.9z',
+  fibre: 'M13 3L5 14h6l-1 7 8-11h-6z',
+  euro: 'M17 6.5A7 7 0 1 0 17 17.5M4 10h9M4 14h9',
+  copy: 'M8 8h12v12H8zM4 16V4h12',
+  ajout: 'M12 5v14M5 12h14',
+  moins: 'M5 12h14',
+  filtre: 'M3 5h18l-7 8v6l-4 2v-8z',
+  lien: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
+  cadenas: 'M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0v4',
+  upload: 'M12 16V4M7 9l5-5 5 5M4 20h16',
+  send: 'M4 12l16-8-6 16-2.5-6.5zM13.5 13.5L20 4',
+  doc: 'M6 3h9l4 4v14H6zM14 3v5h5',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
+  plus: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  x: 'M6 6l12 12M18 6L6 18',
+  grip: 'M7.8 6a1.2 1.2 0 1 0 2.4 0 1.2 1.2 0 1 0-2.4 0M13.8 6a1.2 1.2 0 1 0 2.4 0 1.2 1.2 0 1 0-2.4 0M7.8 12a1.2 1.2 0 1 0 2.4 0 1.2 1.2 0 1 0-2.4 0M13.8 12a1.2 1.2 0 1 0 2.4 0 1.2 1.2 0 1 0-2.4 0M7.8 18a1.2 1.2 0 1 0 2.4 0 1.2 1.2 0 1 0-2.4 0M13.8 18a1.2 1.2 0 1 0 2.4 0 1.2 1.2 0 1 0-2.4 0',
+  moon: 'M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z',
+  sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4'
+};
+const ROUTES = [
+  { id: 'accueil', l: 'Ma journée', s: 'Journée', g: 'Terrain' }, { id: 'portefeuille', l: 'Portefeuille', s: 'Comptes', g: 'Terrain' },
+  { id: 'fiche', l: 'Fiche de prospection', s: 'Fiche', g: 'Terrain' }, { id: 'tournee', l: 'Tournée', s: 'Tournée', g: 'Terrain' },
+  { id: 'import', l: 'Import Excel', g: 'Terrain' },
+  { id: 'contrats', l: 'Échéances', g: 'Anticiper' }, { id: 'radar', l: 'Marchés publics', g: 'Anticiper' },
+  { id: 'pipeline', l: 'Pipeline', g: 'Piloter' }, { id: 'tableau', l: 'Tableau de bord', g: 'Piloter' }, { id: 'simulateur', l: 'Simulateur', g: 'Piloter' },
+  { id: 'assistant', l: 'Assistant', g: 'Piloter' },
+  { id: 'admin', l: 'Administration', g: 'Admin', admin: true }
+];
+const TABS = ['accueil', 'portefeuille', 'fiche', 'tournee'];
+// S : état de l'interface (pas les données). S.as = identifiant de l'utilisateur connecté.
+const S = { logged: false, as: null, offline: false, pending: 0, q: '', filtre: 'Tous', compte: null, A: {}, sec: 0, menu: false, find: false, theme: null };
+const C = window.Copro = { S, $, esc, rel, mois, fdate, fjour, fmois, eur, eur2, keur, ini, screens: {} };
+
+// ---------- Données et droits ----------
+let etat = null, adminAvant = null;
+const St = () => window.Store;
+C.estDemo = () => !St() || St().mode !== 'production';
+C.etat = () => etat || (St() && St().pret ? St().etat() : {});
+C.me = () => D.equipe.find(u => u.id === S.as) || { id: S.as, nom: (C.etat().utilisateur || {}).email || 'Moi', role: 'Commercial', secteur: 'non défini', statut: 'actif', mfa: null, email: '' };
+// Droits d'administrateur : rôle admin, profil actif et double authentification validée dans la session (aal2).
+C.isAdmin = () => !!C.etat().admin;
+// Identifiants courts de la maquette (« valjoli ») : reconnus en démonstration seulement.
+C.id = slug => (C.estDemo() && window.Demo ? window.Demo.id(slug) : null);
+C.compte = id => { if (id == null) return undefined; const s = String(id), a = C.id(s); return D.comptes.find(c => c.id === s) || (a ? D.comptes.find(c => c.id === a) : undefined); };
+C.mesComptes = () => D.comptes.filter(c => C.isAdmin() || c.owner === S.as);
+// Compte par défaut d'un écran qui en demande un : celui demandé s'il existe, sinon le premier des miens.
+C.compteDefaut = slug => (slug != null && C.compte(slug)) || C.mesComptes()[0] || null;
+C.defaut = slug => (C.compteDefaut(slug) || {}).id || null;
+C.nomUser = id => (D.equipe.find(u => u.id === id) || {}).nom || '';
+C.echeance = c => { const f = c.contrats.filter(k => k.fin).map(k => ({ ...k, d: rel(k.fin) })).sort((a, b) => a.d - b.d); return f[0] || null; };
+C.pillMois = d => { const m = mois(d); return m < 0 ? `<span class="pill red">dépassée</span>` : m <= 6 ? `<span class="pill red">${m} mois</span>` : m <= 18 ? `<span class="pill amb">${m} mois</span>` : `<span class="pill">${m} mois</span>`; };
+C.public = c => ['Mairie', 'Intercommunalité', 'Syndicat', 'Action sociale', 'Établissement public'].includes(c.type);
+// Métiers : une couleur fixe chacun (palette vérifiée pour le daltonisme, clair et nuit).
+C.METIERS = ['Copieurs', 'Téléphonie', 'Internet', 'Informatique'];
+C.mc = m => 'm' + (Math.max(0, C.METIERS.indexOf(m)) + 1);
+C.met = m => `<span class="met ${C.mc(m)}">${esc(m)}</span>`;
+// Lieux : l'agence, le domicile, une adresse enregistrée ou un compte (positions GPS réelles, x et y sur la carte).
+C.pt = id => id === 'agence' ? D.agence : id === 'domicile' ? D.domicile : D.adresses.find(a => a.id === id) || C.compte(id) || null;
+C.lieu = id => { const p = C.pt(id); if (!p) return null; const c = D.comptes.includes(p) ? p : null;
+  return { id, nom: p.nom, ville: p.ville || '', adresse: p.adresse || (p.cp ? `${p.cp} ${p.ville}` : ''), compte: !!c, tel: c ? c.tel : '', horaires: c ? c.horaires : '', ouv: c ? c.ouv : null, type: c ? c.type : id === 'agence' || id === 'domicile' ? 'lieu' : 'adresse' }; };
+C.geo = p => (p && p.lat != null && p.lon != null ? `${(+p.lat).toFixed(5)},${(+p.lon).toFixed(5)}` : '');
+// Sans position GPS, les liens de guidage partent de l'adresse écrite.
+const texteLieu = p => { if (!p) return ''; const a = p.adresse || ''; return (a && p.ville && !a.includes(p.ville) ? `${a} ${p.ville}` : a || `${p.nom || ''} ${p.ville || ''}`).trim(); };
+C.km = (a, b) => window.Vue.distance(C.pt(a), C.pt(b));
+C.kmParUnite = () => window.Vue.kmParUnite();
+C.waze = p => { const g = C.geo(p); return g ? `https://waze.com/ul?ll=${g}&navigate=yes` : `https://waze.com/ul?q=${encodeURIComponent(texteLieu(p))}&navigate=yes`; };
+// Google Maps accepte jusqu'à 9 arrêts dans un seul lien (appli Google Maps). Sans point de départ dans le lien,
+// le guidage part de là où se trouve le téléphone : c'est ce qu'on veut quand on scanne au moment de partir.
+C.gmaps = (arrets, fin) => { const v = p => C.geo(p) || encodeURIComponent(texteLieu(p));
+  return `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${v(fin)}${arrets.length ? '&waypoints=' + arrets.map(v).join('%7C') : ''}`; };
+C.marque = (taille = 30) => `<img src="icone.svg" alt="" width="${taille}" height="${taille}">`;
+// En-tête des documents imprimés. Documents internes : l'icône Co'Pro. Documents remis au client : le logo de ta société (réglé par l'admin).
+C.entete = (titre, droite, client) => `<div class="ph"><span class="phm">${client ? '<span class="logo-ste" title="Logo de ta société, réglé dans Administration">Ta société</span>' : C.marque(22)}<b>${titre}</b></span><span>${droite}</span></div>`;
+C.icon = id => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[id] || ICON.info}"/></svg>`;
+C.toast = msg => { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(C._t); C._t = setTimeout(() => t.hidden = true, 3200); };
+C.modal = (html, large) => {
+  if ($('#modal').hidden) C._back = document.activeElement;
+  $('#sheet').className = 'sheet' + (large ? ' large' : '');
+  $('#sheet').innerHTML = `<button class="btn ghost ico x" data-close aria-label="Fermer">${C.icon('x')}</button>` + html;
+  $('#modal').hidden = false; $('#sheet').scrollTop = 0; $('#sheet .x').focus();
+};
+C.close = () => { if ($('#modal').hidden) return; $('#modal').hidden = true; C.hideTip(); if (C._back && C._back.isConnected) C._back.focus(); };
+// Modification faite par un écran de la maquette. L'enregistrement des écrans n'est pas encore branché sur le Store :
+// en démonstration la maquette garde son comportement ; avec les vraies données rien n'est enregistré, on le dit
+// et D est relu (la modification affichée disparaît).
+C.change = msg => {
+  if (C.estDemo()) { C.toast(S.offline ? msg + ' (hors-ligne : part au retour du réseau)' : msg); C.majSync(); return; }
+  C.toast(`${msg} : pas encore enregistré dans cette version`);
+  setTimeout(() => { C.reconstruire(); C.rafraichir(); }, 400);
+};
+// Action qui demande un serveur (analyse IA, import, création) : vrai si elle n'est pas encore disponible ici.
+C.pasEncore = quoi => { if (C.estDemo()) return false; C.toast(`${quoi} : pas encore disponible dans cette version`); return true; };
+C.go = id => { location.hash = id; };
+
+// ---------- Graphiques : outils communs ----------
+// Les graphiques SVG sont dessinés à leur vraie taille en pixels et redessinés quand leur boîte change.
+C.figs = {};
+C.fig = (id, draw) => {
+  const box = $('#' + id); if (!box) return;
+  const svg = box.querySelector('svg'); if (!svg) return;
+  const go = () => { const W = svg.clientWidth, H = svg.clientHeight; if (W > 0 && H > 0) svg.innerHTML = draw(W, H); };
+  if (C.figs[id]) C.figs[id].disconnect();
+  const obs = new ResizeObserver(go); obs.observe(box); C.figs[id] = obs; go();
+};
+C.ring = (v, max, size = 120, ep = 12) => { const r = (size - ep) / 2, c = 2 * Math.PI * r, p = max > 0 ? Math.max(0, Math.min(1, v / max)) : 0, m = size / 2;
+  return `<svg class="ring" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true"><circle cx="${m}" cy="${m}" r="${r}" fill="none" stroke="var(--brand-soft)" stroke-width="${ep}"/><circle cx="${m}" cy="${m}" r="${r}" fill="none" stroke="var(--brand)" stroke-width="${ep}" stroke-linecap="round" stroke-dasharray="${(c * p).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 ${m} ${m})"/></svg>`; };
+C.spark = (vals, w = 112, h = 30) => { if (vals.length < 2) vals = [vals[0] || 0, vals[0] || 0];
+  const mx = Math.max(...vals), mn = Math.min(...vals), sx = (w - 6) / (vals.length - 1), y = v => h - 4 - (v - mn) / ((mx - mn) || 1) * (h - 8);
+  const d = vals.map((v, i) => `${i ? 'L' : 'M'}${(3 + i * sx).toFixed(1)} ${y(v).toFixed(1)}`).join('');
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><path d="${d}" fill="none" stroke="var(--mute)" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/><circle cx="${3 + (vals.length - 1) * sx}" cy="${y(vals[vals.length - 1])}" r="3.5" fill="var(--brand)" stroke="var(--surface)" stroke-width="2"/></svg>`; };
+// Infobulle unique : tout élément avec data-tip l'affiche au survol et au focus clavier.
+const tipEl = () => $('#tip');
+C.hideTip = () => { const t = tipEl(); if (t) t.hidden = true; C._tipOn = null; };
+const placeTip = (x, y) => { const t = tipEl(), r = t.getBoundingClientRect(); let L = x + 14, T = y - r.height - 12; if (L + r.width > innerWidth - 8) L = x - r.width - 14; if (T < 8) T = y + 18; t.style.left = Math.max(8, L) + 'px'; t.style.top = T + 'px'; };
+const showTip = (el, x, y) => { const t = tipEl(); t.textContent = el.dataset.tip; t.hidden = false; C._tipOn = el; placeTip(x, y); };
+document.addEventListener('pointerover', e => { const el = e.target.closest && e.target.closest('[data-tip]'); if (el && el !== C._tipOn) showTip(el, e.clientX, e.clientY); });
+document.addEventListener('pointermove', e => { if (C._tipOn) placeTip(e.clientX, e.clientY); });
+document.addEventListener('pointerout', e => { const el = e.target.closest && e.target.closest('[data-tip]'); if (el && !el.contains(e.relatedTarget)) C.hideTip(); });
+document.addEventListener('focusin', e => { const el = e.target.closest && e.target.closest('[data-tip]'); if (el) { const r = el.getBoundingClientRect(); showTip(el, r.left + r.width / 2, r.top); } });
+document.addEventListener('focusout', () => C.hideTip());
+// Un repère focusable sans nom (point, segment, barre) prend le texte de son infobulle comme nom,
+// pour qu'un lecteur d'écran annonce ce que la souris affiche.
+C.nommer = () => document.querySelectorAll('[data-tip][tabindex]:not([aria-label]):not([role]):not(a):not(button):not(input):not(select):not(textarea)').forEach(el => {
+  const txt = el.textContent.trim(), tip = el.dataset.tip.replace(/\n/g, ', ');
+  el.setAttribute('role', 'img');
+  el.setAttribute('aria-label', txt && !tip.includes(txt) ? `${txt} : ${tip}` : tip);
+});
+new MutationObserver(C.nommer).observe(document.documentElement, { childList: true, subtree: true });
+addEventListener('scroll', () => C.hideTip(), { passive: true });
+
+// Mode nuit / mode normal : par défaut on suit le réglage de l'ordinateur, le bouton force l'un ou l'autre.
+const nuitSysteme = matchMedia('(prefers-color-scheme: dark)');
+C.dark = () => S.theme ? S.theme === 'dark' : nuitSysteme.matches;
+C.themeBtn = () => { const d = C.dark(); return `<button class="ib theme" id="theme" aria-label="Passer en mode ${d ? 'normal' : 'nuit'}" title="Passer en mode ${d ? 'normal' : 'nuit'}">${C.icon(d ? 'sun' : 'moon')}</button>`; };
+nuitSysteme.addEventListener('change', () => { const b = $('#theme'); if (!S.theme && b) b.outerHTML = C.themeBtn(); });
+
+// ---------- Pastille de synchronisation ----------
+const heure = iso => { const d = O.lireDate(iso); return d ? d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : ''; };
+const syncHTML = () => {
+  const e = C.etat(), demo = C.estDemo(), refus = (e.refusees || []).length, att = e.enAttente || 0, enLigne = e.enLigne !== false;
+  let cls = '', txt;
+  if (!enLigne) { cls = 'off'; txt = `Hors-ligne${att ? `, ${att} en attente` : ''}`; }
+  else if (refus) { cls = 'err'; txt = `${refus} modification${refus > 1 ? 's' : ''} refusée${refus > 1 ? 's' : ''}`; }
+  else if (e.envoi) { cls = 'envoi'; txt = 'Envoi en cours'; }
+  else txt = att ? `${att} en attente` : 'Synchronisé';
+  const aide = demo ? `Cliquer pour simuler ${enLigne ? 'une coupure réseau' : 'le retour du réseau'}`
+    : refus ? 'Voir les modifications refusées' : `Synchroniser maintenant${e.derniereSynchro ? `, dernière synchronisation à ${heure(e.derniereSynchro)}` : ''}`;
+  return `<button class="sync ${cls}" id="sync" title="${esc(aide)}" aria-label="${esc(`${txt}. ${aide}`)}"><b></b><span>${esc(txt)}</span></button>`;
+};
+C.majSync = () => { const b = $('#sync'); if (b) b.outerHTML = syncHTML(); };
+// Modifications refusées par le serveur (droits, contrainte) : on montre pourquoi et on peut revenir à la version du serveur.
+const NOMS_TABLES = { comptes: 'Compte', contacts: 'Contact', contrats: 'Contrat', interactions: 'Échange', rdv: 'Rendez-vous', relances: 'Relance', opportunites: 'Affaire', tournees: 'Tournée', simulations: 'Simulation', parametres: 'Paramètre', profils: 'Profil' };
+const refusHTML = () => { const l = C.etat().refusees || [];
+  return `<h2>Modifications refusées</h2><p class="sub">Le serveur les a refusées : elles restent sur ce poste tant que tu ne les annules pas.</p>
+  ${l.map(r => { const ligne = St().ligne(r.table, r.ligne_id), nom = ligne && (ligne.nom || ligne.titre || ligne.motif || ligne.objet) || '';
+    return `<div class="refus"><b>${esc(NOMS_TABLES[r.table] || r.table)}${nom ? ' : ' + esc(nom) : ''}</b><small class="sub">${r.operation === 'insert' ? 'Création' : 'Modification'} de ${esc(Object.keys(r.donnees || {}).filter(k => k !== 'id').join(', ') || 'la ligne')}</small><span>${esc(r.message)}</span>
+    <div class="acts"><button class="btn sm" data-annuler="${esc(r.id)}">Annuler la modification</button></div></div>`; }).join('') || '<p class="empty">Aucune modification refusée.</p>'}
+  <div class="acts"><button class="btn" data-close>Fermer</button></div>`; };
+
+// ---------- Barre du haut et coquille ----------
+const menuHTML = me => {
+  const demo = C.estDemo(), e = C.etat(), aal1 = !demo && e.profil && e.profil.role === 'admin' && e.aal !== 'aal2';
+  return `<div class="menu" id="menu"><div><b>${esc(me.nom)}</b><br><small class="sub">${esc(me.role)}, secteur ${esc(me.secteur)}</small>${!demo && me.email ? `<br><small class="sub">${esc(me.email)}</small>` : ''}</div>
+    ${demo ? `<div class="demo"><label class="f">Voir la démo en tant que<select id="as">${D.equipe.filter(u => u.statut === 'actif').map(u => `<option value="${esc(u.id)}" ${u.id === S.as ? 'selected' : ''}>${esc(u.nom)} (${esc(u.role.toLowerCase())})</option>`).join('')}</select></label>
+      <button class="btn" id="demoraz">${C.icon('refresh')}Remettre la démo à zéro</button></div>` : ''}
+    ${aal1 ? `<button class="btn" id="mfa">${C.icon('cadenas')}Double authentification</button>` : ''}
+    ${!demo && !window.Natif.estMobile ? `<button class="btn" id="ouvrirtel">${C.icon('qr')}Ouvrir sur mon téléphone</button>` : ''}
+    <button class="btn" id="logout">${demo ? 'Quitter la démonstration' : 'Se déconnecter'}</button></div>`;
+};
+C.topbar = () => {
+  const el = $('#top'); if (!el) return;
+  const me = C.me();
+  const ici = (location.hash.slice(1) || 'accueil') === 'assistant';
+  el.innerHTML = `<a class="brand" href="#accueil" aria-label="Co'Pro, ma journée">${C.marque()}<span>Co'Pro</span></a>
+    <div class="search ${S.find ? 'open' : ''}">${C.icon('search')}<input id="recherche" type="search" placeholder="Mairie, contact, ville…" value="${esc(S.q)}" aria-label="Rechercher" autocomplete="off"></div>
+    ${syncHTML()}
+    <button class="ib" id="searchbtn" aria-label="Rechercher" aria-expanded="${S.find}">${C.icon('search')}</button>
+    <a class="iabtn" href="#assistant" aria-label="Assistant" ${ici ? 'aria-current="page"' : ''}>${C.icon('assistant')}<span>Assistant</span></a>
+    ${C.themeBtn()}
+    <button class="avatar" id="me" aria-label="Mon compte : ${esc(me.nom)}" aria-expanded="${S.menu}">${esc(ini(me.nom))}</button>
+    ${S.menu ? menuHTML(me) : ''}`;
+};
+
+C.shell = () => {
+  let g = '';
+  const nav = ROUTES.filter(r => !r.admin || C.isAdmin()).map(r => { const h = r.g !== g ? `<div class="grp">${r.g}</div>` : ''; g = r.g; return h + `<a href="#${r.id}" data-r="${r.id}" title="${r.l}" aria-label="${r.l}">${C.icon(r.id)}<span>${r.l}</span></a>`; }).join('');
+  const tabs = TABS.map(id => `<a href="#${id}" data-r="${id}">${C.icon(id)}<span>${ROUTES.find(r => r.id === id).s}</span></a>`).join('');
+  $('#root').innerHTML = `<div class="app"><aside class="side"><a class="brand" href="#accueil" aria-label="Co'Pro, ma journée">${C.marque(34)}<span>Co'Pro</span></a>
+    <nav class="nav" aria-label="Navigation">${nav}</nav><div class="foot">${C.estDemo() ? 'Démonstration, données fictives' : 'Données de ton équipe'}</div></aside>
+    <div class="main"><header class="top" id="top"></header><main class="view" id="view"></main></div></div>
+    <nav class="tabbar" aria-label="Navigation rapide">${tabs}<button type="button" id="plus" aria-label="Autres écrans">${C.icon('plus')}<span>Plus</span></button></nav>`;
+  C.topbar();
+};
+
+// Administrateur sans double authentification dans cette session : droits de commercial, bandeau pour la valider.
+const bandeau = () => { const e = C.etat();
+  if (C.estDemo() || !e.profil || e.profil.role !== 'admin' || e.aal === 'aal2') return '';
+  return `<div class="bandeau" role="status">${C.icon('cadenas')}<span class="t">Valide ta double authentification pour retrouver les droits d'administrateur.</span><button class="btn sm pri" id="mfavalider">Valider</button></div>`; };
+const VIDE = { fiche: ['Fiche de prospection', 'La fiche se remplit pour un de tes comptes.'], simulateur: ['Simulateur', "Le simulateur chiffre une offre pour un de tes comptes."] };
+const ecranVide = id => `<div class="head"><div><h1>${VIDE[id][0]}</h1><p>${VIDE[id][1]}</p></div></div><section class="card"><p class="empty">Aucun compte pour le moment : importe ton fichier Excel ou attends la fin de la première synchronisation.</p><div class="acts"><button class="btn" data-go="import">${C.icon('import')}Importer un Excel</button></div></section>`;
+
+C.render = () => {
+  C.hideTip();
+  const auj = new Date(); if (O.jourISO(auj) !== O.jourISO(now)) { now = auj; C.reconstruire(); } else now = auj;
+  if (!S.logged) { C.screens.connexion.render(); return; }
+  let id = location.hash.slice(1) || 'accueil';
+  if (!C.screens[id] || id === 'connexion' || (id === 'admin' && !C.isAdmin())) id = 'accueil';
+  if (id === 'compte' && !C.compte(S.compte)) id = 'portefeuille';
+  if (!$('#view')) C.shell();
+  const actif = id === 'compte' ? 'portefeuille' : id;
+  document.querySelectorAll('[data-r]').forEach(a => a.dataset.r === actif ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  $('#plus').classList.toggle('on', !TABS.includes(actif));
+  C.topbar();
+  Object.values(C.figs).forEach(o => o.disconnect()); C.figs = {};
+  const vide = VIDE[id] && !C.compteDefaut();
+  let html;
+  try { html = vide ? ecranVide(id) : C.screens[id].render(); } catch (err) {
+    console.error(err);
+    html = `<section class="card"><p class="empty">Cet écran n'a pas pu s'afficher. Recharge l'appli ; si ça recommence, préviens l'administrateur.</p></section>`;
+  }
+  $('#view').innerHTML = `${bandeau()}<div class="fade">${html}</div>`; window.scrollTo(0, 0);
+  if (!vide && C.screens[id].after) { try { C.screens[id].after(); } catch (err) { console.error(err); } }
+};
+
+// ---------- Ouverture, mise à jour et fermeture de la session de travail ----------
+C.reconstruire = () => { if (!St() || !St().pret) return; window.Vue.construire({ utilisateurId: S.as }); S.pageTournee = D.pageTournee; };
+// Nouveau rendu après un changement de données, sans déranger : pas pendant une saisie, une fenêtre ouverte ou un glisser.
+let reprise = null;
+const occupe = () => { const a = document.activeElement;
+  return !$('#modal').hidden || !!document.querySelector('.drag') || !!(a && a.matches && a.matches('input,select,textarea,[contenteditable="true"]') && a.closest('#view,#top')); };
+C.rafraichir = () => {
+  clearTimeout(reprise);
+  if (!S.logged) return;
+  if (occupe()) { reprise = setTimeout(C.rafraichir, 2000); return; }
+  const y = window.scrollY; C.render(); const f = $('#view > .fade'); if (f) f.classList.remove('fade'); window.scrollTo(0, y);
+};
+const surChange = O.antiRebond(() => { if (!S.logged) return; C.reconstruire(); C.rafraichir(); }, 200);
+const surEtat = e => {
+  etat = e; S.offline = e.enLigne === false; S.pending = e.enAttente || 0;
+  C.majSync();
+  if (S.logged && !!e.admin !== adminAvant) { adminAvant = !!e.admin; C.shell(); C.render(); }
+};
+let branche = false;
+// Appelé par connexion.js une fois le Store démarré pour cet utilisateur.
+C.ouvrir = id => {
+  if (!branche) { St().on('change', surChange); St().on('etat', surEtat); branche = true; }
+  etat = St().etat(); adminAvant = !!etat.admin; S.offline = etat.enLigne === false;
+  S.as = String(id); S.logged = true; S.menu = false;
+  C.reconstruire(); C.shell(); C.render();
+};
+// Fin de session : l'état de l'interface lié à l'utilisateur est oublié.
+C.fermer = () => {
+  S.logged = false; S.menu = false; S.as = null; S.q = ''; S.compte = null; S.A = {}; S.sec = 0; S.find = false;
+  ['ficheCompte', 'simCompte', 'tourPour', 'tourSel', 'tourOpti', 'autour', 'askPrompt', 'csv', 'csvNom', 'csvLignes', 'impEtat', 'impP', 'impMsg'].forEach(k => { delete S[k]; });
+  S.ia = {}; S.chat = { msgs: [], titre: '' }; S.chatPj = []; S.chatDocs = {}; S.sims = {}; S.simImport = null; S.impEtape = 0;
+  etat = null; C.close(); window.Vue.vider();
+};
+
+// ---------- Événements ----------
+// Les formulaires ne partent jamais vers une adresse : chaque écran traite son envoi.
+document.addEventListener('submit', e => e.preventDefault());
+// Liens externes : https, tel: et mailto: seulement, ouverts par le système.
+// Exception : le téléchargement préparé par Natif.enregistrerFichier dans le navigateur
+// (lien « download » vers un blob de cette page).
+document.addEventListener('click', e => {
+  const a = e.target.closest && e.target.closest('a[href]'); if (!a) return;
+  const h = a.getAttribute('href') || '';
+  if (a.hasAttribute('download') && h.startsWith(`blob:${location.origin}/`)) return;
+  if (window.Natif.lienAutorise(h)) { e.preventDefault(); window.Natif.ouvrirLien(h).catch(err => C.toast(err.message)); }
+  else if (/^[a-z][a-z0-9+.-]*:/i.test(h)) { e.preventDefault(); C.toast('Lien refusé : seuls les liens https, tel: et mailto: sont ouverts'); }
+}, true);
+document.addEventListener('click', e => {
+  if (S.menu && !e.target.closest('#menu,#me')) { S.menu = false; C.topbar(); }
+  const t = e.target.closest('[id],[data-close],[data-go],[data-compte],[data-annuler]'); if (!t) return;
+  if (t.id === 'sync') {
+    const ee = C.etat();
+    if (C.estDemo()) { St().simulerHorsLigne(ee.enLigne !== false).then(() => { if (ee.enLigne === false) C.toast('Réseau retrouvé'); }); }
+    else if ((ee.refusees || []).length) C.modal(refusHTML());
+    else { C.toast('Synchronisation…'); St().synchroniser().then(() => { const n = C.etat(); C.toast(n.erreur ? n.erreur : 'Synchronisé'); }); }
+  }
+  if (t.dataset.annuler) { St().annuler(Number(t.dataset.annuler) || t.dataset.annuler).then(ok => { C.toast(ok ? 'Modification annulée : version du serveur rétablie' : 'Déjà traitée'); if ((C.etat().refusees || []).length) C.modal(refusHTML()); else C.close(); })
+    .catch(err => C.toast(err.message)); }
+  if (t.id === 'me') { S.menu = !S.menu; C.topbar(); if (S.menu) { const f = $('#menu select, #menu button'); if (f) f.focus(); } }
+  if (t.id === 'theme') { S.theme = C.dark() ? 'light' : 'dark'; document.documentElement.dataset.theme = S.theme; $('#theme').outerHTML = C.themeBtn(); $('#theme').focus(); }
+  if (t.id === 'searchbtn') { S.find = !S.find; C.topbar(); if (S.find) $('#recherche').focus(); }
+  if (t.id === 'demoraz') { S.menu = false; St().reinitialiserDemo().then(() => { C.toast('Démonstration remise à zéro'); }); }
+  if (t.id === 'mfa' || t.id === 'mfavalider') { S.menu = false; C.topbar(); window.Connexion.mfa(); }
+  if (t.id === 'ouvrirtel') { S.menu = false; C.topbar(); window.Connexion.telephone(); }
+  if (t.id === 'logout') {
+    const n = C.etat().enAttente || 0;
+    if (!C.estDemo() && n) C.modal(`<h2>Te déconnecter ?</h2><p>${n} modification${n > 1 ? 's attendent' : ' attend'} encore le réseau. Elle${n > 1 ? 's restent' : ' reste'} sur ce poste et partir${n > 1 ? 'ont' : 'a'} à ta prochaine connexion avec ce compte.</p>
+      <div class="acts"><button class="btn pri" id="logoutok">Me déconnecter</button><button class="btn" data-close>Rester connecté</button></div>`);
+    else window.Connexion.deconnecter();
+  }
+  if (t.id === 'logoutok') window.Connexion.deconnecter();
+  if (t.id === 'plus') C.modal(`<h2>Autres écrans</h2><nav class="links" aria-label="Autres écrans">${ROUTES.filter(r => !TABS.includes(r.id) && (!r.admin || C.isAdmin())).map(r => `<a href="#${r.id}">${C.icon(r.id)}<span>${r.l}</span></a>`).join('')}</nav>`);
+  if (t.hasAttribute('data-close') || t.id === 'modal') C.close();
+  if (t.dataset.go) { e.preventDefault(); C.go(t.dataset.go); }
+  if (t.dataset.compte && !e.target.closest('select')) { e.preventDefault(); S.compte = t.dataset.compte; const deja = location.hash === '#compte'; C.go('compte'); if (deja) C.render(); }
+});
+document.addEventListener('change', e => { if (e.target.id === 'as') { S.as = e.target.value; S.menu = false; St().changerUtilisateurDemo(S.as); C.reconstruire(); C.shell(); C.render(); } });
+document.addEventListener('input', e => { if (e.target.id === 'recherche') { S.q = e.target.value; if ((location.hash || '#accueil') !== '#portefeuille') C.go('portefeuille'); else C.renderList && C.renderList(); } });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (!$('#modal').hidden) C.close();
+  else if (S.menu) { S.menu = false; C.topbar(); $('#me').focus(); }
+  else if (S.find) { S.find = false; C.topbar(); $('#searchbtn').focus(); }
+});
+window.addEventListener('hashchange', () => { C.close(); C.render(); });
+C.start = () => { window.Connexion.demarrer().catch(err => { console.error(err); window.Connexion.afficher('erreur', { message: err.message }); }); };
+}

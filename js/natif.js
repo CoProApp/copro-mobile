@@ -1,0 +1,101 @@
+// Accès à Tauri (window.__TAURI__, exposé par withGlobalTauri) avec un repli
+// navigateur pour la démo et les tests. Rien d'autre ne parle à __TAURI__.
+{
+const T = window.__TAURI__;
+const estTauri = !!(T && T.core && typeof T.core.invoke === 'function');
+const invoke = (commande, args) => {
+  if (!estTauri) return Promise.reject(new Error(`Commande « ${commande} » disponible seulement dans l'appli`));
+  return T.core.invoke(commande, args);
+};
+
+// Version téléphone : page web publiée par scripts\publier-mobile.ps1, qui porte
+// <meta name="copro-plateforme" content="mobile"> et un config.json à côté d'elle.
+const estMobile = !estTauri && !!document.querySelector('meta[name="copro-plateforme"][content="mobile"]');
+
+// Adresse et clé publique Supabase intégrées à la compilation (ou config.json de la version
+// téléphone) ; null si absentes (mode démo).
+const ADRESSE_SUPABASE = /^https:\/\/[a-z0-9-]+\.supabase\.co$/;
+const config = async () => {
+  if (estMobile) {
+    try {
+      const c = await (await fetch('config.json')).json();
+      return c && ADRESSE_SUPABASE.test(c.url || '') && c.cleAnon ? { url: c.url, cleAnon: c.cleAnon } : null;
+    } catch (e) { console.warn('config.json illisible', e); return null; }
+  }
+  if (!estTauri) return null;
+  try {
+    const c = await invoke('config_supabase');
+    return c && c.url && c.cle_anon ? { url: c.url, cleAnon: c.cle_anon } : null;
+  } catch (e) { console.warn('Configuration Supabase illisible', e); return null; }
+};
+
+// Coffre-fort du système (Gestionnaire d'identification Windows, Trousseau macOS).
+// Version téléphone : localStorage, gardé tant que l'appli est installée (la page n'exécute que ses
+// propres scripts : CSP). Autre navigateur : sessionStorage, effacé à la fermeture de l'onglet.
+const CLE_OK = /^[a-z0-9_-]{1,64}$/;
+const verifier = cle => { if (!CLE_OK.test(cle)) throw new Error('Nom de clé invalide'); };
+const stockageWeb = () => (estMobile ? localStorage : sessionStorage);
+const secret = {
+  async lire(cle) { verifier(cle); if (estTauri) return (await invoke('secret_get', { cle })) ?? null; try { return stockageWeb().getItem('copro:secret:' + cle); } catch (e) { return null; } },
+  async ecrire(cle, valeur) { verifier(cle); if (estTauri) return invoke('secret_set', { cle, valeur: String(valeur) }); try { stockageWeb().setItem('copro:secret:' + cle, String(valeur)); } catch (e) { /* stockage plein ou interdit */ } },
+  async effacer(cle) { verifier(cle); if (estTauri) return invoke('secret_delete', { cle }); try { stockageWeb().removeItem('copro:secret:' + cle); } catch (e) { /* rien */ } }
+};
+
+// Liens externes : https, tel: et mailto: seulement (même liste que les droits de l'appli).
+const lienAutorise = url => /^(https:\/\/|tel:|mailto:)/i.test(String(url || ''));
+const ouvrirLien = async url => {
+  if (!lienAutorise(url)) throw new Error('Lien refusé : https, tel: ou mailto: seulement');
+  if (estTauri) return T.opener.openUrl(url);
+  window.open(url, '_blank', 'noopener');
+};
+
+// Fichiers : seulement ceux que l'utilisateur choisit. En navigateur, le fichier choisi
+// est gardé en mémoire et désigné par un pseudo-chemin « navigateur:N ».
+const fichiersNavigateur = new Map();
+let nFichier = 0;
+const choisirFichier = ({ filtres = [], titre } = {}) => {
+  if (estTauri) return T.dialog.open({ multiple: false, directory: false, title: titre, filters: filtres.map(f => ({ name: f.nom, extensions: f.extensions })) });
+  return new Promise(resolve => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    // Téléphone : sans HEIC dans la liste, l'iPhone convertit ses photos en JPEG (lisible par la lecture automatique).
+    inp.accept = filtres.flatMap(f => f.extensions.filter(x => !(estMobile && /^hei[cf]$/i.test(x))).map(x => '.' + x)).join(',');
+    inp.addEventListener('change', () => { const f = inp.files && inp.files[0]; if (!f) return resolve(null); const ch = 'navigateur:' + (++nFichier); fichiersNavigateur.set(ch, f); resolve(ch); });
+    inp.addEventListener('cancel', () => resolve(null));
+    inp.click();
+  });
+};
+const nomFichier = chemin => { const f = fichiersNavigateur.get(chemin); return f ? f.name : String(chemin || '').split(/[\\/]/).pop(); };
+const lireFichier = async chemin => {
+  if (estTauri) return T.fs.readFile(chemin);
+  const f = fichiersNavigateur.get(chemin);
+  if (!f) throw new Error('Fichier introuvable');
+  return new Uint8Array(await f.arrayBuffer());
+};
+const enregistrerFichier = async (nomPropose, octets, filtres = []) => {
+  if (estTauri) {
+    const chemin = await T.dialog.save({ defaultPath: nomPropose, filters: filtres.map(f => ({ name: f.nom, extensions: f.extensions })) });
+    if (!chemin) return null;
+    await T.fs.writeFile(chemin, octets);
+    return chemin;
+  }
+  const url = URL.createObjectURL(new Blob([octets]));
+  const a = document.createElement('a'); a.href = url; a.download = nomPropose; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return nomPropose;
+};
+
+// Base locale : classe Database du greffon SQL (Database.load('sqlite:copro.db')).
+const sql = () => (estTauri && T.sql) || null;
+
+// Impression de la page (documents .paper) : window.print() sous Windows (avec
+// aperçu) et dans le navigateur ; la vue web de macOS l'ignore, on passe alors
+// par la commande imprimer de l'appli (boîte d'impression du système).
+const estMac = /Macintosh|Mac OS X/i.test(navigator.userAgent);
+const imprimer = async () => {
+  if (estTauri && estMac) return invoke('imprimer');
+  window.print();
+};
+
+window.Natif = { estTauri, estMobile, invoke, config, secret, lienAutorise, ouvrirLien, choisirFichier, nomFichier, lireFichier, enregistrerFichier, sql, imprimer };
+}

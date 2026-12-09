@@ -1,0 +1,32 @@
+/* Styles propres aux écrans « tournee » (complètent ecrans.css et appli.css). */
+
+/* Jour de la tournée : aujourd'hui, demain ou une date choisie */
+.tr-jours{align-items:center;margin-top:12px}
+.tr-jours .tr-date{width:auto;height:36px;padding:0 12px;border-radius:999px;font-size:15px}
+.tr-jours .tr-date.on{border-color:var(--ink);box-shadow:0 0 0 1px var(--ink)}
+@media (pointer:coarse){.tr-jours .tr-date{height:42px}}
+
+/* Lieu sans position GPS : repère et action pour la régler */
+.tr-manque{display:flex;flex-wrap:wrap;align-items:center;flex-basis:100%;gap:6px 10px;margin-top:6px;font-size:14px;color:var(--ink2)}
+.vline .t .tr-manque small{display:inline}
+@media (max-width:700px){.vline .ag .tr-manque{grid-column:2/-1}}
+
+/* Champ d'adresse dans une fenêtre (domicile, correction d'adresse) : la liste s'ouvre dans la fenêtre */
+.tr-champ{display:grid;gap:6px;margin-top:16px}
+.sheet .tr-champ .cb-lb{position:static;margin-top:4px;box-shadow:none}
+
+/* QR codes : plus grands quand le lien est long (plus de modules), ouverture sur le PC */
+.qrimg.q2 svg{width:240px}
+.qrimg.q3 svg{width:280px}
+.fr-qrs .q2 svg{width:150px;height:150px}
+.fr-qrs .q3 svg{width:176px;height:176px}
+.qrc .only-pc{width:100%}
+@media (pointer:coarse){.only-pc{display:none}}
+
+/* Import : suivi de la géolocalisation, annulation, choix du commercial, vérifications « bientôt » */
+.imp-suivi{display:grid;gap:8px;width:100%}
+.imp-suivi .prog{height:8px}
+.imp-owner{max-width:320px}
+.regle.imp-bientot{grid-template-columns:56px minmax(0,1fr);color:var(--ink2)}
+.regle.imp-bientot .rn{color:var(--mute)}
+.btn.imp-danger{background:var(--bad);border-color:var(--bad);color:#fff}

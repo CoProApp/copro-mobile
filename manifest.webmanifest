@@ -1,0 +1,17 @@
+{
+  "name": "Co'Pro",
+  "short_name": "Co'Pro",
+  "description": "Ta journée de terrain : comptes, tournée, simulateur.",
+  "lang": "fr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#2453d4",
+  "icons": [
+    { "src": "icones/icone-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icones/icone-256.png", "sizes": "256x256", "type": "image/png" },
+    { "src": "icones/icone-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
