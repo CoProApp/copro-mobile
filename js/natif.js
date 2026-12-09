@@ -46,6 +46,9 @@ const lienAutorise = url => /^(https:\/\/|tel:|mailto:)/i.test(String(url || '')
 const ouvrirLien = async url => {
   if (!lienAutorise(url)) throw new Error('Lien refusé : https, tel: ou mailto: seulement');
   if (estTauri) return T.opener.openUrl(url);
+  // Téléphone : appel et e-mail ouvrent directement le téléphone ou la messagerie (une fenêtre
+  // vide resterait ouverte, ou l'appli installée la bloquerait).
+  if (estMobile && /^(tel|mailto):/i.test(url)) { location.href = url; return; }
   window.open(url, '_blank', 'noopener');
 };
 
