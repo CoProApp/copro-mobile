@@ -910,3 +910,9 @@ body:has(#modal:not([hidden]) .paper) #root,.toast,.tip{display:none!important}
 .premiere .pe-num{flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:var(--brand);color:#fff;font-family:var(--disp);font-weight:700;font-size:18px}
 .premiere h2{margin:6px 0 8px}
 .premiere p{margin:0 0 14px;color:var(--ink2);max-width:62ch}
+
+/* Pièces jointes de l'assistant (vraies données) : en cours d'envoi, ouvrables dans le fil */
+#iapjs:empty{display:none}
+.pj.envoi{opacity:.65}
+button.pj{border:0;color:inherit;font:inherit;font-size:13px;padding:4px 10px;cursor:pointer;text-align:left}
+button.pj:hover span{text-decoration:underline}

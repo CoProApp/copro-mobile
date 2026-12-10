@@ -388,7 +388,9 @@ async function renommer(id, titre) {
 }
 async function supprimer(id) {
   if (verrous.has(id)) throw new ErreurIA('occupe', 'Attends la fin de la réponse avant de supprimer cette conversation.');
+  const pj = (await charger(id)).flatMap(m => (m.role === 'user' ? piecesDe(m).map(p => p.chemin) : []));
   await (await ouvrirBase()).iaConversationSupprimer(id); cache.delete(id); convs = null;
+  oublierPieces(pj);
 }
 const messages = id => cache.get(id) || [];
 async function charger(id) {
@@ -425,9 +427,54 @@ const peutReprendre = id => {
   const b = blocsDe(d); return d.role === 'assistant' && b.length > 0 && b[b.length - 1].type === 'server_tool_use';
 };
 const derniereQuestion = l => { for (let i = l.length - 1; i >= 0; i--) if (l[i].role === 'user' && textesDe(l[i]).length) return i; return -1; };
+// ---------- Pièces jointes (PDF, photos) ----------
+// Déposées dans le stockage privé (ia/<utilisateur>/<uuid>.<pdf|jpg>) puis citées dans le message par leur
+// chemin : la fonction « assistant » relit le fichier avec le jeton de l'utilisateur juste avant l'appel au modèle.
+const PJ_MAX = 10 * 1024 * 1024, PJ_PX = 1600, PJ_PAR_CONV = 5;
+const CHEMIN_PJ = /^ia\/[^/]+\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(pdf|jpg|png)$/;
+const piecesDe = m => blocsDe(m).filter(b => b.type === 'piece_jointe' && typeof b.chemin === 'string').map(b => ({ chemin: b.chemin, nom: String(b.nom || 'document') }));
+const estPdf = o => o.length >= 4 && o[0] === 0x25 && o[1] === 0x50 && o[2] === 0x44 && o[3] === 0x46; // %PDF
+// PDF gardé tel quel ; photo (y compris HEIC si l'appareil sait la lire) réduite à 1 600 px et réencodée en JPEG.
+async function preparerPiece(f) {
+  const nom = String((f && f.name) || 'document').slice(0, 120);
+  if (!f || typeof f.arrayBuffer !== 'function') throw new ErreurIA('piece', 'Fichier illisible.');
+  if (estPdf(new Uint8Array(await f.slice(0, 4).arrayBuffer()))) {
+    if (f.size > PJ_MAX) throw new ErreurIA('piece', `${nom} : PDF trop lourd (10 Mo au plus).`);
+    return { nom, ext: 'pdf', type: 'application/pdf', octets: new Uint8Array(await f.arrayBuffer()) };
+  }
+  if (!/^image\//.test(f.type || '') && !/\.(jpe?g|png|heic|heif|webp|gif|bmp)$/i.test(nom)) throw new ErreurIA('piece', `${nom} : seuls les PDF et les photos sont acceptés.`);
+  let img; try { img = await createImageBitmap(f); } catch (e) { throw new ErreurIA('piece', `${nom} : image illisible sur cet appareil (essaie en JPEG ou PNG).`); }
+  const k = Math.min(1, PJ_PX / Math.max(img.width, img.height)), w = Math.max(1, Math.round(img.width * k)), h = Math.max(1, Math.round(img.height * k));
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.drawImage(img, 0, 0, w, h); if (img.close) img.close();
+  const b = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.85));
+  if (!b) throw new ErreurIA('piece', `${nom} : conversion de l'image impossible.`);
+  return { nom, ext: 'jpg', type: 'image/jpeg', octets: new Uint8Array(await b.arrayBuffer()) };
+}
+async function joindre(fichier) {
+  const uid = utilisateur(); if (!uid) throw new ErreurIA('demo', "L'assistant répond seulement avec les vraies données.");
+  const p = await preparerPiece(fichier);
+  if (p.octets.length > PJ_MAX) throw new ErreurIA('piece', `${p.nom} : fichier trop lourd (10 Mo au plus).`);
+  const chemin = `ia/${uid}/${O.uuid()}.${p.ext}`;
+  try { await window.Supa.deposer(chemin, p.octets, p.type); }
+  catch (e) { throw new ErreurIA('piece', e && e.code === 'reseau' ? `${p.nom} : envoi impossible, vérifie la connexion.` : `${p.nom} : envoi refusé (${(e && e.message) || 'erreur'}).`); }
+  return { type: 'piece_jointe', chemin, nom: p.nom };
+}
+// Sans attendre ni bloquer : un fichier resté sur le serveur ne gêne personne (dossier privé).
+const oublierPieces = chemins => {
+  const uid = utilisateur(), l = [...new Set(chemins)].filter(c => uid && c.startsWith(`ia/${uid}/`));
+  if (l.length && window.Supa && window.Supa.supprimerFichiers) window.Supa.supprimerFichiers(l).catch(e => console.warn('Pièces jointes gardées sur le serveur', e));
+};
+const lienPiece = chemin => window.Supa.lienSigne(chemin, 300);
+const nbPieces = id => messages(id).reduce((n, m) => n + (m.role === 'user' ? piecesDe(m).length : 0), 0);
 const messageUtilisateur = c => {
   if (typeof c === 'string') { const t = c.trim().slice(0, 20000); return t ? { role: 'user', content: t } : null; }
-  if (Array.isArray(c)) { const b = c.filter(x => x && x.type === 'text' && typeof x.text === 'string' && x.text.trim()).map(x => ({ type: 'text', text: x.text.slice(0, 20000) })); return b.length ? { role: 'user', content: b } : null; }
+  if (Array.isArray(c)) {
+    const pj = c.filter(x => x && x.type === 'piece_jointe' && CHEMIN_PJ.test(String(x.chemin))).map(x => ({ type: 'piece_jointe', chemin: x.chemin, nom: String(x.nom || 'document').slice(0, 120) }));
+    let b = c.filter(x => x && x.type === 'text' && typeof x.text === 'string' && x.text.trim()).map(x => ({ type: 'text', text: x.text.slice(0, 20000) }));
+    if (pj.length && !b.length) b = [{ type: 'text', text: pj.length > 1 ? 'Voici les documents joints.' : 'Voici le document joint.' }];
+    return b.length ? { role: 'user', content: [...pj, ...b] } : null;
+  }
   return null;
 };
 
@@ -462,9 +509,9 @@ async function tour(id, contenu, { surEvenement, signal } = {}) {
       const nouveaux = (Array.isArray(fin.nouveaux_messages) ? fin.nouveaux_messages : []).filter(m => m && ROLES.includes(m.role));
       if (fin.arret === 'refus') {
         // La demande refusée sort de l'historique : la question revient dans la saisie, à reformuler.
-        const k = debut !== null ? debut : derniereQuestion(msgs), texte = k >= 0 ? textesDe(msgs[k])[0] || '' : '';
+        const k = debut !== null ? debut : derniereQuestion(msgs), texte = k >= 0 ? textesDe(msgs[k])[0] || '' : '', pieces = k >= 0 ? piecesDe(msgs[k]) : [];
         if (k >= 0) { await tronquer(conv, k); evt('historique', { conversation: id }); }
-        return { arret: 'refus', code: 'refus', message: MESSAGES.refus, texte, reprise: null };
+        return { arret: 'refus', code: 'refus', message: MESSAGES.refus, texte, pieces, reprise: null };
       }
       if (nouveaux.length) { await ajouter(conv, nouveaux, uid); evt('historique', { conversation: id }); }
       switch (fin.arret) {
@@ -715,7 +762,7 @@ function tours(msgs) {
   let ia = null, texte = null;
   (msgs || []).forEach((m, rang) => {
     if (!m || m.role === 'system') return;
-    if (m.role === 'user') { const t = textesDe(m); if (t.length) { ia = null; texte = null; out.push({ role: 'me', texte: t[0], joint: t.slice(1), rang }); } return; }
+    if (m.role === 'user') { const t = textesDe(m); if (t.length) { ia = null; texte = null; out.push({ role: 'me', texte: t[0], joint: t.slice(1), pj: piecesDe(m), rang }); } return; }
     if (m.role !== 'assistant') return;
     if (!ia) { ia = { role: 'ia', rang, etapes: [], parts: [], sources: [], reflexion: '', repli: false }; out.push(ia); }
     let nouveau = true;
@@ -860,6 +907,7 @@ C.ia = {
   actif: () => !!utilisateur(),
   analyser, enCours: id => analyses.has(String(id)), rendreAnalyse,
   conversations, creer, renommer, supprimer, charger, messages, envoyer, reprendre, peutReprendre: id => peutReprendre(id),
+  joindre, oublierPieces, lienPiece, nbPieces, PJ_PAR_CONV,
   tours, markdown, sources: sourcesHTML,
   documents, document: documentDe, modifierDocument, rendreDocument, texteDocument, exporter,
   consommation: () => (conso ? { ...conso } : null),

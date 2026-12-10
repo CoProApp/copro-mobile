@@ -193,7 +193,7 @@ const composer = () => `<form class="composer" id="askform">${S.offline ? `<div 
 const majComposer = () => { const f = C.$('#askform'); if (!f) return; const v = C.$('#askin').value; f.outerHTML = C.estDemo() ? composer() : composerProd(); const t = C.$('#askin'); t.value = v; t.focus(); };
 
 // ---------- Avec les vraies données : l'assistant de Copro.ia (fonction serveur « assistant ») ----------
-// Pas de pièce jointe : la fonction n'accepte que du texte et des résultats d'outils dans les messages.
+// Pièces jointes (PDF, photos) : déposées dans le stockage privé dès le choix (Copro.ia.joindre), citées dans le message.
 const O = window.Outils;
 const OUTILS_IA = { chercher_comptes: ['search', 'Tes comptes'], lire_compte: ['portefeuille', 'Compte'], lire_simulation: ['simulateur', 'Simulation'],
   calculer_offre: ['euro', "Calcul de l'offre"], creer_document: ['doc', 'Document'], fiche_entreprise: ['entreprise', 'Annuaire des entreprises'],
@@ -201,7 +201,7 @@ const OUTILS_IA = { chercher_comptes: ['search', 'Tes comptes'], lire_compte: ['
   population_commune: ['mairie', 'Données de la commune'], web_search: ['search', 'Recherche web'], web_fetch: ['globe', 'Page web'] };
 const outilDe = n => (Object.prototype.hasOwnProperty.call(OUTILS_IA, n) ? OUTILS_IA[n] : ['globe', 'Outil']);
 // conv : conversation affichée ; live : réponse en cours (texte et étapes pas encore dans l'historique) ; issue : dernier arrêt autre que « fin ».
-const P = { uid: null, conv: null, live: null, ctrl: null, issue: null, brouillon: '', sugg: [], convs: [] };
+const P = { uid: null, conv: null, live: null, ctrl: null, issue: null, brouillon: '', pjs: [], sugg: [], convs: [] };
 const uid = () => { const s = window.Store, u = s && s.pret && s.mode === 'production' ? s.etat().utilisateur : null; return u ? u.id : null; };
 const horsLigne = () => !!S.offline || navigator.onLine === false;
 const msgsConv = () => (P.conv ? C.ia.messages(P.conv.id) : []);
@@ -209,7 +209,7 @@ const arreter = () => { if (P.ctrl) P.ctrl.abort(); };
 const fermerConv = () => { arreter(); Object.assign(P, { conv: null, live: null, ctrl: null, issue: null }); };
 // Données du poste effacées (ou démo remise à zéro) : la conversation affichée n'existe plus.
 if (window.Store) window.Store.on('change', d => { if (d && d.table === '*' && d.origine === 'local') fermerConv(); });
-const verifierUtilisateur = () => { const u = uid(); if (P.uid !== u) { fermerConv(); P.uid = u; P.brouillon = ''; } };
+const verifierUtilisateur = () => { const u = uid(); if (P.uid !== u) { fermerConv(); P.uid = u; P.brouillon = ''; P.pjs = []; } };
 const rendreEcran = () => { if (location.hash === '#assistant') C.render(); };
 const titreDe = v => { const t = v.replace(/\s+/g, ' ').trim(); return t.length > 60 ? t.slice(0, 58).replace(/\s+\S*$/, '') + '…' : t; };
 const quand = s => { const d = O.lireDate(s), a = new Date(); if (!d) return '';
@@ -246,10 +246,28 @@ const quotaHTML = () => {
 const accueilProd = () => { P.sugg = suggestions();
   return `<div class="as-hello"><span class="as-mark" aria-hidden="true">${C.icon('assistant')}</span><h1>Que prépare-t-on ?</h1><p>Il lit tes comptes, tes fiches et tes simulations, cherche dans les sources publiques et rédige tes documents.</p>${quotaHTML()}<p><button class="btn ghost sm" id="iaconvs">${C.icon('fiche')}Conversations précédentes</button></p></div>
   <div class="sugg">${P.sugg.map(([ic, l, s], i) => `<button class="sg" data-iap="${i}"><span class="sg-ic">${C.icon(ic)}</span><span class="t"><b>${esc(l)}</b><small>${esc(s)}</small></span></button>`).join('')}</div>`; };
+// Pièces jointes du prochain message : envoi au stockage en cours (« envoi ») ou prêtes (« ok », bloc à citer).
+const envoiPj = () => P.pjs.some(p => p.etat === 'envoi');
+const pjsHTML = () => P.pjs.map((p, i) => `<span class="pj${p.etat === 'envoi' ? ' envoi' : ''}">${C.icon('doc')}<span>${esc(p.nom)}${p.etat === 'envoi' ? ' (envoi…)' : ''}</span><button type="button" data-iapjx="${i}" aria-label="Retirer ${esc(p.nom)}">${C.icon('x')}</button></span>`).join('');
+const majPjs = () => { const z = C.$('#iapjs'); if (z) z.innerHTML = pjsHTML(); const b = C.$('#askform button.send[type=submit]'); if (b) b.disabled = horsLigne() || envoiPj(); };
+const placePj = () => C.ia.PJ_PAR_CONV - (P.conv ? C.ia.nbPieces(P.conv.id) : 0) - P.pjs.length;
+const joindreProd = fichiers => {
+  const place = placePj();
+  if (place <= 0) { C.toast(`${C.ia.PJ_PAR_CONV} pièces jointes au plus par conversation : commence-en une nouvelle`); return; }
+  if (fichiers.length > place) C.toast(`Encore ${place} pièce${place > 1 ? 's' : ''} jointe${place > 1 ? 's' : ''} au plus dans cette conversation`);
+  fichiers.slice(0, place).forEach(f => {
+    const p = { nom: f.name || 'document', etat: 'envoi', bloc: null }; P.pjs.push(p);
+    C.ia.joindre(f).then(b => { Object.assign(p, { bloc: b, nom: b.nom, etat: 'ok' }); if (!P.pjs.includes(p)) C.ia.oublierPieces([b.chemin]); },
+      err => { const i = P.pjs.indexOf(p); if (i >= 0) P.pjs.splice(i, 1); C.toast(err.message || String(err)); }).finally(majPjs);
+  });
+  majPjs(); };
+const retirerPj = i => { const p = P.pjs[i]; if (!p) return; P.pjs.splice(i, 1); if (p.bloc) C.ia.oublierPieces([p.bloc.chemin]); majPjs(); };
+const ouvrirPiece = chemin => C.ia.lienPiece(chemin).then(u => { if (!u) throw new Error('lien indisponible'); return window.Natif.ouvrirLien(u); })
+  .catch(err => C.toast(`Ouverture impossible : ${err.message || err}`));
 const composerProd = () => { const off = horsLigne(), busy = !!P.live;
   return `<form class="composer" id="askform">${off ? `<div class="alerte warn">${C.icon('alerte')}<span>Hors-ligne : l'assistant a besoin d'internet. Le reste de Co'Pro marche sans.</span></div>` : ''}
-  <div class="cbox"><textarea id="askin" rows="1" maxlength="20000" placeholder="${P.conv ? 'Ta réponse ou une autre demande…' : 'Un compte, une offre, un mail à écrire…'}" aria-label="Message pour l'assistant">${esc(P.brouillon)}</textarea>
-    <div class="cbar"><span class="hint">Entrée pour envoyer, Maj + Entrée pour aller à la ligne</span>${busy ? `<button class="btn ico send" type="button" id="iastop2" aria-label="Arrêter la réponse">${C.icon('x')}</button>` : `<button class="btn pri ico send" type="submit" aria-label="Envoyer" ${off ? 'disabled' : ''}>${C.icon('send')}</button>`}</div></div>
+  <div class="cbox"><div class="pjs" id="iapjs">${pjsHTML()}</div><textarea id="askin" rows="1" maxlength="20000" placeholder="${P.conv ? 'Ta réponse ou une autre demande…' : 'Un compte, une offre, un mail à écrire…'}" aria-label="Message pour l'assistant">${esc(P.brouillon)}</textarea>
+    <div class="cbar"><label class="btn ghost sm" for="iafile" tabindex="0" title="PDF ou photo, 10 Mo au plus">${C.icon('upload')}Joindre</label><input type="file" id="iafile" multiple hidden accept="application/pdf,.pdf,image/*"><span class="hint">Entrée pour envoyer, Maj + Entrée pour aller à la ligne</span>${busy ? `<button class="btn ico send" type="button" id="iastop2" aria-label="Arrêter la réponse">${C.icon('x')}</button>` : `<button class="btn pri ico send" type="submit" aria-label="Envoyer" ${off || envoiPj() ? 'disabled' : ''}>${C.icon('send')}</button>`}</div></div>
   <p class="foot-note">L'assistant peut se tromper : relis avant d'envoyer à un client.</p></form>`; };
 
 // Fil : historique (Copro.ia.tours) + réponse en cours.
@@ -268,7 +286,7 @@ const traceProd = (etapes, enc) => { const n = etapes.length;
 const docCarteProd = d => { const x = (P.conv && C.ia.document(P.conv.id, d.id)) || d;
   return `<div class="docc"><span class="docp" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div class="t"><b>${esc(x.titre)}</b><small>${esc(x.libelle || 'Document')}${x.compte ? ', ' + esc(x.compte.nom) : ''}, à relire avant envoi</small></div><button class="btn sm pri" data-iadoc="${esc(d.id)}">Ouvrir</button></div>`; };
 const tourHTML = (m, i) => {
-  if (m.role === 'me') return `<div class="msg me" id="m${i}"><div class="bub">${esc(m.texte)}</div></div>`;
+  if (m.role === 'me') return `<div class="msg me" id="m${i}"><div class="bub">${esc(m.texte)}${m.pj && m.pj.length ? `<div class="pjs">${m.pj.map(p => `<button type="button" class="pj" data-iapj="${esc(p.chemin)}" title="Ouvrir ${esc(p.nom)}">${C.icon('doc')}<span>${esc(p.nom)}</span></button>`).join('')}</div>` : ''}</div></div>`;
   const enc = !!m.encours, note = enc && P.live ? P.live.note || (!m.parts.length && !m.etapes.length ? 'Réflexion en cours…' : '') : '';
   return `<div class="msg ia${enc ? ' encours' : ''}" id="m${i}"${enc ? ' aria-busy="true"' : ''}><span class="ia-av" aria-hidden="true">${C.icon('assistant')}</span><div class="body">${m.etapes.length ? traceProd(m.etapes, enc) : ''}
     ${m.reflexion ? `<details class="iarefl"><summary>Réflexion</summary><p>${esc(m.reflexion)}</p></details>` : ''}
@@ -323,18 +341,22 @@ const tourner = async lancerTour => {
   if (P.live !== live) return; // conversation quittée entre-temps
   Object.assign(P, { ctrl: null, live: null, issue: r.arret === 'fin' ? null : r });
   if (r.arret === 'refus' && r.texte && !P.brouillon) P.brouillon = r.texte;
+  if (r.arret === 'refus' && r.pieces && r.pieces.length && !P.pjs.length) P.pjs = r.pieces.map(p => ({ nom: p.nom, etat: 'ok', bloc: { type: 'piece_jointe', chemin: p.chemin, nom: p.nom } }));
   majConso(); rendreEcran();
   const s = C.$('#askstatus'); if (s) s.textContent = r.arret === 'fin' ? "Réponse de l'assistant prête" : r.message || '';
 };
 const envoyerProd = async (texte, opts = {}) => {
   const el = C.$('#askin'), v = String(texte != null ? texte : el ? el.value : '').trim();
-  if (!v) { if (el) el.focus(); return; }
+  const pjs = texte == null ? P.pjs.filter(p => p.etat === 'ok') : []; // pièces jointes : seulement avec la saisie
+  if (!v && !pjs.length) { if (el) el.focus(); return; }
   if (P.live) { C.toast("Attends la fin de la réponse, ou arrête-la"); return; }
   if (horsLigne()) { C.toast("Hors-ligne : l'assistant a besoin d'internet"); return; }
-  try { if (!P.conv) P.conv = await C.ia.creer({ titre: titreDe(v), compte_id: opts.compte_id || null }); } catch (e) { C.toast(e.message); return; }
-  if (texte == null) P.brouillon = '';
-  const id = P.conv.id;
-  await tourner((surEvenement, signal) => C.ia.envoyer(id, v, { surEvenement, signal }));
+  if (texte == null && envoiPj()) { C.toast("Attends la fin de l'envoi des pièces jointes"); return; }
+  if (placePj() < 0) { C.toast(`${C.ia.PJ_PAR_CONV} pièces jointes au plus par conversation : commence-en une nouvelle`); return; }
+  try { if (!P.conv) P.conv = await C.ia.creer({ titre: titreDe(v || pjs.map(p => p.nom).join(', ')), compte_id: opts.compte_id || null }); } catch (e) { C.toast(e.message); return; }
+  if (texte == null) { P.brouillon = ''; P.pjs = []; }
+  const id = P.conv.id, contenu = pjs.length ? [...pjs.map(p => p.bloc), ...(v ? [{ type: 'text', text: v }] : [])] : v;
+  await tourner((surEvenement, signal) => C.ia.envoyer(id, contenu, { surEvenement, signal }));
 };
 const reprendreProd = () => { if (!P.conv || P.live) return; const id = P.conv.id; tourner((surEvenement, signal) => C.ia.reprendre(id, { surEvenement, signal })); };
 const ouvrirConv = async id => {
@@ -465,6 +487,8 @@ document.addEventListener('click', e => {
   else if (d.iasup) listeConvs(null, d.iasup);
   else if (d.iasupok) supprimerConv(d.iasupok);
   else if (d.iadoc) ouvrirDocProd(d.iadoc);
+  else if (d.iapj) ouvrirPiece(d.iapj);
+  else if (d.iapjx !== undefined) retirerPj(+d.iapjx);
   else if (d.iaedit) ouvrirDocProd(d.iaedit, true);
   else if (t.id === 'iaimprimer') Promise.resolve(window.Natif.imprimer()).catch(err => C.toast(`Impression impossible : ${err.message || err}`));
   else if (d.iaexp) { const x = docOuvert(t); if (x) C.ia.exporter(x, d.iaexp).then(ch => { if (ch) C.toast('Document enregistré'); }, err => C.toast(`Export impossible : ${err.message || err}`)); }
@@ -479,8 +503,11 @@ document.addEventListener('submit', e => {
 document.addEventListener('keydown', e => {
   if (e.target.id === 'askin' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (C.estDemo()) envoyer(); else envoyerProd(); }
   if (e.target.id === 'askin' && e.key === 'Escape' && P.live && !C.estDemo()) { e.preventDefault(); arreter(); }
-  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('label[for=askfile]')) { e.preventDefault(); C.$('#askfile').click(); }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('label[for=askfile],label[for=iafile]')) { e.preventDefault(); const x = C.$('#' + e.target.htmlFor); if (x) x.click(); }
 });
 document.addEventListener('input', e => { if (e.target.id === 'askin') { const t = e.target; t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 220) + 'px'; if (!C.estDemo()) P.brouillon = t.value; } });
-document.addEventListener('change', e => { if (e.target.id === 'askfile' && e.target.files.length) { S.chatPj.push(...[...e.target.files].map(f => f.name)); majComposer(); } });
+document.addEventListener('change', e => {
+  if (e.target.id === 'askfile' && e.target.files.length) { S.chatPj.push(...[...e.target.files].map(f => f.name)); majComposer(); }
+  if (e.target.id === 'iafile' && e.target.files.length && !C.estDemo()) { joindreProd([...e.target.files]); e.target.value = ''; }
+});
 }

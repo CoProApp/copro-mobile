@@ -249,6 +249,10 @@ const Supa = {
   deposer(chemin, octets, typeMime) {
     return requete('/storage/v1/object/documents/' + cheminStockage(chemin), { methode: 'POST', corps: octets, entetes: { 'Content-Type': typeMime || 'application/octet-stream', 'x-upsert': 'false' } });
   },
+  // Suppression groupée : les règles du stockage ne laissent passer que ce que l'utilisateur peut supprimer.
+  supprimerFichiers(chemins) {
+    return requete('/storage/v1/object/documents', { methode: 'DELETE', corps: { prefixes: chemins } });
+  },
   async lienSigne(chemin, secondes = 300) {
     const d = await requete('/storage/v1/object/sign/documents/' + cheminStockage(chemin), { methode: 'POST', corps: { expiresIn: secondes } });
     const s = d && (d.signedURL || d.signedUrl);
