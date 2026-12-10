@@ -220,7 +220,7 @@ C.screens.fiche = { render() {
   const mes = C.mesComptes(), liste = mes.some(x => x.id === c.id) ? mes : [c, ...mes];
   const choix = liste.length > 1 ? `<select id="fichecpt" class="inline-sel" aria-label="Compte visité">${liste.map(x => `<option value="${esc(x.id)}" ${x.id === c.id ? 'selected' : ''}>${esc(x.nom)}</option>`).join('')}</select>` : `${esc(c.nom)}, `;
   return `<div class="head" data-ecran="fiche"><div><h1>Fiche de prospection</h1><p>${choix}<span id="fichestat">${statutHTML()}</span></p></div>
-    <div class="acts"><button class="btn" id="imprimerfiche">${C.icon('print')}Imprimer</button><button class="btn" id="vider">Fiche vierge</button><button class="btn pri" id="finir2">${C.icon('check')}Compte-rendu</button></div></div>
+    <div class="acts">${C.tel() ? '' : `<button class="btn" id="imprimerfiche">${C.icon('print')}Imprimer</button>`}<button class="btn" id="vider">Fiche vierge</button><button class="btn pri" id="finir2">${C.icon('check')}Compte-rendu</button></div></div>
     <div class="fiche"><nav class="steps" id="steps" aria-label="Sections"></nav><section class="card" id="qform"></section><aside class="card pist" id="pistes" aria-live="polite"></aside></div>`;
 }, after() { drawForm(); T.rendreFocus('fiche'); } };
 

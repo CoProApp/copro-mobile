@@ -407,8 +407,13 @@ const drawTrim = (W, H) => { const T = trimestres(), l = 30, r = 6, t = 12, b = 
     q.n.forEach((v, k) => { if (!v) return; const y0 = Y(acc), y1 = Y(acc + v), gap = acc ? 2 : 0; o += k === top ? `<path d="${col(x, y1, bw, y0 - y1 - gap)}" class="m${k + 1} bar" tabindex="0" data-tip="${q.long}\n${C.METIERS[k]} : ${v} contrat${v > 1 ? 's' : ''}"/>` : `<rect x="${x}" y="${y1}" width="${bw}" height="${Math.max(0, y0 - y1 - gap)}" class="m${k + 1} bar" tabindex="0" data-tip="${q.long}\n${C.METIERS[k]} : ${v} contrat${v > 1 ? 's' : ''}"/>`; acc += v; });
     o += `<text x="${l + band * i + band / 2}" y="${H - 6}" text-anchor="middle">${q.l}</text>`; });
   return o; };
+// Téléphone : la liste des contrats, du plus proche au plus lointain (le graphique et la frise restent sur ordinateur).
+const contratsTel = (l, six) => `<div class="head"><div><h1>${pl(six, 'contrat')} à traiter dans les 6 mois</h1><p>${l.length ? `${pl(l.length, 'contrat')} avec une date de fin connue` : 'Aucune date de fin de contrat connue pour le moment'}</p></div></div>
+  <section class="card">${l.length ? l.map(x => `<div class="row"><div class="t"><a href="#" data-compte="${esc(x.c.id)}"><b>${esc(x.c.nom)}</b></a><br><small><span class="met ${C.mc(x.k.type)}">${esc(x.k.type)}</span> ${x.k.prestataire === 'Nous' ? 'chez nous' : 'chez ' + esc(x.k.prestataire)}, fin le ${esc(C.fdate(x.d))}</small></div>${C.pillMois(x.d)}</div>`).join('')
+    : `<p class="empty">Les dates de fin arrivent avec l'import Excel ou la fiche de prospection.</p>`}</section>`;
 C.screens.contrats = { render() {
   const l = tous(), six = l.filter(x => C.mois(x.d) <= 6).length, T = trimestres(), f = D.fichier;
+  if (C.tel()) return contratsTel(l, six);
   const titre = C.estDemo() ? 'Dans ton fichier Excel' : C.isAdmin() ? "Dans les comptes de l'équipe" : 'Dans ton portefeuille';
   return `<div class="head"><div><h1>${pl(six, 'contrat')} à traiter dans les 6 mois</h1><p>${l.length ? `${pl(l.length, 'contrat')} avec une date de fin connue` : 'Aucune date de fin de contrat connue pour le moment'}</p></div></div>
   <div class="grid ech"><section class="card"><div class="bandh"><h2>Fins de contrat par trimestre</h2>${jumeau('fig-trim')}</div>
@@ -418,7 +423,7 @@ C.screens.contrats = { render() {
     <section class="card fichier"><div class="bandh"><h2>${titre}</h2></div><div class="kpi">${f.fin18}</div><div class="kl">${f.fin18 > 1 ? 'contrats finissent' : 'contrat finit'} dans les 18 mois</div><div class="kpi mt2">${f.depassees}</div><div class="kl">${f.depassees > 1 ? 'échéances déjà dépassées' : 'échéance déjà dépassée'}, à vérifier</div></section>
     <section class="card wide"><div class="bandh"><h2>Contrat par contrat</h2>${l.length ? '<span class="legend"><span><i class="win"></i>période idéale pour approcher</span></span>' : ''}</div>${l.length ? C.frise(l)
       : `<p class="empty">Les dates de fin arrivent avec l'import Excel ou la fiche de prospection.</p><div class="acts"><button class="btn" data-go="import">${C.icon('import')}Importer un Excel</button></div>`}</section></div>`;
-}, after() { C.fig('fig-trim', drawTrim); } };
+}, after() { if (C.$('#fig-trim')) C.fig('fig-trim', drawTrim); } };
 
 // ---------- Marchés publics ----------
 const calendrier = () => { const ev = [[0, 8, 'Arbitrages budgétaires', 'Les mairies arbitrent leurs dépenses : ton projet doit être chiffré.'], [1, 15, "Débat d'orientation budgétaire", 'Communes de 3 500 habitants et plus.'], [3, 15, 'Vote du budget', 'Date limite. Après, un projet non inscrit attend souvent un an.'], [8, 15, 'Préparation du budget suivant', 'Les services remontent leurs besoins.']];
@@ -515,13 +520,14 @@ const suiteHTML = o => (o.suite
   ? `<span class="ks-a${o.suite.retard ? ' bad' : ''}"${o.suite.detail ? ` data-tip="${esc(o.suite.detail)}"` : ''}>${C.icon(o.suite.rdv ? 'cal' : 'refresh')}${esc(o.suite.lib)}</span>`
   : `<span class="ks-a warn">${C.icon('alerte')}Aucune action prévue</span>`);
 const carteAffaire = o => {
+  const court = !C.tel();
   const ouv = estOuverte(o), E = ouvertesE(), i = E.indexOf(o.etape), suiv = ouv && i >= 0 && i < E.length - 1 ? E[i + 1] : null;
   return `<article class="kc${alertes(o).length ? ' alerte' : ''}" draggable="true" data-opp-id="${esc(o.id)}" tabindex="0" aria-haspopup="dialog">
     <div class="kt"><b>${esc(o.titre)}</b><b class="num">${C.eur(o.montant)}</b></div>
     ${o.compteNom ? `<a href="#" data-compte="${esc(o.compte)}" class="sub">${esc(o.compteNom)}</a>` : ''}
     <div class="kf"><span class="met ${C.mc(o.metier)}">${esc(o.metier)}</span>${pillSig(o)}</div>
     ${ouv ? `<div class="ks">${suiteHTML(o)}${o.calme != null && o.calme >= CALME ? `<span class="ks-a warn">${C.icon('info')}Immobile depuis ${o.calme} jours</span>` : ''}</div>
-    <div class="ka">${suiv ? `<button type="button" class="btn sm ghost" data-pav="${esc(o.id)}" aria-label="Passer « ${esc(o.titre)} » en ${esc(suiv)}">${C.icon('fleche')}${esc(suiv)}</button>` : ''}<button type="button" class="btn sm ghost${suiv ? ' ico' : ''}" data-pgagne="${esc(o.id)}" aria-label="Classer « ${esc(o.titre)} » gagnée"${suiv ? ' data-tip="Classer gagnée"' : ''}>${C.icon('check')}${suiv ? '' : 'Gagnée'}</button></div>` : ''}</article>`; };
+    <div class="ka">${suiv ? `<button type="button" class="btn sm ghost" data-pav="${esc(o.id)}" aria-label="Passer « ${esc(o.titre)} » en ${esc(suiv)}">${C.icon('fleche')}${esc(suiv)}</button>` : ''}<button type="button" class="btn sm ghost${suiv && court ? ' ico' : ''}" data-pgagne="${esc(o.id)}" aria-label="Classer « ${esc(o.titre)} » gagnée"${suiv && court ? ' data-tip="Classer gagnée"' : ''}>${C.icon('check')}${suiv && court ? '' : 'Gagnée'}</button></div>` : ''}</article>`; };
 const colonne = (e, l) => { const gagne = e === 'Gagné', tot = l.reduce((s, x) => s + x.montant, 0), p = proba(e);
   return `<section class="col${gagne ? ' won' : ''}" data-etape="${esc(e)}" aria-label="${esc(e)} : ${pl(l.length, 'affaire')}, ${esc(C.eur(tot))}">
     <div class="colh"><b>${esc(e)}<span class="nb">${l.length}</span></b><span class="sub">${gagne ? `${RECENT} derniers jours` : `${Math.round(p * 100)} %`}</span></div>
@@ -553,6 +559,13 @@ const resultatsPipe = () => {
   }
   const l = filtrerAffaires(base, p);
   const par = e => trierAffaires(l.filter(o => o.etape === e && (e !== 'Gagné' || recente(o))), 'signature', e === 'Gagné' ? -1 : 1);
+  // Téléphone : une étape à la fois (pastilles avec le nombre d'affaires), carte pleine largeur ; on change d'étape avec les boutons des cartes.
+  if (C.tel()) {
+    const E = [...ouvertesE(), 'Gagné'], nbE = e => par(e).length;
+    if (!E.includes(p.etapeTel)) p.etapeTel = E.find(e => nbE(e)) || E[0];
+    return `<div class="chips pipe-et" role="group" aria-label="Étape">${E.map(e => `<button type="button" class="chip" data-petape="${esc(e)}" aria-pressed="${p.etapeTel === e}">${esc(e)}<span class="nb">${nbE(e)}</span></button>`).join('')}</div>
+      <div class="pipe-k pipe-kt">${colonne(p.etapeTel, par(p.etapeTel))}</div>${filtreActif(p) && !l.length ? videPipe(p) : ''}`;
+  }
   return `<div class="kan pipe-k">${[...ouvertesE(), 'Gagné'].map(e => colonne(e, par(e))).join('')}</div>${filtreActif(p) && !l.length ? videPipe(p) : ''}`;
 };
 const kpisPipe = () => {
@@ -577,7 +590,7 @@ C.screens.pipeline = { render() {
     : "<h1>Aucune affaire en cours</h1><p>Crée une affaire ici, depuis un compte, un appel d'offres, une fiche de prospection ou le simulateur.</p>";
   return `<div class="head"><div>${head}</div><div class="acts">${avecPerdues ? vuePipe() : ''}<button class="btn pri" id="nouvaff">${C.icon('ajout')}Nouvelle affaire</button></div></div>
   ${o.length ? kpisPipe() : ''}${avecPerdues ? `${barrePipe()}<div id="pipe-res">${resultatsPipe()}</div>` : ''}
-  ${o.length ? `<p class="foot-note">${C.icon('info')}${pv().vue === 'liste' ? 'Clique sur une ligne (ou Entrée) pour modifier l\'affaire, la classer gagnée ou perdue, ou rouvrir une affaire perdue.' : 'Glisse une carte d\'une colonne à l\'autre ou utilise ses boutons ; clique dessus (ou Entrée) pour la modifier, la classer gagnée ou perdue.'}</p>` : ''}`;
+  ${o.length ? `<p class="foot-note">${C.icon('info')}${pv().vue === 'liste' ? 'Clique sur une ligne (ou Entrée) pour modifier l\'affaire, la classer gagnée ou perdue, ou rouvrir une affaire perdue.' : C.tel() ? 'Les pastilles changent d\'étape ; les boutons de la carte la font avancer. Touche la carte pour la modifier ou la classer perdue.' : 'Glisse une carte d\'une colonne à l\'autre ou utilise ses boutons ; clique dessus (ou Entrée) pour la modifier, la classer gagnée ou perdue.'}</p>` : ''}`;
 } };
 
 // ---------- Tableau de bord ----------
@@ -1003,7 +1016,7 @@ document.addEventListener('drop', e => { if (!glisse) return; const c = e.target
   const o = D.opps.find(x => x.id === glisse); glisse = null; if (o && o.etape !== c.dataset.etape) deplacer(o, c.dataset.etape); });
 
 // ---------- Pipeline : filtres, présentation, tri, boutons des cartes, lignes de la liste ----------
-const majPipe = sel => { C.render(); const b = sel && C.$(sel); if (b) b.focus({ preventScroll: true }); };
+const majPipe = sel => { C.render(); const b = sel && C.$(sel); if (b) { b.focus({ preventScroll: true }); if (b.closest('.chips')) b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } };
 const ouvrirLigne = r => {
   const id = r.dataset.oppId;
   if (r.dataset.perdue) { const o = perdues().find(x => x.id === id); if (o) modalPerdue(o); return; }
@@ -1019,6 +1032,7 @@ document.addEventListener('click', e => {
   else if (d.pmet !== undefined) { pv().metier = d.pmet; majPipe(`[data-pmet="${d.pmet}"]`); }
   else if (d.pvigie !== undefined) { const p = pv(); p.vigie = d.pvigie && p.vigie !== d.pvigie ? d.pvigie : ''; majPipe(`[data-pvigie="${d.pvigie}"]`); }
   else if (d.pstat) { pv().statut = d.pstat; majPipe(`[data-pstat="${d.pstat}"]`); }
+  else if (d.petape) { pv().etapeTel = d.petape; majPipe(`[data-petape="${d.petape}"]`); }
   else if (d.ptri) { const p = pv(); p.sens = p.tri === d.ptri ? -p.sens : 1; p.tri = d.ptri; majPipe(`[data-ptri="${d.ptri}"]`); }
   else if (d.pav) { const o = D.opps.find(x => x.id === d.pav), E = ouvertesE(), i = o ? E.indexOf(o.etape) : -1; if (o && i >= 0 && i < E.length - 1) deplacer(o, E[i + 1]); }
   else if (d.pgagne) { const o = D.opps.find(x => x.id === d.pgagne); if (o) modalGagne(o); }

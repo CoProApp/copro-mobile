@@ -82,6 +82,8 @@ const ROUTES = [
   { id: 'admin', l: 'Administration', g: 'Admin', admin: true }
 ];
 const TABS = ['accueil', 'portefeuille', 'fiche', 'tournee'];
+// Menu « Plus » : d'abord ce qui sert sur le terrain, l'import et l'administration à la fin.
+const ORDRE_PLUS = ['pipeline', 'contrats', 'phoning', 'radar', 'assistant', 'tableau', 'simulateur', 'import', 'admin'];
 // S : état de l'interface (pas les données). S.as = identifiant de l'utilisateur connecté.
 const S = { logged: false, as: null, offline: false, pending: 0, q: '', filtre: 'Tous', compte: null, A: {}, sec: 0, menu: false, find: false, theme: null };
 const C = window.Copro = { S, $, esc, rel, mois, fdate, fjour, fmois, eur, eur2, keur, ini, screens: {} };
@@ -95,6 +97,11 @@ C.etat = () => etat || (St() && St().pret ? St().etat() : {});
 C.me = () => D.equipe.find(u => u.id === S.as) || { id: S.as, nom: (C.etat().utilisateur || {}).email || 'Moi', role: 'Commercial', secteur: 'non défini', statut: 'actif', mfa: null, email: '' };
 // Droits d'administrateur : rôle admin, profil actif et double authentification validée dans la session (aal2).
 C.isAdmin = () => !!C.etat().admin;
+// Téléphone (écran de 700 px au plus) : certains écrans changent de présentation ; on redessine au passage de la limite.
+const ecranTel = matchMedia('(max-width:700px)');
+C.tel = () => ecranTel.matches;
+const auPassageTel = () => { if (S.logged && document.querySelector('#view')) C.rafraichir(); };
+if (ecranTel.addEventListener) ecranTel.addEventListener('change', auPassageTel); else if (ecranTel.addListener) ecranTel.addListener(auPassageTel);
 // Identifiants courts de la maquette (« valjoli ») : reconnus en démonstration seulement.
 C.id = slug => (C.estDemo() && window.Demo ? window.Demo.id(slug) : null);
 C.compte = id => { if (id == null) return undefined; const s = String(id), a = C.id(s); return D.comptes.find(c => c.id === s) || (a ? D.comptes.find(c => c.id === a) : undefined); };
@@ -395,13 +402,14 @@ document.addEventListener('click', e => {
       <div class="acts"><button class="btn iadanger" id="effposteok">Effacer et recharger</button><button class="btn" data-close>Annuler</button></div>`);
   }
   if (t.id === 'effposteok') { t.disabled = true; Promise.resolve().then(() => St().effacer()).then(() => { C.close(); C.go('accueil'); C.toast('Données de ce poste effacées : rechargement depuis le serveur'); return St().synchroniser(); }, err => { t.disabled = false; C.toast(`Effacement impossible : ${err.message || err}`); }); }
-  if (t.id === 'plus') C.modal(`<h2>Autres écrans</h2><nav class="links" aria-label="Autres écrans">${ROUTES.filter(r => !TABS.includes(r.id) && (!r.admin || C.isAdmin())).map(r => `<a href="#${r.id}">${C.icon(r.id)}<span>${r.l}</span></a>`).join('')}</nav>`);
+  if (t.id === 'plus') C.modal(`<h2>Autres écrans</h2><nav class="links" aria-label="Autres écrans">${ROUTES.filter(r => !TABS.includes(r.id) && (!r.admin || C.isAdmin())).sort((a, b) => ORDRE_PLUS.indexOf(a.id) - ORDRE_PLUS.indexOf(b.id)).map(r => `<a href="#${r.id}">${C.icon(r.id)}<span>${r.l}</span></a>`).join('')}</nav>`);
   if (t.hasAttribute('data-close') || t.id === 'modal') C.close();
   if (t.dataset.go) { e.preventDefault(); C.go(t.dataset.go); }
   if (t.dataset.compte && !e.target.closest('select,input,label.sel')) { e.preventDefault(); S.compte = t.dataset.compte; const deja = location.hash === '#compte'; C.go('compte'); if (deja) C.render(); }
 });
 document.addEventListener('change', e => { if (e.target.id === 'as') { S.as = e.target.value; S.menu = false; St().changerUtilisateurDemo(S.as); C.reconstruire(); C.shell(); C.render(); } });
 document.addEventListener('input', e => { if (e.target.id === 'recherche') { S.q = e.target.value; if ((location.hash || '#accueil') !== '#portefeuille') C.go('portefeuille'); else C.renderList && C.renderList(); } });
+document.addEventListener('input', e => { if (e.target.id === 'pf_q') { S.q = e.target.value; const r = $('#recherche'); if (r) r.value = S.q; if (C.renderList) C.renderList(); } });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   if (!$('#modal').hidden) C.close();

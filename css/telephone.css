@@ -1,0 +1,106 @@
+/* Téléphone (700 px au plus) : une colonne, l'essentiel d'abord, cibles d'au moins 44 px, rien qui déborde.
+   Chargé en dernier : complète les règles « max-width:700px » des autres feuilles. */
+@media (max-width:700px){
+  /* Lignes de liste : le texte garde sa place, les boutons passent dessous plutôt que d'écraser le texte. */
+  .row{flex-wrap:wrap;row-gap:8px}
+  .row>.t{flex:1 1 170px}
+  .row a:not(.btn),.row .nom-lien{display:inline-block;padding:4px 0;min-height:28px}
+  .cr-card .row{align-items:center}
+  .cr-card .row>.t{order:-1;flex-basis:100%}
+  .cr-card .row>.btn{margin-left:auto}
+  /* Relances : coche, texte sur toute la largeur, puis échéance et boutons. */
+  .card .row.rel{flex-wrap:wrap;column-gap:10px;row-gap:6px}
+  .card .row.rel>.t{flex:1 1 calc(100% - 56px)}
+  .card .row.rel>.pill{margin:0 auto 0 54px}
+  .card .row.rel>.pill,.card .row.rel>.btn{margin-top:0}
+  .btn.ico>span{display:none}
+  .bandh{flex-wrap:wrap;row-gap:4px}
+  /* Rangées de pastilles : défilement horizontal plutôt que débordement. */
+  .chips{flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;margin-inline:-16px;padding-inline:16px;scroll-padding-inline:16px}
+  .chips::-webkit-scrollbar{display:none}
+  .chips>.chip{flex:none}
+  /* En-tête d'écran : titre puis une ligne de boutons. */
+  .head h1{font-size:28px}
+  /* Ma journée */
+  .tel-pile{display:grid;gap:12px}
+  .tel-pile>.card{margin:0}
+  .tel-head{margin-bottom:14px}
+  .nx{display:grid;gap:12px;border-color:var(--brand-line)}
+  .nx-h{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .nx-t{display:flex;align-items:flex-start;gap:14px}
+  .nx-heure{font:600 30px/1 var(--disp);color:var(--ink)}
+  .nx-q{display:grid;gap:3px;min-width:0}
+  .nx-q a{font:600 19px/1.25 var(--disp);color:var(--ink);text-decoration:none}
+  .nx-q small{color:var(--ink2);font-size:15px}
+  .nx-acts{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:8px}
+  .nx-acts .btn{height:48px;justify-content:center}
+  .nx-vide{display:grid;gap:10px;justify-items:start}
+  .nx-vide .empty{margin:0}
+  .row.jr{flex-wrap:nowrap;align-items:center}
+  .row.jr>.t{flex:1 1 auto}
+  .jr-h{flex:none;width:52px;font:600 16px/1 var(--disp)}
+  .row.jr.passe{opacity:.55}
+  .ok-c .empty{display:flex;align-items:center;gap:8px;margin:0}
+  .ok-c svg.i{color:var(--ok);flex:none}
+  .pli{padding:0}
+  .pli>summary{display:flex;align-items:center;gap:10px;min-height:54px;padding:0 16px;cursor:pointer;list-style:none;font:600 17px/1.2 var(--disp)}
+  .pli>summary::-webkit-details-marker{display:none}
+  .pli>summary::after{content:"";width:9px;height:9px;margin-left:4px;border-right:2px solid var(--mute);border-bottom:2px solid var(--mute);transform:rotate(45deg) translateY(-3px);transition:transform .2s}
+  .pli[open]>summary::after{transform:rotate(-135deg) translateY(-3px)}
+  .pli-t{flex:1;min-width:0}
+  .pli-k{color:var(--ink2);font-size:15px;font-weight:500}
+  .pli-c{padding:0 16px 14px}
+  .pli-c .bandh>h2{display:none}
+  .pli-c .bandh{justify-content:flex-end;min-height:0;margin-bottom:4px}
+  .pli-c .bandh:not(:has(a,button)){display:none}
+  .pli-c .card{border:0;padding:0;background:none;box-shadow:none}
+  /* Portefeuille : recherche dans la page (collée en haut), filtres sur une ligne, une carte par compte. */
+  .pf-q{position:sticky;top:64px;z-index:5;display:flex;align-items:center;margin:0 0 10px}
+  .pf-q svg.i{position:absolute;left:14px;width:20px;height:20px;color:var(--mute);pointer-events:none}
+  .pf-q input{width:100%;height:48px;padding-left:44px;border-radius:12px;font-size:17px;box-shadow:0 6px 16px -10px rgba(0,0,0,.5)}
+  .pf-filtres{display:grid;gap:8px;margin-bottom:12px}
+  .pf-sel{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .pf-sel select{width:100%;height:42px;min-width:0}
+  #liste.card.flush{background:none;border:0;box-shadow:none}
+  .pf-tel{display:grid;gap:8px}
+  .pfc{position:relative;display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:var(--panel)}
+  .pfc:has(.pfc-a:active){background:var(--hover)}
+  .pfc-m{flex:1;min-width:0;display:grid;gap:3px}
+  .pfc-a{color:var(--ink);text-decoration:none;font-size:17px;line-height:1.25}
+  .pfc-a::after{content:"";position:absolute;inset:0;border-radius:14px}
+  .pfc-a:focus-visible{outline:none}
+  .pfc-a:focus-visible::after{outline:2px solid var(--brand-t);outline-offset:-2px}
+  .pfc-i{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:3px}
+  .pfc-e{display:inline-flex;align-items:center;gap:5px;font-size:14px;color:var(--ink2)}
+  .pfc .retard{color:var(--bad)}
+  .pfc-tel{position:relative;z-index:1;flex:none;width:48px;height:48px;border-radius:50%}
+  /* Fiche compte : nom lisible, gestes du terrain en tuiles, résumé sans boutons en double. */
+  .cpt-hero{padding:16px}
+  .cpt-hero .hero-av,.cpt-hero .crumb{display:none}
+  .cpt-hero h1{font-size:24px;line-height:1.15;text-transform:none}
+  .cpt-hero .meta{flex-wrap:wrap;row-gap:6px}
+  .tuiles{display:grid;grid-template-columns:repeat(var(--cols,4),minmax(0,1fr));gap:8px;width:100%;margin:4px 0 2px}
+  .tuile{display:grid;justify-items:center;align-content:center;gap:5px;min-height:64px;padding:8px 2px;border:1px solid var(--line2);border-radius:12px;background:var(--surface);color:var(--ink);font:600 13px/1.1 Barlow,system-ui,sans-serif;text-decoration:none;cursor:pointer}
+  .tuile svg.i{width:22px;height:22px}
+  .tuile.pri{border-color:transparent;background:var(--brand);color:#fff}
+  .tuile:active{transform:scale(.97)}
+  .resume-c .rc-acts{display:none}
+  .resume-c{grid-template-columns:minmax(0,1fr);gap:12px}
+  /* Tournée : étiquettes des arrêts (horaires, fermeture) sous le nom, jamais hors de l'écran. */
+  .vline .al{display:flex;flex-wrap:wrap;gap:4px;margin:3px 0 2px}
+  .vline .al:empty{display:none}
+  .vline .al .pill{white-space:normal}
+  /* Pipeline : une étape à la fois. */
+  .pipe-et{margin-bottom:10px}
+  .pipe-et .chip .nb{display:inline-grid;place-items:center;min-width:20px;height:20px;margin-left:6px;padding:0 5px;border-radius:999px;background:var(--surface);font-size:12px}
+  .pipe-et .chip[aria-pressed=true] .nb{background:rgba(255,255,255,.25)}
+  .pipe-kt .col{width:auto;min-width:0;max-width:none}
+  .pipe-kt .colh .nb{display:none}
+  /* Indicateurs chiffrés : deux par ligne. */
+  .grid.g4:has(>.kpic){grid-template-columns:1fr 1fr;gap:10px}
+  .grid.g4>.kpic{padding:12px 14px;min-width:0}
+  .grid.g4>.kpic .kpi{font-size:24px}
+  .grid.g4>.kpic .sub{font-size:13px}
+  .grid.g4>.kpic .kpir{flex-direction:column;align-items:stretch;gap:6px}
+  .grid.g4>.kpic .kpir svg{width:100%;max-width:140px}
+}

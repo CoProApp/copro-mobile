@@ -388,11 +388,64 @@ const premiereEtape = () => {
       <p>Ton fichier Excel (.xlsx) ou CSV : mairies, entreprises, contacts, contrats en cours. Co'Pro reconnaît les colonnes, écarte les doublons et les entreprises fermées, puis remplit ton portefeuille. Ton tableau de bord s'affiche dès que l'import est fait.</p>
       <div class="acts"><button class="btn pri" data-go="import">${C.icon('import')}Importer mon fichier</button></div></div></section>`;
 };
+// ---------- Ma journée sur téléphone ----------
+// L'essentiel d'abord : prochain arrêt (Waze, appel, fiche), arrêts du jour, comptes rendus et relances dues.
+// Le reste (relances à venir, comptes à relancer, échéances, marge, semaine, signaux) est replié ; ce qui est ouvert le reste.
+S.plis = S.plis || new Set();
+const nb = (n, s, p) => `${n} ${n > 1 ? p || s + 's' : s}`;
+const minutesMaint = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const telDe = c => { if (!c || c.npc) return ''; const k = c.contacts.find(x => x.tel && !(x._ligne && x._ligne.ne_pas_contacter)); return String(c.tel || (k && k.tel) || '').replace(/[^\d+]/g, ''); };
+const lienTel = (c, cls = 'btn') => { const t = telDe(c); return t ? `<a class="${cls}" href="tel:${esc(t)}" aria-label="Appeler ${esc(c.nom)}">${C.icon('tel')}<span>Appeler</span></a>` : ''; };
+const lienWaze = (c, cls = 'btn') => `<a class="${cls}" href="${esc(C.waze(c))}" target="_blank" rel="noopener" aria-label="Waze vers ${esc(c.nom)}">${C.icon('nav')}<span>Waze</span></a>`;
+const dansTexte = m => (m <= 0 ? 'en cours' : m < 60 ? `dans ${m} min` : `dans ${Math.floor(m / 60)} h${m % 60 ? ' ' + String(m % 60).padStart(2, '0') : ''}`);
+const carteProchain = () => {
+  const a = arretsDuJour(), t = minutesMaint(), p = a.find(x => x.h + (x.duree || 60) > t);
+  if (!a.length) return `<section class="card nx nx-vide"><p class="empty">Aucun rendez-vous aujourd'hui.</p><a class="btn" href="#tournee">${C.icon('tournee')}Préparer une tournée</a></section>`;
+  if (!p) return `<section class="card nx nx-vide"><p class="empty">Journée de route terminée : ${nb(a.length, 'arrêt')}.</p></section>`;
+  const dans = p.h - t;
+  return `<section class="card nx" aria-label="${dans > 0 ? 'Prochain arrêt' : 'Arrêt en cours'}"><div class="nx-h"><span class="kl">${dans > 0 ? 'Prochain arrêt' : 'En ce moment'}</span><span class="pill${dans > 0 && dans <= 30 ? ' amb' : dans <= 0 ? ' ok' : ''}">${dansTexte(dans)}</span></div>
+    <div class="nx-t"><b class="nx-heure">${hm(p.h)}</b><div class="nx-q"><a href="#" data-compte="${esc(p.c.id)}">${esc(p.c.nom)}</a><small>${esc(p.objet || '')}${p.c.ville ? `, ${esc(p.c.ville)}` : ''}</small></div></div>
+    <div class="nx-acts">${lienWaze(p.c, 'btn pri')}${lienTel(p.c)}<a class="btn" href="#" data-compte="${esc(p.c.id)}">${C.icon('fiche')}<span>Fiche</span></a></div></section>`;
+};
+const arretsTel = () => {
+  const a = arretsDuJour(), t = minutesMaint(); if (a.length < 2) return '';
+  return `<section class="card"><div class="bandh"><h2>Aujourd'hui</h2><span class="sub">${nb(a.length, 'arrêt')}</span></div>
+    ${a.map(x => `<div class="row jr${x.h + (x.duree || 60) <= t ? ' passe' : ''}"><b class="jr-h">${hm(x.h)}</b><div class="t"><a href="#" data-compte="${esc(x.c.id)}"><b>${esc(x.c.nom)}</b></a><br><small>${esc(x.objet || '')}</small></div>${lienWaze(x.c, 'btn ghost ico')}</div>`).join('')}</section>`;
+};
+// Section repliée : titre, chiffre clé, contenu (son propre titre est masqué, ses liens et boutons restent).
+const pli = (id, titre, cle, contenu) => `<details class="card pli" data-pli="${id}"${S.plis.has(id) ? ' open' : ''}><summary><span class="pli-t">${titre}</span>${cle ? `<span class="pli-k">${cle}</span>` : ''}</summary><div class="pli-c">${contenu}</div></details>`;
+const echeancesTel = () => {
+  const { ct, ao } = horizonItems(), l = [...ct.map(x => ({ d: x.d, html: `<a href="#" data-compte="${esc(x.c.id)}"><b>${esc(x.c.nom)}</b></a><br><small>${esc(x.k.type)} chez ${esc(x.k.prestataire)}</small>`, p: C.pillMois(x.d) })),
+    ...ao.map(x => ({ d: x.d, html: `<a href="#radar"><b>${esc(x.m.acheteur)}</b></a><br><small>Appel d'offres ${esc(x.m.metier.toLowerCase())}</small>`, p: `<span class="pill ${C.mois(x.d) < 1 ? 'red' : 'amb'}">J-${x.m.limite.j}</span>` }))].sort((a, b) => a.d - b.d);
+  return `<div class="bandh"><h2>Échéances</h2><a href="#contrats">Toutes les échéances</a></div>${l.slice(0, 5).map(x => `<div class="row"><div class="t">${x.html}</div>${x.p}</div>`).join('') || '<p class="empty">Aucune fin de contrat ni date limite connue sur 12 mois.</p>'}`;
+};
+const accueilTel = (mes, rel, retard) => {
+  const dues = rel.filter(r => (r.quand.j || 0) <= 0), venir = rel.filter(r => (r.quand.j || 0) > 0);
+  const cr = C.suivi ? C.suivi.carteCR() : '', surv = C.suivi ? C.suivi.aSurveiller() : null, nSurv = surv ? surv.affaires.length + surv.comptes.length : 0;
+  const { ct } = horizonItems(), six = ct.filter(x => C.mois(x.d) <= 6).length, m = C.margeDe(), sig = D.signaux.filter(s => mes.some(c => c.id === s.compte)).length;
+  return `<div class="head tel-head" data-ecran="accueil"><div><h1>${cap(C.fjour(new Date()))}</h1><p>${resumeJour()}${retard ? `, ${retard} relance${retard > 1 ? 's' : ''} en retard` : ''}</p></div>
+    <div class="acts"><button class="btn pri" data-go="fiche">${C.icon('ajout')}Nouvelle fiche</button></div></div>
+  <div class="tel-pile">
+    ${carteProchain()}
+    ${arretsTel()}
+    ${cr}
+    ${dues.length ? `<section class="card">${relances(dues).replace('<h2>Relances</h2>', `<h2>Relances à faire</h2>`)}</section>` : ''}
+    ${!cr && !dues.length ? `<section class="card ok-c"><p class="empty">${C.icon('check')}Rien en retard : aucune relance due ni compte rendu en attente.</p></section>` : ''}
+    ${venir.length ? pli('venir', 'Relances à venir', String(venir.length), relances(venir)) : ''}
+    ${C.suivi ? pli('surveiller', 'À relancer', nSurv ? String(nSurv) : 'à jour', `<div id="surveiller">${C.suivi.carteSurveiller()}</div>`) : ''}
+    ${pli('echeances', 'Échéances', six ? `${six} sous 6 mois` : '', echeancesTel())}
+    ${pli('marge', `Marge de ${new Date().toLocaleDateString('fr-FR', { month: 'long' })}`, C.eur(m.mois[11]), objectif())}
+    ${pli('semaine', 'Cette semaine', '', semaine())}
+    ${sig ? pli('signaux', 'Ce qui a bougé', String(sig), signaux()) : ''}
+  </div>`;
+};
+document.addEventListener('toggle', e => { const d = e.target; if (!d.matches || !d.matches('details[data-pli]')) return; if (d.open) S.plis.add(d.dataset.pli); else S.plis.delete(d.dataset.pli); }, true);
 C.screens.accueil = { render() {
   if (!C.estDemo() && !D.comptes.length) return premiereEtape();
   C.attenteDonnees = false;
   T.noterFocus('accueil');
   const mes = C.mesComptes(), rel = D.relances.filter(r => mes.some(c => c.id === r.compte)), retard = rel.filter(r => (r.quand.j || 0) < 0).length;
+  if (C.tel()) return accueilTel(mes, rel, retard);
   return `<div class="head" data-ecran="accueil"><div><h1>${cap(C.fjour(new Date()))}</h1><p>${resumeJour()}${retard ? `, ${retard} relance${retard > 1 ? 's' : ''} en retard` : ''}</p></div>
     <div class="acts"><button class="btn" data-go="tournee">${C.icon('tournee')}Tournée de demain</button><button class="btn pri" data-go="fiche">${C.icon('ajout')}Nouvelle fiche</button></div></div>
   ${C.suivi ? C.suivi.carteCR() : ''}
@@ -405,7 +458,7 @@ C.screens.accueil = { render() {
     <section class="card">${semaine()}</section>
     <section class="card${C.suivi ? ' wide' : ' span2'}">${signaux()}</section>
   </div>`;
-}, after() { if (C.estDemo() || D.comptes.length) { C.fig('fig-horizon', drawHorizon); T.rendreFocus('accueil'); } } };
+}, after() { if (C.estDemo() || D.comptes.length) { if (C.$('#fig-horizon')) C.fig('fig-horizon', drawHorizon); T.rendreFocus('accueil'); } } };
 
 // ---------- Portefeuille ----------
 // Pour chaque métier : équipé par nous, chez un concurrent (échéance connue) ou à découvrir.
@@ -450,6 +503,16 @@ const dernierCell = c => {
   const quand = j == null ? '<span class="sub">jamais</span>' : j === 0 ? "aujourd'hui" : j === 1 ? 'hier' : `il y a ${j} j`;
   return `<span class="nowrap${j != null && j >= 30 ? ' froid' : ''}">${quand}</span><br>${p ? `<small class="sub${p.retard ? ' retard' : ''}">${p.type === 'rdv' ? 'RDV' : p.retard ? 'Relance en retard' : 'Relance'} ${esc(C.fdate(p.d))}</small>` : '<small class="sans-etape">sans prochaine étape</small>'}`;
 };
+// Téléphone : une carte par compte (nom, ville, statut, échéance, prochaine étape) et le bouton d'appel ; toute la carte ouvre le compte.
+const carteCompteTel = c => {
+  const e = C.echeance(c), p = C.suivi && C.suivi.prochaineEtape(c.id), j = C.suivi ? C.suivi.joursSansContact(c.id) : null, t = telDe(c);
+  const suite = !C.suivi ? '' : p ? `<small class="${p.retard ? 'retard' : 'sub'}">${p.type === 'rdv' ? 'RDV' : p.retard ? 'Relance en retard' : 'Relance'} ${esc(C.fdate(p.d))}</small>`
+    : `<small class="sub">${j == null ? 'jamais contacté' : j === 0 ? "contacté aujourd'hui" : `sans contact depuis ${j} j`}</small>`;
+  return `<div class="pfc"><div class="pfc-m"><a href="#" class="pfc-a" data-compte="${esc(c.id)}"><b>${esc(c.nom)}</b></a>
+      <small class="sub">${esc(c.type)}${c.ville ? `, ${esc(c.ville)}` : ''}</small>
+      <div class="pfc-i"><span class="pill ${c.statut === 'Client' ? 'ok' : ''}">${esc(c.statut)}</span>${c.npc ? '<span class="pill red">ne pas démarcher</span>' : ''}${e ? `<span class="pfc-e">${esc(e.type)} ${C.pillMois(e.d)}</span>` : ''}</div>${suite}</div>
+    ${t ? `<a class="btn ico pfc-tel" href="tel:${esc(t)}" aria-label="Appeler ${esc(c.nom)}">${C.icon('tel')}</a>` : ''}</div>`;
+};
 C.renderList = () => {
   const q = S.q.trim().toLowerCase(), l = trier(visibles()), suivi = !!C.suivi;
   const el = C.$('#liste'); if (!el) return;
@@ -460,6 +523,7 @@ C.renderList = () => {
     C.$('#nb').textContent = `${paires.length} doublon${paires.length > 1 ? 's' : ''} possible${paires.length > 1 ? 's' : ''}`;
     majSelection(); return;
   }
+  if (C.tel()) { el.innerHTML = l.length ? `<div class="pf-tel">${l.map(carteCompteTel).join('')}</div>` : q ? `<p class="empty pad">Aucun compte ne correspond à « ${esc(S.q)} ». <a href="#" id="raz">Effacer la recherche</a></p>` : `<p class="empty pad">${C.mesComptes().length ? 'Aucun compte dans ce filtre.' : 'Aucun compte pour le moment.'}</p>`; C.$('#nb').textContent = l.length + ' compte' + (l.length > 1 ? 's' : ''); return; }
   el.innerHTML = l.length ? `<div class="scroll"><table class="stack pf"><thead><tr><th class="selc"><label class="sel"><input type="checkbox" id="sel_tout" aria-label="Tout sélectionner"></label></th>${entete('nom', 'Compte')}${entete('ville', 'Ville')}<th><span class="covh" role="img" aria-label="Métiers : copieurs, téléphonie, internet, informatique">${C.METIERS.map(m => `<i data-tip="${m}">${m.slice(0, 3)}</i>`).join('')}</span></th>${entete('echeance', 'Prochaine échéance')}${suivi ? entete('contact', 'Dernier contact') : ''}${entete('statut', 'Statut')}${C.isAdmin() ? '<th>Suivi par</th>' : ''}</tr></thead><tbody>
     ${l.map(c => { const e = C.echeance(c), pris = S.sel.has(c.id); return `<tr class="click${pris ? ' choisi' : ''}" data-compte="${esc(c.id)}"><td class="selc"><label class="sel"><input type="checkbox" data-sel="${esc(c.id)}"${pris ? ' checked' : ''} aria-label="Sélectionner ${esc(c.nom)}"></label></td><td><b>${esc(c.nom)}</b>${c.npc ? ' <span class="pill red" data-tip="Opposition à la prospection">ne pas démarcher</span>' : ''}<br><small class="sub">${esc(c.type)}, ${esc(c.taille)}</small></td><td data-l="Ville">${esc(c.ville)}</td><td data-l="Métiers">${couverture(c)}</td>
       <td data-l="Échéance">${e ? `<span class="nowrap">${esc(e.type)} ${C.pillMois(e.d)}</span>` : '<span class="sub">inconnue</span>'}</td>${suivi ? `<td data-l="Dernier contact">${dernierCell(c)}</td>` : ''}<td data-l="Statut"><span class="pill ${c.statut === 'Client' ? 'ok' : ''}">${esc(c.statut)}</span></td>
@@ -497,10 +561,11 @@ const barresCouverture = () => { const mes = C.mesComptes(), n = mes.length;
     return `<div class="cvb"><span class="met ${C.mc(m)}">${m}</span><div class="seg3">${['nous', 'conc', 'inc'].filter(k => v[k]).map(k => `<i class="${k}" style="flex:${v[k]}" tabindex="0" data-tip="${m}, ${ETATS[k].toLowerCase()} : ${v[k]} compte${v[k] > 1 ? 's' : ''} sur ${n}">${v[k] / n >= 0.12 ? v[k] : ''}</i>`).join('')}</div></div>`; }).join(''); };
 C.screens.portefeuille = { render() {
   T.noterFocus('portefeuille');
-  const autres = D.comptes.length - C.mesComptes().length;
+  const autres = D.comptes.length - C.mesComptes().length, tel = C.tel();
   return `<div class="head" data-ecran="portefeuille"><div><h1>${C.isAdmin() ? "Portefeuille de l'équipe" : 'Mon portefeuille'}</h1><p><span id="nb"></span>, secteur ${esc(C.me().secteur)}${!C.isAdmin() && autres ? `, <span data-tip="${autres} compte(s) du fichier sont suivis par un collègue. Co'Pro te prévient si tu en crées un en double." tabindex="0">${autres} chez un collègue</span>` : ''}</p></div>
-    <div class="acts"><button class="btn" data-go="import">${C.icon('import')}Importer un Excel</button>${C.suivi && C.mesComptes().length ? `<button class="btn" id="exporter">${C.icon('upload')}Exporter (Excel)</button>` : ''}<button class="btn pri" id="nouveau">${C.icon('ajout')}Nouveau compte</button></div></div>
-  ${C.mesComptes().length ? `<section class="card mb"><div class="bandh"><h2>Où tu en es, métier par métier</h2><div class="legend">${['nous', 'conc', 'inc'].map(k => `<span><i class="cv ${k}"></i>${ETATS[k]}</span>`).join('')}</div></div><div class="cvbs">${barresCouverture()}</div></section>` : ''}
+    <div class="acts">${tel ? '' : `<button class="btn" data-go="import">${C.icon('import')}Importer un Excel</button>${C.suivi && C.mesComptes().length ? `<button class="btn" id="exporter">${C.icon('upload')}Exporter (Excel)</button>` : ''}`}<button class="btn pri" id="nouveau">${C.icon('ajout')}Nouveau compte</button></div></div>
+  ${tel && C.mesComptes().length ? `<label class="pf-q"><span class="sr">Chercher un compte</span>${C.icon('search')}<input type="search" id="pf_q" placeholder="Nom, ville, interlocuteur" value="${esc(S.q)}" autocomplete="off" enterkeyhint="search"></label>` : ''}
+  ${C.mesComptes().length && !tel ? `<section class="card mb"><div class="bandh"><h2>Où tu en es, métier par métier</h2><div class="legend">${['nous', 'conc', 'inc'].map(k => `<span><i class="cv ${k}"></i>${ETATS[k]}</span>`).join('')}</div></div><div class="cvbs">${barresCouverture()}</div></section>` : ''}
   <div class="pf-filtres"><div class="chips filters">${filtres().map(([f, l]) => `<button class="chip" data-f="${f}" aria-pressed="${f === S.filtre}">${esc(l)}</button>`).join('')}</div>
     ${C.mesComptes().length ? `<div class="pf-sel"><label><span class="sr">Ville</span><select id="f_ville"><option value="">Toutes les villes</option>${villes().map(v => `<option${v === S.ville ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
     ${C.suivi ? `<label><span class="sr">Suivi</span><select id="f_contact">${DERNIER.map(([v, x]) => `<option value="${v}"${v === S.dernier ? ' selected' : ''}>${x}</option>`).join('')}</select></label>` : ''}</div>` : ''}</div>
@@ -656,13 +721,24 @@ const puces = (c, edit) => {
   if (edit) k.push(`<button type="button" class="puce vide" data-act="contact">${C.icon('user')}Interlocuteur</button>`);
   return `<div class="hero-puces">${p.join('')}</div>${k.length ? `<div class="hero-puces">${k.join('')}</div>` : ''}`;
 };
+// Téléphone : les gestes du terrain en tuiles sous le nom du compte (appeler, Waze, noter, relance, RDV, mail, fiche, tournée).
+// Le simulateur reste dans « Plus » : sur le terrain, il encombre plus qu'il ne sert.
+const tuilesCompte = (c, edit) => {
+  const t = telDe(c), mail = !c.npc && (c.email || c.contacts.some(x => x.email));
+  const tu = (ic, l, attrs, cls = '') => { const lien = attrs.startsWith('href'); return `<${lien ? 'a' : 'button type="button"'} class="tuile${cls}" ${attrs}>${C.icon(ic)}<span>${l}</span></${lien ? 'a' : 'button'}>`; };
+  const l = [t ? tu('tel', 'Appeler', `href="tel:${esc(t)}"`, ' pri') : '', tu('nav', 'Waze', `href="${esc(C.waze(c))}" target="_blank" rel="noopener"`),
+    ...(edit && C.suivi ? [tu('ajout', 'Noter', 'data-act="noter"'), tu('refresh', 'Relance', `data-relancer="${esc(c.id)}"`), tu('cal', 'RDV', 'data-act="rdv"'), mail ? tu('mail', 'Mail', `data-mail="${esc(c.id)}"`) : ''] : []),
+    tu('fiche', 'Fiche', 'id="tofiche"'), tu('tournee', 'Tournée', 'id="totour"')].filter(Boolean);
+  const n = l.length, cols = n <= 4 ? n : n <= 6 ? 3 : 4;
+  return `<div class="tuiles" style="--cols:${cols}" role="group" aria-label="Actions sur ${esc(c.nom)}">${l.join('')}</div>`;
+};
 C.screens.compte = { render() {
   T.noterFocus('compte');
   const c = C.compte(S.compte), opps = D.opps.filter(o => o.compte === c.id), mk = D.marches.filter(m => m.lie === c.id), edit = peutModifier(c), og = ongletDe(c);
   const ct = c.contrats.filter(k => k.fin).map(k => ({ c, k, d: C.rel(k.fin) })).sort((a, b) => a.d - b.d);
   return `<div class="head${C.suivi ? ' cpt-hero' : ''}" data-ecran="compte"><div class="hero-id">${C.suivi ? `<span class="hero-av" aria-hidden="true">${esc(C.ini(c.nom))}</span>` : ''}<div><p class="crumb"><a href="#portefeuille">Portefeuille</a> › ${esc(c.type)}</p><h1>${esc(c.nom)}</h1>
     <p class="meta">${couverture(c)}<span>${esc(c.taille)}${c.ville ? ', ' + esc(c.ville) : ''}</span><span class="pill ${c.statut === 'Client' ? 'ok' : ''}">${esc(c.statut)}</span>${c.npc ? '<span class="pill red">Ne pas démarcher</span>' : ''}${C.isAdmin() ? `<span class="sub">suivi par ${esc(C.nomUser(c.owner) || 'personne')}</span>` : ''}</p></div></div>
-    <div class="acts"><a class="btn" href="${esc(C.waze(c))}" target="_blank" rel="noopener">${C.icon('nav')}Waze</a><button class="btn" id="totour">${C.icon('tournee')}Tournée</button><button class="btn" id="tosim">${C.icon('simulateur')}Simuler</button><button class="btn pri" id="tofiche">${C.icon('fiche')}Remplir une fiche</button></div>
+    ${C.tel() ? tuilesCompte(c, edit) : `<div class="acts"><a class="btn" href="${esc(C.waze(c))}" target="_blank" rel="noopener">${C.icon('nav')}Waze</a><button class="btn" id="totour">${C.icon('tournee')}Tournée</button><button class="btn" id="tosim">${C.icon('simulateur')}Simuler</button><button class="btn pri" id="tofiche">${C.icon('fiche')}Remplir une fiche</button></div>`}
     ${C.suivi ? puces(c, edit) : ''}</div>
   ${c.npc ? `<div class="alerte bad mb" role="note">${C.icon('alerte')}<div><b>La structure s'oppose à la prospection${c.npcMotif ? ' : ' + esc(c.npcMotif) : ''}.</b> Pas d'appel, d'e-mail ni de visite commerciale ; tu peux répondre à ses demandes.</div></div>` : ''}
   ${C.suivi ? C.suivi.resumeCompte(c) : ''}
@@ -977,7 +1053,7 @@ document.addEventListener('click', e => {
   const t = e.target.closest('button,a'); if (!t) return;
   if (t.dataset.f) { S.filtre = t.dataset.f; document.querySelectorAll('.chip[data-f]').forEach(b => b.setAttribute('aria-pressed', b.dataset.f === S.filtre)); C.renderList(); }
   if (t.dataset.ia) S.iaAuto = true;
-  if (t.id === 'raz') { e.preventDefault(); S.q = ''; C.topbar(); C.renderList(); }
+  if (t.id === 'raz') { e.preventDefault(); S.q = ''; C.topbar(); const pq = C.$('#pf_q'); if (pq) pq.value = ''; C.renderList(); }
   if (t.id === 'tofiche') { const id = (compteOuvert() || {}).id || S.compte; if (C.ficheNouvelle) C.ficheNouvelle(id); else { S.ficheCompte = id; S.A = {}; S.sec = 0; } C.go('fiche'); }
   if (t.id === 'tosim') { S.simCompte = S.compte; C.go('simulateur'); }
   if (t.id === 'iaask') { S.askPrompt = 'rdv'; C.go('assistant'); }
