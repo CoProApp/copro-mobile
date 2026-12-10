@@ -87,6 +87,7 @@ P.creerAffaire = async (f = {}) => {
   const titre = texte(f.titre, 200); if (!titre) throw erreur("Donne un titre à l'affaire.", 'titre');
   const etape = codeEtape(f.etape || 'decouverte'); if (!OUVERTES.includes(etape)) throw erreur('Étape inconnue.');
   const ligne = { compte_id: String(c.id), titre, metier: codeMetier(f.metier || 'autre'), montant: nombre(f.montant, 'Le montant'), etape };
+  const sig = jour(f.date, 'La date de signature prévue'); if (sig) ligne.date_signature_prevue = sig;
   if (!vide(f.marcheId)) { const m = St().ligne('marches', f.marcheId); if (!m || m.deleted_at) throw erreur("Appel d'offres introuvable."); ligne.marche_id = String(m.id); }
   return St().enregistrer('opportunites', ligne);
 };
@@ -459,28 +460,125 @@ C.screens.radar = { render() {
 }, after: boampAuto };
 
 // ---------- Pipeline ----------
+// Affaires en colonnes (glisser-déposer, boutons « étape suivante » et « Gagnée ») ou en liste triable.
+// Filtres : recherche, métier, vigilance (signature dépassée ou proche, sans date, sans action prévue, immobiles).
+// Chaque carte montre la signature prévue et la prochaine action du compte (relance ou rendez-vous).
+// Colonne « Gagné » : les 90 derniers jours ; la liste montre aussi toutes les gagnées et les perdues (rouvrables).
 const mesOpps = () => D.opps.filter(x => C.isAdmin() || x.owner === S.as);
 const proba = e => (D.etapes.find(x => x[0] === e) || [e, 0])[1];
-const drawStations = (W, H) => { const o = mesOpps(), E = D.etapes, n = E.length, l = 16, r = 16, band = (W - l - r) / n, base = H - 58, top = 30;
-  const tot = E.map(([e]) => o.filter(x => x.etape === e).reduce((s, x) => s + x.montant, 0)), mx = Math.max(...tot, 1), bw = Math.min(24, band * .3);
-  let s = `<line x1="${l + band / 2}" x2="${W - r - band / 2}" y1="${base}" y2="${base}" class="road"/><line x1="${l + band / 2}" x2="${W - r - band / 2}" y1="${base}" y2="${base}" class="road-c"/>`;
-  E.forEach(([e, p], i) => { const cx = l + band * i + band / 2, h = tot[i] / mx * (base - top - 18), nb = o.filter(x => x.etape === e).length;
-    s += `<path d="${col(cx - bw / 2, base - 12 - h, bw, h)}" class="bar ${e === 'Gagné' ? 'won' : ''}" tabindex="0" data-tip="${e} : ${nb} affaire${nb > 1 ? 's' : ''}\n${C.eur(tot[i])}, pondéré ${C.eur(tot[i] * p)}"/>`
-      + `<text x="${cx}" y="${base - 18 - h}" text-anchor="middle" class="val">${tot[i] ? C.keur(tot[i]) : ''}</text>`
-      + `<circle cx="${cx}" cy="${base}" r="9" class="stn ${e === 'Gagné' ? 'won' : ''}"/>`
-      + `<text x="${cx}" y="${base + 28}" text-anchor="middle" class="lab">${W / n < 110 && e.length > 10 ? e.split(' ')[0] : e}</text><text x="${cx}" y="${base + 46}" text-anchor="middle">${band >= 110 ? `${nb} affaire${nb > 1 ? 's' : ''}` : nb}</text>`; });
-  return s; };
+const ouvertesE = () => D.etapes.map(([e]) => e).filter(e => e !== 'Gagné');
+const CALME = 30, RECENT = 90;
+const pv = () => S.pipe || (S.pipe = { vue: 'colonnes', q: '', metier: '', vigie: '', statut: 'ouvertes', tri: 'signature', sens: 1 });
+const depuis = iso => { const d = O.lireDate(iso); return d ? Math.max(0, Math.floor((Date.now() - d.getTime()) / 864e5)) : null; };
+const jourCourt = iso => { const d = O.lireDate(iso); return d ? d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) : ''; };
+// Prochaine action de chaque compte : la relance non faite ou le rendez-vous à venir le plus proche.
+const suitesParCompte = () => {
+  const m = new Map(), garde = (id, x) => { const a = m.get(id); if (!a || x.t < a.t) m.set(id, x); };
+  D.relances.forEach(r => { const ech = r._ligne && r._ligne.echeance, d = O.lireDate(ech), j = r.quand && r.quand.j; if (!d || j == null) return;
+    garde(r.compte, { t: d.getTime(), retard: j < 0, rdv: false, detail: r.x || '',
+      lib: j < 0 ? `Relance en retard de ${pl(-j, 'jour')}` : j === 0 ? "Relance aujourd'hui" : j === 1 ? 'Relance demain' : `Relance le ${jourCourt(ech)}` }); });
+  const seuil = Date.now() - 36e5;
+  St().lignes('rdv').forEach(r => { const d = O.lireDate(r.debut); if (!d || r.deleted_at || (r.statut && r.statut !== 'prevu') || d.getTime() < seuil) return;
+    garde(String(r.compte_id), { t: d.getTime(), retard: false, rdv: true, detail: r.objet || '', lib: `RDV le ${jourCourt(r.debut)} à ${O.hhmm(O.minutesDuJour(r.debut))}` }); });
+  return m;
+};
+const estOuverte = o => o.etape !== 'Gagné' && o.etape !== 'Perdu';
+const enrichir = (o, suites) => { const l = o._ligne || {}, sig = l.date_signature_prevue || null, k = C.compte(o.compte);
+  return { ...o, sig, j: sig ? O.joursEntre(sig) : null, pond: o.etape === 'Gagné' ? o.montant : o.etape === 'Perdu' ? 0 : o.montant * proba(o.etape),
+    calme: depuis(l.updated_at || l.created_at), suite: suites.get(o.compte) || null, compteNom: k ? k.nom : '', ville: k ? k.ville || '' : '' }; };
+// Points de vigilance d'une affaire ouverte : signature dépassée, immobile depuis 30 jours, aucune action prévue.
+const alertes = o => { if (!estOuverte(o)) return []; const a = [];
+  if (o.j != null && o.j < 0) a.push('retard'); if (o.calme != null && o.calme >= CALME) a.push('calme'); if (!o.suite) a.push('sansSuite'); return a; };
+const recente = o => o.etape === 'Gagné' && (o.j != null ? o.j >= -RECENT : o.calme == null || o.calme <= RECENT);
+// Perdues (absentes de D.opps) : relues dans le Store, mêmes droits que les autres affaires.
+const perdues = () => St().lignes('opportunites').filter(l => l.etape === 'perdu' && !l.deleted_at).map(l => {
+  const k = C.compte(String(l.compte_id)), brut = St().ligne('comptes', String(l.compte_id));
+  if (!k || !brut || !(C.isAdmin() || String(brut.owner) === String(S.as))) return null;
+  return { id: String(l.id), compte: String(l.compte_id), metier: libMetier(l.metier), titre: l.titre, montant: Number(l.montant) || 0, etape: 'Perdu', owner: String(brut.owner), marge: null, _ligne: l };
+}).filter(Boolean);
+const VIGIES = [['', 'Toutes les affaires'], ['alerte', 'À reprendre en main'], ['retard', 'Signature dépassée'], ['mois', 'Signature sous 30 jours'],
+  ['sans', 'Sans date de signature'], ['sansSuite', 'Sans action prévue'], ['calme', `Immobiles depuis ${CALME} jours`]];
+const passeVigie = (o, v) => { if (!v) return true; if (!estOuverte(o)) return false; const a = alertes(o);
+  return v === 'alerte' ? a.length > 0 : v === 'mois' ? o.j != null && o.j >= 0 && o.j <= 30 : v === 'sans' ? !o.sig : a.includes(v); };
+const filtrerAffaires = (l, p) => { const q = O.norm(p.q || '').trim();
+  return l.filter(o => (!p.metier || o.metier === p.metier) && (!q || O.norm(`${o.titre} ${o.compteNom} ${o.ville}`).includes(q)) && passeVigie(o, p.vigie)); };
+const TRIS = { titre: o => O.norm(o.titre), etape: o => [...ouvertesE(), 'Gagné', 'Perdu'].indexOf(o.etape), montant: o => o.montant, pond: o => o.pond,
+  signature: o => o.sig || '9999-12-31', suite: o => (o.suite ? o.suite.t : Infinity), calme: o => (o.calme == null ? -1 : o.calme) };
+const trierAffaires = (l, col, sens) => { const f = TRIS[col] || TRIS.signature;
+  return l.slice().sort((a, b) => { const x = f(a), y = f(b); return (x < y ? -1 : x > y ? 1 : 0) * sens || b.montant - a.montant; }); };
+
+const pillSig = o => {
+  if (!o.sig) return estOuverte(o) ? '<span class="pill" data-tip="Aucune date de signature prévue">Sans date</span>' : '';
+  const ret = estOuverte(o) && o.j < 0, proche = estOuverte(o) && o.j >= 0 && o.j <= 30, d = O.lireDate(o.sig);
+  return `<span class="pill${ret ? ' red' : proche ? ' amb' : o.etape === 'Gagné' ? ' ok' : ''}" data-tip="${o.etape === 'Gagné' ? 'Signée le' : 'Signature prévue le'} ${esc(d ? C.fdate(d) : o.sig)}">${ret ? 'Dépassée, ' : ''}${esc(jourCourt(o.sig))}</span>`; };
+const suiteHTML = o => (o.suite
+  ? `<span class="ks-a${o.suite.retard ? ' bad' : ''}"${o.suite.detail ? ` data-tip="${esc(o.suite.detail)}"` : ''}>${C.icon(o.suite.rdv ? 'cal' : 'refresh')}${esc(o.suite.lib)}</span>`
+  : `<span class="ks-a warn">${C.icon('alerte')}Aucune action prévue</span>`);
+const carteAffaire = o => {
+  const ouv = estOuverte(o), E = ouvertesE(), i = E.indexOf(o.etape), suiv = ouv && i >= 0 && i < E.length - 1 ? E[i + 1] : null;
+  return `<article class="kc${alertes(o).length ? ' alerte' : ''}" draggable="true" data-opp-id="${esc(o.id)}" tabindex="0" aria-haspopup="dialog">
+    <div class="kt"><b>${esc(o.titre)}</b><b class="num">${C.eur(o.montant)}</b></div>
+    ${o.compteNom ? `<a href="#" data-compte="${esc(o.compte)}" class="sub">${esc(o.compteNom)}</a>` : ''}
+    <div class="kf"><span class="met ${C.mc(o.metier)}">${esc(o.metier)}</span>${pillSig(o)}</div>
+    ${ouv ? `<div class="ks">${suiteHTML(o)}${o.calme != null && o.calme >= CALME ? `<span class="ks-a warn">${C.icon('info')}Immobile depuis ${o.calme} jours</span>` : ''}</div>
+    <div class="ka">${suiv ? `<button type="button" class="btn sm ghost" data-pav="${esc(o.id)}" aria-label="Passer « ${esc(o.titre)} » en ${esc(suiv)}">${C.icon('fleche')}${esc(suiv)}</button>` : ''}<button type="button" class="btn sm ghost${suiv ? ' ico' : ''}" data-pgagne="${esc(o.id)}" aria-label="Classer « ${esc(o.titre)} » gagnée"${suiv ? ' data-tip="Classer gagnée"' : ''}>${C.icon('check')}${suiv ? '' : 'Gagnée'}</button></div>` : ''}</article>`; };
+const colonne = (e, l) => { const gagne = e === 'Gagné', tot = l.reduce((s, x) => s + x.montant, 0), p = proba(e);
+  return `<section class="col${gagne ? ' won' : ''}" data-etape="${esc(e)}" aria-label="${esc(e)} : ${pl(l.length, 'affaire')}, ${esc(C.eur(tot))}">
+    <div class="colh"><b>${esc(e)}<span class="nb">${l.length}</span></b><span class="sub">${gagne ? `${RECENT} derniers jours` : `${Math.round(p * 100)} %`}</span></div>
+    <div class="colm"><b class="num">${C.eur(tot)}</b>${gagne ? '' : `<span class="sub" data-tip="Montant × probabilité de l'étape">pondéré ${C.eur(tot * p)}</span>`}</div>
+    <div class="colc">${l.map(carteAffaire).join('') || `<p class="empty">${gagne ? 'Aucune affaire signée récemment' : 'Glisse une affaire ici'}</p>`}</div></section>`; };
+
+const LISTE = [['titre', 'Affaire'], ['etape', 'Étape'], ['montant', 'Montant'], ['pond', 'Pondéré'], ['signature', 'Signature'], ['suite', 'Prochaine action'], ['calme', 'Sans mouvement']];
+const STATUTS = [['ouvertes', 'En cours'], ['gagnees', 'Gagnées'], ['perdues', 'Perdues'], ['toutes', 'Toutes']];
+const entetePipe = (k, lib, p) => { const on = p.tri === k;
+  return `<th${['montant', 'pond'].includes(k) ? ' class="num"' : ''} aria-sort="${on ? (p.sens > 0 ? 'ascending' : 'descending') : 'none'}"><button type="button" class="tri" data-ptri="${k}">${lib}<i aria-hidden="true">${on ? (p.sens > 0 ? '▲' : '▼') : '↕'}</i></button></th>`; };
+const ligneAffaire = o => `<tr class="click pl-row" data-opp-id="${esc(o.id)}"${o.etape === 'Perdu' ? ' data-perdue="1"' : ''} tabindex="0">
+  <td><b>${esc(o.titre)}</b><br><small class="sub">${esc(o.compteNom)}${o.ville ? `, ${esc(o.ville)}` : ''}</small> <span class="met ${C.mc(o.metier)}">${esc(o.metier)}</span></td>
+  <td data-l="Étape"><span class="pill${o.etape === 'Gagné' ? ' ok' : o.etape === 'Perdu' ? ' red' : ''}">${esc(o.etape)}</span></td>
+  <td data-l="Montant" class="num">${C.eur(o.montant)}</td><td data-l="Pondéré" class="num">${estOuverte(o) ? C.eur(o.pond) : ''}</td>
+  <td data-l="Signature">${pillSig(o)}</td>
+  <td data-l="Prochaine action">${estOuverte(o) ? suiteHTML(o) : o.etape === 'Perdu' && o._ligne.motif_perte ? `<small class="sub">${esc(o._ligne.motif_perte)}</small>` : ''}</td>
+  <td data-l="Sans mouvement">${o.calme == null ? '' : `<span class="${estOuverte(o) && o.calme >= CALME ? 'warn-t' : 'sub'}">${o.calme ? pl(o.calme, 'jour') : "aujourd'hui"}</span>`}</td></tr>`;
+const filtreActif = p => !!(p.q || p.metier || p.vigie);
+const videPipe = p => `<p class="empty pad">${filtreActif(p) ? 'Aucune affaire ne correspond. <a href="#" id="pipe-raz">Effacer les filtres</a>' : p.vue === 'liste' && p.statut === 'perdues' ? 'Aucune affaire perdue.' : p.vue === 'liste' && p.statut === 'gagnees' ? 'Aucune affaire gagnée pour le moment.' : 'Aucune affaire ici.'}</p>`;
+const resultatsPipe = () => {
+  const p = pv(), suites = suitesParCompte(), base = mesOpps().map(o => enrichir(o, suites));
+  if (p.vue === 'liste') {
+    const garde = { ouvertes: estOuverte, gagnees: o => o.etape === 'Gagné', perdues: o => o.etape === 'Perdu', toutes: () => true }[p.statut] || estOuverte;
+    const src = ['perdues', 'toutes'].includes(p.statut) ? [...base, ...perdues().map(o => enrichir(o, suites))] : base;
+    const l = trierAffaires(filtrerAffaires(src.filter(garde), p), p.tri, p.sens), tot = l.reduce((s, x) => s + x.montant, 0);
+    return `<div class="pipe-st"><div class="chips" role="group" aria-label="Affaires montrées">${STATUTS.map(([k, lib]) => `<button type="button" class="chip" data-pstat="${k}" aria-pressed="${p.statut === k}">${lib}</button>`).join('')}</div>
+      <span class="sub" role="status">${pl(l.length, 'affaire')}, ${C.eur(tot)}</span></div>
+      ${l.length ? `<section class="card flush"><div class="scroll"><table class="stack pipe-l"><thead><tr>${LISTE.map(([k, lib]) => entetePipe(k, lib, p)).join('')}</tr></thead><tbody>${l.map(ligneAffaire).join('')}</tbody></table></div></section>` : videPipe(p)}`;
+  }
+  const l = filtrerAffaires(base, p);
+  const par = e => trierAffaires(l.filter(o => o.etape === e && (e !== 'Gagné' || recente(o))), 'signature', e === 'Gagné' ? -1 : 1);
+  return `<div class="kan pipe-k">${[...ouvertesE(), 'Gagné'].map(e => colonne(e, par(e))).join('')}</div>${filtreActif(p) && !l.length ? videPipe(p) : ''}`;
+};
+const kpisPipe = () => {
+  const p = pv(), suites = suitesParCompte(), l = mesOpps().map(o => enrichir(o, suites)), ouv = l.filter(estOuverte), som = a => a.reduce((s, x) => s + x.montant, 0);
+  const bientot = ouv.filter(o => o.j != null && o.j >= 0 && o.j <= 30), alerte = ouv.filter(o => alertes(o).length), gag = l.filter(recente);
+  const tuile = (v, lib, val, sous, cls = '') => `<button type="button" class="card kpic pk${cls}${v && p.vigie === v ? ' on' : ''}" data-pvigie="${v}"${v ? ` aria-pressed="${p.vigie === v}"` : ''}><span class="kl">${lib}</span><span class="kpi">${val}</span><span class="sub">${sous}</span></button>`;
+  return `<div class="grid g4 mb pk-l">
+    ${tuile('', 'En cours', C.eur(som(ouv)), `${pl(ouv.length, 'affaire')}, pondéré ${C.eur(ouv.reduce((s, x) => s + x.pond, 0))}`)}
+    ${tuile('mois', 'À signer sous 30 jours', C.eur(som(bientot)), pl(bientot.length, 'affaire'))}
+    ${tuile('alerte', 'À reprendre en main', String(alerte.length), alerte.length ? 'signature dépassée, immobiles ou sans action prévue' : 'toutes les affaires sont suivies', alerte.length ? ' warn' : '')}
+    <div class="card kpic pk"><span class="kl">Gagné sur ${RECENT} jours</span><span class="kpi">${C.eur(som(gag))}</span><span class="sub">${pl(gag.length, 'affaire signée', 'affaires signées')}</span></div></div>`; };
+const barrePipe = () => { const p = pv();
+  return `<div class="pipe-bar"><label class="pipe-q"><span class="sr">Chercher une affaire</span>${C.icon('search')}<input type="search" id="pipe-q" placeholder="Affaire, compte ou ville" value="${esc(p.q)}" autocomplete="off"></label>
+    <div class="chips" role="group" aria-label="Métier"><button type="button" class="chip" data-pmet="" aria-pressed="${!p.metier}">Tous</button>${METIERS_ECRAN.map(m => `<button type="button" class="chip" data-pmet="${m}" aria-pressed="${p.metier === m}"><span class="met ${C.mc(m)}">${m}</span></button>`).join('')}</div>
+    <label class="pipe-v"><span class="sr">Vigilance</span><select id="pipe-vigie">${VIGIES.map(([k, lib]) => `<option value="${k}"${p.vigie === k ? ' selected' : ''}>${lib}</option>`).join('')}</select></label>
+  </div>`; };
+const vuePipe = () => { const p = pv();
+  return `<div class="seg" role="radiogroup" aria-label="Présentation">${[['colonnes', 'Colonnes', 'pipeline'], ['liste', 'Liste', 'fiche']].map(([k, lib, ic]) => `<button type="button" role="radio" aria-checked="${p.vue === k}" data-pvue="${k}">${C.icon(ic)}<span>${lib}</span></button>`).join('')}</div>`; };
 C.screens.pipeline = { render() {
-  const o = mesOpps(), cours = o.filter(x => x.etape !== 'Gagné'), pond = cours.reduce((s, x) => s + x.montant * proba(x.etape), 0);
-  const head = o.length ? `<h1>${C.eur(cours.reduce((s, x) => s + x.montant, 0))} en cours, ${C.eur(pond)} pondérés</h1><p>${pl(cours.length, 'affaire ouverte', 'affaires ouvertes')}${C.isAdmin() ? ", toute l'équipe" : ''}</p>`
+  const o = mesOpps(), ouv = o.filter(x => x.etape !== 'Gagné'), avecPerdues = o.length || perdues().length;
+  const head = avecPerdues ? `<h1>Pipeline</h1><p>${pl(ouv.length, 'affaire en cours', 'affaires en cours')}${C.isAdmin() ? ", toute l'équipe" : ''}</p>`
     : "<h1>Aucune affaire en cours</h1><p>Crée une affaire ici, depuis un compte, un appel d'offres, une fiche de prospection ou le simulateur.</p>";
-  return `<div class="head"><div>${head}</div><div class="acts"><button class="btn pri" id="nouvaff">${C.icon('ajout')}Nouvelle affaire</button></div></div>
-  <section class="card mb"><div class="bandh"><h2>De la découverte à la signature</h2>${jumeau('fig-stn')}</div><div class="fig h240" id="fig-stn"><svg role="img" aria-label="Montant des affaires à chaque étape du pipeline"></svg></div>
-    ${tableau('fig-stn', ['Étape', 'Affaires', 'Montant', 'Probabilité'], D.etapes.map(([e, p]) => { const l = o.filter(x => x.etape === e); return [e, l.length, C.eur(l.reduce((s, x) => s + x.montant, 0)), Math.round(p * 100) + ' %']; }))}</section>
-  <div class="kan">${D.etapes.map(([e]) => { const c = o.filter(x => x.etape === e); return `<section class="col" data-etape="${esc(e)}" aria-label="${esc(e)}"><div class="colh"><b>${esc(e)}</b><span class="sub">${C.eur(c.reduce((s, x) => s + x.montant, 0))}</span></div>
-    ${c.map(x => { const k = C.compte(x.compte); return `<article class="kc" draggable="true" data-opp-id="${esc(x.id)}" tabindex="0" aria-haspopup="dialog"><b>${esc(x.titre)}</b>${k ? `<a href="#" data-compte="${esc(k.id)}" class="sub">${esc(k.nom)}</a>` : ''}<div class="kf"><span class="met ${C.mc(x.metier)}">${esc(x.metier)}</span><b class="num">${C.eur(x.montant)}</b></div></article>`; }).join('') || '<p class="empty">Glisse une affaire ici</p>'}</section>`; }).join('')}</div>
-  ${o.length ? `<p class="foot-note">${C.icon('info')}Clique sur une affaire (ou Entrée) pour la modifier, la classer gagnée ou perdue.</p>` : ''}`;
-}, after() { C.fig('fig-stn', drawStations); } };
+  return `<div class="head"><div>${head}</div><div class="acts">${avecPerdues ? vuePipe() : ''}<button class="btn pri" id="nouvaff">${C.icon('ajout')}Nouvelle affaire</button></div></div>
+  ${o.length ? kpisPipe() : ''}${avecPerdues ? `${barrePipe()}<div id="pipe-res">${resultatsPipe()}</div>` : ''}
+  ${o.length ? `<p class="foot-note">${C.icon('info')}${pv().vue === 'liste' ? 'Clique sur une ligne (ou Entrée) pour modifier l\'affaire, la classer gagnée ou perdue, ou rouvrir une affaire perdue.' : 'Glisse une carte d\'une colonne à l\'autre ou utilise ses boutons ; clique dessus (ou Entrée) pour la modifier, la classer gagnée ou perdue.'}</p>` : ''}`;
+} };
 
 // ---------- Tableau de bord ----------
 const MOIS = () => Array.from({ length: 12 }, (_, i) => C.rel({ m: i - 11 }));
@@ -613,7 +711,9 @@ const optsMetier = sel => METIERS_ECRAN.map(m => `<option value="${m}" ${m === s
 const val = v => (v == null ? '' : esc(v));
 const modalAffaire = o => {
   const l = o._ligne || {}, k = C.compte(o.compte), gagne = o.etape === 'Gagné';
+  const ouv = !gagne, x = ouv ? enrichir(o, suitesParCompte()) : null;
   C.modal(`<h2>${esc(o.titre)}</h2><p class="sub">${k ? esc(k.nom) + ', ' : ''}${esc(o.metier)}</p>
+  ${ouv ? `<div class="ks mt">${suiteHTML(x)}${x.calme != null && x.calme >= CALME ? `<span class="ks-a warn">${C.icon('info')}Immobile depuis ${x.calme} jours</span>` : ''}</div>` : ''}
   <div class="chips mt" role="group" aria-label="Étape">${D.etapes.map(([et]) => `<button type="button" class="chip" data-etape-set="${esc(et)}" data-oid="${esc(o.id)}" aria-pressed="${et === o.etape}">${esc(et)}</button>`).join('')}</div>
   <form id="opp_f" class="grid mt2" data-oid="${esc(o.id)}"><label class="f">Titre<input type="text" id="opp_titre" maxlength="200" required value="${esc(o.titre)}"></label>
     <div class="grid g2"><label class="f">Montant<span class="unit"><input type="number" id="opp_montant" min="0" step="any" value="${val(l.montant)}"><i>€</i></span></label>
@@ -633,6 +733,14 @@ const modalGagne = o => {
     <p class="foot-note">${C.icon('info')}La marge compte dans le tableau de bord, au mois de la signature.</p>
     <div class="acts"><button class="btn pri" type="submit">${C.icon('check')}Enregistrer</button><button class="btn" type="button" data-close>Annuler</button></div></form>`);
 };
+// Affaire perdue (liste de la Pipeline) : motif, montant, et retour possible en Découverte.
+const modalPerdue = o => {
+  const l = o._ligne || {}, k = C.compte(o.compte), d = O.lireDate(l.updated_at);
+  C.modal(`<h2>${esc(o.titre)}</h2><p class="sub">${k ? esc(k.nom) + ', ' : ''}${esc(o.metier)}, ${C.eur(o.montant)}</p>
+  <p class="mt"><span class="pill red">Perdue</span>${d ? ` <span class="sub">le ${esc(C.fdate(d))}</span>` : ''}</p>
+  <p class="mt">${l.motif_perte ? `Motif : ${esc(l.motif_perte)}` : '<span class="sub">Aucun motif noté.</span>'}</p>
+  <div class="acts mt2"><button class="btn pri" type="button" data-prouvre="${esc(o.id)}">${C.icon('refresh')}Rouvrir en Découverte</button><button class="btn" type="button" data-close>Fermer</button></div>`);
+};
 const modalAffaireMarche = m => {
   const comptes = C.mesComptes().slice().sort((a, b) => a.nom.localeCompare(b.nom, 'fr')), lie = m.lie ? comptes.find(c => c.id === m.lie) : null;
   const montant = m._ligne && m._ligne.montant_estime != null ? m._ligne.montant_estime : null;
@@ -642,7 +750,8 @@ const modalAffaireMarche = m => {
   <form id="aff_f" class="grid mt2" data-marche="${esc(m.id)}"><label class="f">Compte<select id="aff_compte">${lie ? '' : '<option value="">Choisis le compte de l\'acheteur</option>'}${comptes.map(c => `<option value="${esc(c.id)}" ${lie && c.id === lie.id ? 'selected' : ''}>${esc(c.nom)}${c.ville ? ` (${esc(c.ville)})` : ''}</option>`).join('')}</select></label>
     <label class="f">Titre<input type="text" id="aff_titre" maxlength="200" required value="${esc(String(m.titre || '').slice(0, 200))}"></label>
     <div class="grid g2"><label class="f">Métier<select id="aff_metier">${optsMetier(m.metier)}</select></label>
-      <label class="f">Montant estimé<span class="unit"><input type="number" id="aff_montant" min="0" step="any" value="${val(montant)}"><i>€</i></span></label></div>
+      <label class="f">Montant estimé<span class="unit"><input type="number" id="aff_montant" min="0" step="any" value="${val(montant)}"><i>€</i></span></label>
+      <label class="f">Signature prévue, facultatif<input type="date" id="aff_date"></label></div>
     ${lie ? '' : `<p class="foot-note">${C.icon('info')}Aucun compte de ton portefeuille n'a été rapproché de « ${esc(m.acheteur)} » : choisis le bon, ou crée-le d'abord.</p>`}
     <div class="acts"><button class="btn pri" type="submit">${C.icon('ajout')}Créer l'affaire</button><button class="btn" type="button" data-close>Annuler</button></div></form>`);
 };
@@ -683,7 +792,8 @@ const modalNouvelleAffaire = c => {
     : `<label class="f">Compte<select id="aff_compte"><option value="">Choisis le compte</option>${comptes.map(k => `<option value="${esc(k.id)}">${esc(k.nom)}${k.ville ? ` (${esc(k.ville)})` : ''}</option>`).join('')}</select></label>`}
     <label class="f">Titre<input type="text" id="aff_titre" maxlength="200" required placeholder="Renouvellement du copieur de l'accueil"></label>
     <div class="grid g2"><label class="f">Métier<select id="aff_metier">${optsMetier('Copieurs')}</select></label>
-      <label class="f">Montant estimé, facultatif<span class="unit"><input type="number" id="aff_montant" min="0" step="any"><i>€</i></span></label></div>
+      <label class="f">Montant estimé, facultatif<span class="unit"><input type="number" id="aff_montant" min="0" step="any"><i>€</i></span></label>
+      <label class="f">Signature prévue, facultatif<input type="date" id="aff_date"></label></div>
     <p class="foot-note">${C.icon('info')}L'affaire démarre en « Découverte » ; tu la fais avancer depuis le pipeline ou depuis ce compte.</p>
     <div class="acts"><button class="btn pri" type="submit">${C.icon('ajout')}Créer l'affaire</button><button class="btn" type="button" data-close>Annuler</button></div></form>`);
   const t = C.$(c ? '#aff_titre' : '#aff_compte'); if (t) t.focus();
@@ -892,6 +1002,33 @@ document.addEventListener('dragover', e => { if (!glisse) return; const c = e.ta
 document.addEventListener('drop', e => { if (!glisse) return; const c = e.target.closest && e.target.closest('.kan .col'); if (!c) return; e.preventDefault(); c.classList.remove('over');
   const o = D.opps.find(x => x.id === glisse); glisse = null; if (o && o.etape !== c.dataset.etape) deplacer(o, c.dataset.etape); });
 
+// ---------- Pipeline : filtres, présentation, tri, boutons des cartes, lignes de la liste ----------
+const majPipe = sel => { C.render(); const b = sel && C.$(sel); if (b) b.focus({ preventScroll: true }); };
+const ouvrirLigne = r => {
+  const id = r.dataset.oppId;
+  if (r.dataset.perdue) { const o = perdues().find(x => x.id === id); if (o) modalPerdue(o); return; }
+  const o = D.opps.find(x => x.id === id); if (o) modalAffaire(o);
+};
+document.addEventListener('click', e => {
+  if (!e.target.closest) return;
+  if (e.target.closest('#pipe-raz')) { e.preventDefault(); Object.assign(pv(), { q: '', metier: '', vigie: '' }); majPipe('#pipe-q'); return; }
+  const r = e.target.closest('.pl-row'); if (r && !e.target.closest('a, button')) { ouvrirLigne(r); return; }
+  const t = e.target.closest('button'); if (!t) return;
+  const d = t.dataset;
+  if (d.pvue) { pv().vue = d.pvue; majPipe(`[data-pvue="${d.pvue}"]`); }
+  else if (d.pmet !== undefined) { pv().metier = d.pmet; majPipe(`[data-pmet="${d.pmet}"]`); }
+  else if (d.pvigie !== undefined) { const p = pv(); p.vigie = d.pvigie && p.vigie !== d.pvigie ? d.pvigie : ''; majPipe(`[data-pvigie="${d.pvigie}"]`); }
+  else if (d.pstat) { pv().statut = d.pstat; majPipe(`[data-pstat="${d.pstat}"]`); }
+  else if (d.ptri) { const p = pv(); p.sens = p.tri === d.ptri ? -p.sens : 1; p.tri = d.ptri; majPipe(`[data-ptri="${d.ptri}"]`); }
+  else if (d.pav) { const o = D.opps.find(x => x.id === d.pav), E = ouvertesE(), i = o ? E.indexOf(o.etape) : -1; if (o && i >= 0 && i < E.length - 1) deplacer(o, E[i + 1]); }
+  else if (d.pgagne) { const o = D.opps.find(x => x.id === d.pgagne); if (o) modalGagne(o); }
+  else if (d.prouvre) ecrire(() => P.changerEtape(d.prouvre, 'decouverte'), 'Affaire rouverte en Découverte', () => C.close());
+});
+// Recherche : seuls les résultats sont redessinés (le champ garde le curseur).
+document.addEventListener('input', e => { if (e.target.id !== 'pipe-q') return; pv().q = e.target.value; const r = C.$('#pipe-res'); if (r) r.innerHTML = resultatsPipe(); });
+document.addEventListener('change', e => { if (e.target.id !== 'pipe-vigie') return; pv().vigie = e.target.value; majPipe('#pipe-vigie'); });
+document.addEventListener('keydown', e => { if (e.key !== 'Enter' || !e.target.classList || !e.target.classList.contains('pl-row')) return; e.preventDefault(); ouvrirLigne(e.target); });
+
 // ---------- Recherche de l'adresse de l'agence (API Adresse, au clavier ou à la souris) ----------
 let agRes = [], agSel = -1, agVide = false;
 const agCherche = window.Adresses ? window.Adresses.chercheur(250) : null;
@@ -918,14 +1055,14 @@ document.addEventListener('keydown', e => {
     else if (e.key === 'Escape') agFermer();
     return;
   }
-  const k = e.target.closest && e.target.closest('.kc'); if (!k || e.key !== 'Enter' || e.target.closest('a')) return;
+  const k = e.target.closest && e.target.closest('.kc'); if (!k || e.key !== 'Enter' || e.target.closest('a, button')) return;
   const o = D.opps.find(x => x.id === k.dataset.oppId); if (o) { e.preventDefault(); modalAffaire(o); }
 });
 
 // ---------- Clics ----------
 document.addEventListener('click', e => {
   const k = e.target.closest && e.target.closest('.kc');
-  if (k && !e.target.closest('a')) { const o = D.opps.find(x => x.id === k.dataset.oppId); if (o) modalAffaire(o); return; }
+  if (k && !e.target.closest('a, button')) { const o = D.opps.find(x => x.id === k.dataset.oppId); if (o) modalAffaire(o); return; }
   const t = e.target.closest && e.target.closest('button, .pil-o'); if (!t) return;
   if (t.classList.contains('pil-o')) { choisirAgence(+t.dataset.i); return; }
   if (t.dataset.twin) { const f = C.$('#' + t.dataset.twin), tb = C.$('#t-' + t.dataset.twin); if (!f || !tb) return; const on = t.getAttribute('aria-pressed') !== 'true'; t.setAttribute('aria-pressed', on); f.hidden = on; tb.hidden = !on; t.lastChild.textContent = on ? 'Graphique' : 'Tableau'; }
@@ -989,7 +1126,7 @@ document.addEventListener('submit', e => {
   if (f.id === 'opp_f') ecrire(() => P.modifierAffaire(f.dataset.oid, { titre: v('#opp_titre'), montant: v('#opp_montant'), metier: v('#opp_metier'), date: v('#opp_date'), marge: v('#opp_marge') }), 'Affaire enregistrée', () => C.close());
   if (f.id === 'perdue_f') ecrire(() => P.perdre(f.dataset.oid, v('#opp_motif')), `« ${titre} » classée perdue`, () => C.close());
   if (f.id === 'gagne_f') ecrire(() => P.gagner(f.dataset.oid, { marge: v('#g_marge'), date: v('#g_date') }), `« ${titre} » gagnée : bravo !`, () => C.close());
-  if (f.id === 'aff_f') ecrire(() => P.creerAffaire({ compteId: v('#aff_compte'), titre: v('#aff_titre'), metier: v('#aff_metier'), montant: v('#aff_montant'), marcheId: f.dataset.marche }), 'Affaire créée dans le pipeline', () => C.close());
+  if (f.id === 'aff_f') ecrire(() => P.creerAffaire({ compteId: v('#aff_compte'), titre: v('#aff_titre'), metier: v('#aff_metier'), montant: v('#aff_montant'), date: v('#aff_date'), marcheId: f.dataset.marche }), 'Affaire créée dans le pipeline', () => C.close());
   if (f.id === 'lr_f') ecrire(() => P.ajouterReference(R.type, v('#lr_v'), v('#lr_n')), 'Ajouté à la liste', rafraichirListes);
   if (f.id === 'bp_f') {
     const b = C.$('#bp_ok'), lib = b ? b.innerHTML : '';
