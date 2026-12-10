@@ -116,7 +116,7 @@ const modifier = (date, fn, immediat) => {
 const arretsDe = t => t.arrets.map(a => {
   const k = cleArret(a), c = a.compte_id ? C.compte(a.compte_id) : null;
   const p = a.compte_id ? (c ? lieuCompte(c) : inconnu(k, 'Compte introuvable', 'Retiré de ton portefeuille ou supprimé')) : lieu(k, t, a.lieu);
-  return { id: k, p, duree: num(a.duree) > 0 ? num(a.duree) : VISITE };
+  return { id: k, p, duree: num(a.duree) > 0 ? num(a.duree) : VISITE, note: a.note ? String(a.note) : '', prevu: minutes(a.heure) };
 });
 // Heures d'arrivée et distances ; un arrêt sans position GPS ne compte pas dans les distances.
 // Par la route quand l'itinéraire IGN de cet ordre est connu (distance et durée de chaque tronçon),
@@ -203,7 +203,7 @@ const court = (s, n) => { s = String(s); if (s.length <= n) return s; const c = 
 const charge = (titre, etapes, fin) => `t=${enc(titre)}&s=${etapes.map(e => `${enc(e.nom)}~${e.ll}~${hhmm(e.arr)}`).join(';')}&a=${fin.ll}&an=${enc(fin.nom)}&f=${hhmm(fin.h)}`;
 // Lien trop long pour un QR code lisible : noms raccourcis, puis plusieurs pages qui s'enchaînent (40 arrêts au plus par page).
 const liensWaze = (t, p) => {
-  const titre = C.fjour(dateDe(t.date)), page = D.pageTournee || 'https://fakegod1803.github.io/copro-tournee/';
+  const titre = C.fjour(dateDe(t.date)), page = D.pageTournee || 'https://coproapp.github.io/copro-tournee/';
   const etapes = p.etapes.map((e, i) => ({ nom: nomLong(e.p), ll: C.geo(e.p), arr: e.arr, n: i + 1, ok: situe(e.p) })).filter(e => e.ok);
   const fin = { ll: C.geo(p.arrivee), nom: t.arr === 'agence' ? 'Agence' : t.arr === 'domicile' ? 'Domicile' : nomLong(p.arrivee), h: p.fin };
   if (!etapes.length) return [];
@@ -549,7 +549,7 @@ const jours = e => { const a = jour(0), d = jour(1), autre = e.date !== a && e.d
   return `<div class="chips tr-jours" role="group" aria-label="Jour de la tournée"><button class="chip" data-trjour="${a}" aria-pressed="${e.date === a}">Aujourd'hui</button><button class="chip" data-trjour="${d}" aria-pressed="${e.date === d}">Demain</button><input type="date" id="tour-date" class="tr-date${autre ? ' on' : ''}" value="${esc(e.date)}" aria-label="Autre jour"></div>`; };
 const arret = (e, i, n, jourD) => { const p = e.p, c = p.compte, nom = esc(nomLong(p));
   return `<li data-id="${esc(e.id)}"><b class="h">${hm(e.arr)}</b><span class="dot">${i + 1}</span>
-    <div class="t">${c ? `<a href="#" data-compte="${esc(c.id)}"><b>${esc(p.nom)}</b></a>` : `<b>${esc(p.nom)}</b>`} <span class="al">${etiquettes(e, jourD)}</span><small>${esc([situe(p) ? `${Math.round(e.d)} km` : '', c ? c.horaires || p.adresse : p.adresse].filter(Boolean).join(', '))}</small>${manque(p)}</div>
+    <div class="t">${c ? `<a href="#" data-compte="${esc(c.id)}"><b>${esc(p.nom)}</b></a>` : `<b>${esc(p.nom)}</b>`} <span class="al">${etiquettes(e, jourD)}</span><small>${esc([situe(p) ? `${Math.round(e.d)} km` : '', c ? c.horaires || p.adresse : p.adresse].filter(Boolean).join(', '))}</small>${manque(p)}${e.note || e.prevu != null ? `<small class="tr-note">${e.prevu != null ? `<b>Prévu à ${hm(e.prevu)}</b>${e.note ? ' · ' : ''}` : ''}${esc(e.note)}</small>` : ''}</div>
     <div class="st-a">${window.Natif.estMobile ? (p.genre === 'inconnu' ? '' : `<a class="btn sm pri wz-tel" href="${esc(C.waze(p))}" target="_blank" rel="noopener" aria-label="Waze vers ${nom}">${C.icon('nav')}Waze</a>`) : `<button class="btn sm ico" data-trqr="${esc(e.id)}" aria-label="QR code Waze vers ${nom}" data-tip="QR code Waze pour cet arrêt seul"${p.genre === 'inconnu' ? ' disabled' : ''}>${C.icon('qr')}</button>`}<button class="btn sm ico ghost" data-trretire="${esc(e.id)}" aria-label="Retirer ${nom} de la tournée" data-tip="Retirer de la tournée">${C.icon('x')}</button><button class="grip" data-trmove="${esc(e.id)}" aria-label="Déplacer ${nom}, arrêt ${i + 1} sur ${n}" aria-describedby="tour-aide" data-tip="Glisser pour changer l'ordre">${C.icon('grip')}</button></div></li>`; };
 
 C.screens.tournee = { render() {
@@ -702,8 +702,61 @@ const finGlisse = ok => { if (!gl) return; const { id, from, to, li, rows } = gl
 document.addEventListener('pointerup', () => finGlisse(true));
 document.addEventListener('pointercancel', () => finGlisse(false));
 
+// ---------- Tournée préparée par l'assistant ----------
+// Aperçu d'un jour : lieux, heures estimées (HH:MM), distance. Ce que l'assistant lit et ce qu'il annonce.
+const apercu = date => {
+  const t = etat(date), p = plan(t), lieuTxt = x => sansVideT({ nom: nomLong(x), adresse: x.adresse || null, sans_position_gps: !situe(x) && x.genre !== 'inconnu' ? true : null });
+  return { date, heure_depart: O.hhmm(t.h), depart: lieuTxt(p.dep), arrivee: lieuTxt(p.arrivee), visites: p.etapes.length, km: Math.round(p.km), par_la_route: p.route || null,
+    fin_estimee: O.hhmm(p.fin), resume: resume(t, p),
+    arrets: p.etapes.map((e, i) => sansVideT({ ordre: i + 1, nom: nomLong(e.p), compte_id: t.arrets[i] && t.arrets[i].compte_id ? String(t.arrets[i].compte_id) : null,
+      adresse: e.p.adresse || null, arrivee_estimee: O.hhmm(e.arr), duree_minutes: e.duree, heure_prevue: e.prevu != null ? O.hhmm(e.prevu) : null, note: e.note || null,
+      sans_position_gps: !situe(e.p) && e.p.genre !== 'inconnu' ? true : null })) };
+};
+const sansVideT = o => { const r = {}; Object.entries(o).forEach(([k, v]) => { if (v !== null && v !== undefined && v !== '') r[k] = v; }); return r; };
+// o : { depart, arrivee : 'agence' | 'domicile' | { nom, adresse, cp, ville, lat, lon } ; heure : minutes depuis minuit ;
+//       arrets : [{ compte_id } | { lieu: { nom, adresse, cp, ville, lat, lon } }, avec heure 'HH:MM', duree, note] ; remplacer }.
+// Un compte déjà présent est mis à jour (heure, durée, note), pas ajouté deux fois. Renvoie { avant, apres } :
+// avant est l'état d'avant, à passer à restaurer() pour annuler.
+const remplir = async (date, o = {}) => {
+  const st = St(); if (!st || !st.pret || !S.as) throw new Error("Co'Pro n'est pas encore prêt : réessaie dans un instant.");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) throw new Error('Date de tournée invalide.');
+  const avant = O.copie(etat(date)), place = (t, x) => {
+    if (x === 'agence' || x === 'domicile') return x;
+    if (!x || typeof x !== 'object') return null;
+    const id = 'ia-' + O.uuid().slice(0, 8);
+    t.lieux[id] = { nom: String(x.nom || x.adresse || 'Adresse').slice(0, 120), adresse: x.adresse || null, cp: x.cp || null, ville: x.ville || null, lat: num(x.lat), lon: num(x.lon) };
+    return id;
+  };
+  await modifier(date, t => {
+    if (o.remplacer) t.arrets = [];
+    const dep = o.depart !== undefined ? place(t, o.depart) : null, arr = o.arrivee !== undefined ? place(t, o.arrivee) : null;
+    if (dep) { t.dep = dep; if (!arr) t.arr = dep; }
+    if (arr) t.arr = arr;
+    if (num(o.heure) != null) t.h = num(o.heure);
+    (Array.isArray(o.arrets) ? o.arrets : []).forEach(a => {
+      const e = a.compte_id ? entreeCompte(a.compte_id) : { compte_id: null, lieu_id: 'ia-' + O.uuid().slice(0, 8), lieu: a.lieu, heure: null, duree: VISITE, note: null };
+      if (a.heure) e.heure = String(a.heure); if (num(a.duree) > 0) e.duree = num(a.duree); if (a.note) e.note = String(a.note).slice(0, 1000);
+      const i = a.compte_id ? t.arrets.findIndex(x => String(x.compte_id) === String(a.compte_id)) : -1;
+      if (i >= 0) t.arrets[i] = { ...t.arrets[i], heure: e.heure, duree: e.duree, note: e.note || t.arrets[i].note || null }; else t.arrets.push(e);
+    });
+  }, true);
+  marquerOpti(date, null);
+  if (!C.estDemo() && enLigne()) etat(date).arrets.map(a => a.compte_id).filter(Boolean).slice(0, 8).reduce((p, id) => p.then(() => localiser(String(id))).catch(() => null), Promise.resolve());
+  return { avant, apres: apercu(date) };
+};
+// Remet un jour dans l'état rendu par remplir() (annulation d'une action de l'assistant).
+const restaurer = (date, avant) => modifier(date, t => {
+  t.arrets = (avant && Array.isArray(avant.arrets) ? avant.arrets : []).map(a => ({ ...a }));
+  t.dep = avant && avant.dep ? avant.dep : defaut(); t.arr = avant && avant.arr ? avant.arr : t.dep;
+  if (avant && num(avant.h) != null) t.h = num(avant.h);
+  t.lieux = avant && avant.lieux ? { ...avant.lieux } : {}; t.depart = avant && avant.depart ? { ...avant.depart } : {};
+}, true).then(() => { marquerOpti(date, null); return apercu(date); });
+// Ouvre l'écran Tournée sur un jour.
+const ouvrirJour = date => { S.tourPour = { as: S.as, date }; C.go('tournee'); };
+
 // ---------- Pour les autres écrans et les tests ----------
 C.tournee = {
+  remplir, restaurer, apercu: date => apercu(date || prochaine()), ouvrirJour,
   ajouterArret, prochaine,
   etat: date => O.copie(etat(date || prochaine())),
   liens: date => { const t = etat(date || prochaine()), p = plan(t); return { waze: liensWaze(t, p), maps: liensMaps(t, p) }; },

@@ -110,7 +110,11 @@ const EX_POSTES = ['t34w', 't73w', 't74w', 't85w', 't88w', 'w56h', 'w73p'];
 
 // ---------- Correspondances avec la base ----------
 const TABLES = ['catalogue_produits', 'catalogue_paliers', 'catalogue_compatibilites', 'catalogue_regles', 'grilles_location', 'grilles_location_tranches'];
-const FAMILLES_METIER = [['copieurs', 'Copieurs', 'Copieurs'], ['telephonie', 'Téléphonie', 'Téléphonie'], ['internet', 'Internet et mobiles', 'Internet'], ['informatique', 'Informatique', 'Informatique']];
+// [clé, onglet du catalogue, métier des totaux (C.METIERS)] ; « Logiciels et solutions » (attribut metier 'solutions') compte
+// avec les copieurs et n'apparaît que s'il a des produits.
+const FAMILLES_METIER = [['copieurs', 'Copieurs', 'Copieurs'], ['telephonie', 'Téléphonie', 'Téléphonie'], ['internet', 'Internet et mobiles', 'Internet'], ['informatique', 'Informatique', 'Informatique'],
+  ['solutions', 'Logiciels et solutions', 'Copieurs']];
+const famillesDe = produits => FAMILLES_METIER.filter(f => f[0] !== 'solutions' || produits.some(p => p.f === 'solutions')).map(f => f.slice());
 // Famille de la base : [famille du simulateur, groupe par défaut, matériel finançable]
 const FAMILLES = {
   copieur: ['copieurs', 'Copieurs', 1], option_copieur: ['copieurs', 'Options', 1], traceur: ['copieurs', 'Traceurs', 1], videoprojecteur: ['copieurs', 'Vidéoprojecteurs', 1],
@@ -121,6 +125,7 @@ const FAMILLES = {
   microsoft_365: ['informatique', 'Microsoft 365', 0], materiel_occasion: ['copieurs', 'Occasion', 1]
 };
 const PER = { unique: 'u', mois: 'mois', trimestre: 'trim', annee: 'an' };
+const COLL = new Intl.Collator('fr');
 const num = v => (v === null || v === undefined || v === '' || !isFinite(+v) ? null : +v);
 const nf = n => Math.round(n).toLocaleString('fr-FR');
 const attr = r => (r && r.attributs && typeof r.attributs === 'object' && !Array.isArray(r.attributs) ? r.attributs : {});
@@ -152,7 +157,7 @@ const exemple = () => {
     paliers: p.paliers ? p.paliers.map(x => x.slice()) : undefined, paliersPa: p.paliersPa ? p.paliersPa.map(x => x.slice()) : undefined, ...(EX_POSTES.includes(p.id) ? { poste: 1 } : {}) }));
   const options = {}; Object.entries(EX_OPTIONS).forEach(([k, o]) => { options[k] = { ...o }; });
   return { source: 'exemple', maj: { j: -24 }, majLe: null, nbProduits: produits.length, margeCible: 25, majoration: 1.02,
-    familles: FAMILLES_METIER.map(f => f.slice()), durees: [12, 16, 20, 21, 22], regles: [], produits, options, location };
+    familles: famillesDe(produits), durees: [12, 16, 20, 21, 22], regles: [], produits, options, location };
 };
 
 // Lignes des tables (non supprimées) -> catalogue ; null s'il n'y a aucun produit actif (on garde alors l'exemple).
@@ -164,10 +169,13 @@ const construire = (t, { maintenant = new Date() } = {}) => {
   if (!prods.length) return null;
   const parId = new Map(prods.map(r => [String(r.id), r]));
   const ordre = r => { const o = num(attr(r).ordre); return o == null ? 1e9 : o; };
-  const tri = (a, b) => ordre(a) - ordre(b) || String(a.libelle).localeCompare(String(b.libelle), 'fr');
+  const tri = (a, b) => ordre(a) - ordre(b) || COLL.compare(String(a.libelle), String(b.libelle));
   const estOption = r => r.famille === 'option_copieur' || attr(r).option === true;
   const compat = (t.catalogue_compatibilites || []).filter(c => vivant(c) && parId.has(String(c.modele_id)) && parId.has(String(c.option_id)));
+  // Index par produit : des milliers de produits et d'options sans parcours répété.
+  const grouper = (l, cle) => { const m = new Map(); l.forEach(x => { const k = String(x[cle]); if (!m.has(k)) m.set(k, []); m.get(k).push(x); }); return m; };
   const paliers = (t.catalogue_paliers || []).filter(x => vivant(x) && parId.has(String(x.produit_id)) && num(x.qte_min) != null);
+  const compatPar = grouper(compat, 'modele_id'), paliersPar = grouper(paliers, 'produit_id');
   const optionDe = r => { const a = attr(r), per = PER[r.periodicite] || 'u';
     return { nom: String(r.libelle), pa: num(r.pa), pv: num(r.pv), ...(per !== 'u' ? { per } : {}), ...(a.groupe_exclusif ? { g: String(a.groupe_exclusif) } : {}) }; };
   const options = {};
@@ -181,11 +189,11 @@ const construire = (t, { maintenant = new Date() } = {}) => {
     const f = FAMILLES_METIER.some(x => x[0] === a.metier) ? a.metier : fam[0];
     const p = { id, f, g: String(a.groupe || fam[1]), nom: String(r.libelle), d: String(a.description || ''), pa: num(r.pa), pv: num(r.pv), per,
       fin: a.financable != null ? (a.financable ? 1 : 0) : (per === 'u' && fam[2] ? 1 : 0), famille: r.famille, reference: r.reference || null, marque: r.marque || null };
-    const mesOpts = compat.filter(c => String(c.modele_id) === id).map(c => ({ c, o: parId.get(String(c.option_id)) })).sort((x, y) => tri(x.o, y.o));
+    const mesOpts = (compatPar.get(id) || []).map(c => ({ c, o: parId.get(String(c.option_id)) })).sort((x, y) => tri(x.o, y.o));
     if (mesOpts.length) { p.opts = mesOpts.map(x => String(x.o.id)); p.optPrix = {}; mesOpts.forEach(x => { p.optPrix[String(x.o.id)] = { pa: num(x.c.pa), pv: num(x.c.pv) }; }); }
     const mins = [r.cout_page_min_nb, r.cout_page_min_couleur, r.pack_sav_min_trimestre, r.volume_min_trimestre_nb, r.volume_min_trimestre_couleur].map(num);
     if (r.famille === 'copieur' || a.copies || mins.some(v => v != null)) p.min = { nb: mins[0] || 0, coul: mins[1] || 0, sav: mins[2] || 0, engNb: mins[3] || 0, engCoul: mins[4] || 0 };
-    const pal = paliers.filter(x => String(x.produit_id) === id).sort((x, y) => num(x.qte_min) - num(y.qte_min));
+    const pal = (paliersPar.get(id) || []).slice().sort((x, y) => num(x.qte_min) - num(y.qte_min));
     const pv = pal.filter(x => num(x.pv) != null).map(x => [num(x.qte_min), num(x.pv)]), pa = pal.filter(x => num(x.pa) != null).map(x => [num(x.qte_min), num(x.pa)]);
     if (pa.length) { p.paliersPa = pa; p.pa = null; }
     if (pv.length) { p.paliers = pv; p.pv = null; }
@@ -209,7 +217,7 @@ const construire = (t, { maintenant = new Date() } = {}) => {
   const dates = [...prods, ...compat, ...paliers, ...(t.grilles_location || []).filter(vivant), ...tranches].map(r => r.updated_at).filter(Boolean).sort();
   const majLe = dates.length ? dates[dates.length - 1] : null, j = majLe ? O.joursEntre(majLe, maintenant) : 0;
   return { source: 'base', maj: { j: j || 0 }, majLe, nbProduits: produits.length, margeCible: 25, majoration: 1.02,
-    familles: FAMILLES_METIER.map(f => f.slice()), durees, regles, produits, options, location };
+    familles: famillesDe(produits), durees, regles, produits, options, location };
 };
 
 // ---------- window.CAT ----------

@@ -328,13 +328,25 @@ const majContrat = s => { syncContrat(s); const el = C.$('#aclignes'); if (el) e
 const redessiner = focusSel => { if (!C.$('#view #bilan')) return; const y = window.scrollY; C.render(); window.scrollTo(0, y); if (focusSel) { const f = C.$(focusSel); if (f) f.focus(); } };
 
 // ---------- Catalogue ----------
-const catListe = () => { const q = O.norm((S.catQ || '').trim()), f = S.catF || 'copieurs';
-  const l = CAT.produits.filter(p => q ? O.norm(p.nom + ' ' + p.d + ' ' + p.g).includes(q) : p.f === f);
-  const grp = [...new Set(l.map(p => p.g))];
-  return grp.map(g => `<h3>${esc(g)}</h3>${l.filter(p => p.g === g).map(p => { const n = (S.catAj || {})[p.id] || 0;
-    const prix = p.pa != null ? `<small>achat</small>${e2(p.pa)}` : p.paliersPa ? `<small>achat dès</small>${e2(p.paliersPa[p.paliersPa.length - 1][1])}` : p.paliers ? `<small>dès</small>${e2(p.paliers[p.paliers.length - 1][1])}` : `<small>tarif</small>${e2(p.pv || 0)}`;
-    return `<div class="catr"><div class="t"><b>${esc(p.nom)}</b><small>${esc(p.d)}</small></div><span class="catp">${prix}${p.per !== 'u' ? `<small>${perTxt(p)}</small>` : ''}</span><button class="btn sm ${n ? '' : 'pri'}" data-catadd="${esc(p.id)}">${n ? `${C.icon('check')}Ajouté${n > 1 ? ' ×' + n : ''}` : `${C.icon('ajout')}Ajouter`}</button></div>`; }).join('')}`).join('') || `<p class="empty">${q ? 'Aucun produit ne correspond.' : 'Aucun produit dans cette famille.'}</p>`; };
-const catalogue = () => { S.catAj = {}; C.modal(`<h2>Ajouter au devis</h2>${!C.estDemo() && CAT.source === 'exemple' ? '<p class="sub">Prix d\'exemple : les tarifs de l\'équipe n\'ont pas encore été importés.</p>' : ''}<div class="catbar"><span class="search-in">${C.icon('search')}<input type="search" id="catq" placeholder="P550, casque, fibre, Microsoft 365…" value="${esc(S.catQ || '')}" aria-label="Rechercher dans le catalogue" autocomplete="off"></span>
+// Catalogues constructeurs : des milliers de produits. Au-delà de 150 produits, une famille montre ses groupes repliés
+// (puces avec leur nombre) ; un groupe ouvert montre ses 40 premiers produits (« Afficher les N autres »).
+// Une recherche (nom, description, groupe ou référence) montre 120 résultats au plus.
+const CAT_MAX = 40, CAT_MAX_Q = 120, CAT_REPLI = 150, catTextes = new WeakMap();
+const catTexte = p => { let t = catTextes.get(p); if (t == null) { t = O.norm(`${p.nom} ${p.d} ${p.g} ${p.reference || ''}`); catTextes.set(p, t); } return t; };
+const catLigne = p => { const n = (S.catAj || {})[p.id] || 0;
+  const prix = p.pa != null ? `<small>achat</small>${e2(p.pa)}` : p.paliersPa ? `<small>achat dès</small>${e2(p.paliersPa[p.paliersPa.length - 1][1])}` : p.paliers ? `<small>dès</small>${e2(p.paliers[p.paliers.length - 1][1])}` : `<small>tarif</small>${e2(p.pv || 0)}`;
+  return `<div class="catr"><div class="t"><b>${esc(p.nom)}</b><small>${esc(p.d)}</small></div><span class="catp">${prix}${p.per !== 'u' ? `<small>${perTxt(p)}</small>` : ''}</span><button class="btn sm ${n ? '' : 'pri'}" data-catadd="${esc(p.id)}">${n ? `${C.icon('check')}Ajouté${n > 1 ? ' ×' + n : ''}` : `${C.icon('ajout')}Ajouter`}</button></div>`; };
+const catListe = () => { const q = O.norm((S.catQ || '').trim()), f = S.catF || 'copieurs', ouv = S.catOuv || {};
+  const l = CAT.produits.filter(p => q ? catTexte(p).includes(q) : p.f === f);
+  if (!l.length) return `<p class="empty">${q ? 'Aucun produit ne correspond.' : 'Aucun produit dans cette famille.'}</p>`;
+  const trop = q && l.length > CAT_MAX_Q, vus = trop ? l.slice(0, CAT_MAX_Q) : l, grp = new Map();
+  vus.forEach(p => { if (!grp.has(p.g)) grp.set(p.g, []); grp.get(p.g).push(p); });
+  const replie = !q && l.length > CAT_REPLI, fermes = replie ? [...grp].filter(([g]) => !ouv[g]) : [];
+  return (trop ? `<p class="sub">${l.length} produits trouvés : les ${CAT_MAX_Q} premiers sont affichés, précise ta recherche.</p>` : '')
+    + [...grp].filter(([g]) => !replie || ouv[g]).map(([g, lg]) => { const tout = q || ouv[g] === 'tout' || lg.length <= CAT_MAX + 5;
+      return `<h3>${esc(g)}${lg.length > 1 ? ` <small>${lg.length}</small>` : ''}</h3>${(tout ? lg : lg.slice(0, CAT_MAX)).map(catLigne).join('')}${tout ? '' : `<button class="btn sm" data-catplus="${esc(g)}" data-tout="1">${C.icon('ajout')}Afficher les ${lg.length - CAT_MAX} autres</button>`}`; }).join('')
+    + (fermes.length ? `<p class="sub">${l.length} produits : choisis un groupe ou cherche un nom, une référence.</p><div class="chips" role="group" aria-label="Groupes">${fermes.map(([g, lg]) => `<button class="chip" data-catplus="${esc(g)}">${esc(g)} <small>${lg.length}</small></button>`).join('')}</div>` : ''); };
+const catalogue = () => { S.catAj = {}; S.catOuv = {}; C.modal(`<h2>Ajouter au devis</h2>${!C.estDemo() && CAT.source === 'exemple' ? '<p class="sub">Prix d\'exemple : les tarifs de l\'équipe n\'ont pas encore été importés.</p>' : ''}<div class="catbar"><span class="search-in">${C.icon('search')}<input type="search" id="catq" placeholder="P550, casque, fibre, Microsoft 365…" value="${esc(S.catQ || '')}" aria-label="Rechercher dans le catalogue" autocomplete="off"></span>
   <div class="chips" role="group" aria-label="Familles">${CAT.familles.map(([k, l]) => `<button class="chip" data-catf="${esc(k)}" aria-pressed="${(S.catF || 'copieurs') === k && !S.catQ}">${esc(l)}</button>`).join('')}</div></div><div class="catlist" id="catlist">${catListe()}</div>
   <div class="acts end"><button class="btn pri" data-close>Terminé</button></div>`, true); };
 
@@ -558,6 +570,7 @@ document.addEventListener('click', e => {
   if (l && t.dataset.lo) { const o = t.dataset.lo, g = CAT.options[o].g; l.opts = l.opts.includes(o) ? l.opts.filter(x => x !== o) : [...l.opts.filter(x => !g || CAT.options[x].g !== g), o]; modifie(s); redessiner(`.ln[data-uid="${l.uid}"] [data-lo="${CSS.escape(o)}"]`); }
   if (l && t.hasAttribute('data-ldel')) { s.lignes = s.lignes.filter(x => x !== l); modifie(s); redessiner('#catalogue'); C.toast(P(l.ref).nom + ' retiré'); }
   if (t.id === 'catalogue') catalogue();
+  if (t.dataset.catplus) { const el = C.$('#catlist'), y = el.scrollTop; (S.catOuv || (S.catOuv = {}))[t.dataset.catplus] = t.dataset.tout ? 'tout' : 'ouvert'; el.innerHTML = catListe(); el.scrollTop = y; }
   if (t.dataset.catf) { S.catF = t.dataset.catf; S.catQ = ''; C.$('#catq').value = ''; document.querySelectorAll('[data-catf]').forEach(b => b.setAttribute('aria-pressed', b.dataset.catf === S.catF)); C.$('#catlist').innerHTML = catListe(); }
   if (t.dataset.catadd) { const p = P(t.dataset.catadd), ex = s.lignes.find(x => x.ref === p.id && !p.opts); if (ex) ex.q++; else s.lignes.push(ligne(p.id)); s.retirees = []; S.catAj[p.id] = (S.catAj[p.id] || 0) + 1; C.$('#catlist').innerHTML = catListe(); const b = C.$(`[data-catadd="${CSS.escape(p.id)}"]`); if (b) b.focus(); modifie(s); redessinerFond(); }
   if (t.dataset.finmode) { s.fin.mode = t.dataset.finmode; modifie(s); redessiner(`[data-finmode="${s.fin.mode}"]`); }

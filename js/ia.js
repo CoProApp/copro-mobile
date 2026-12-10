@@ -139,6 +139,59 @@ const PAR_MOIS = dict({ mois: 1, trimestre: 3, semestre: 6, annee: 12 });
 const enVigueur = (l, j) => l.actif !== false && (!l.valide_du || String(l.valide_du) <= j) && (!l.valide_au || String(l.valide_au) >= j);
 const volumesDe = v => { if (!v || typeof v !== 'object') return null; const n = nb(v.noir ?? v.nb ?? v.pages_noir), c = nb(v.couleur ?? v.coul ?? v.pages_couleur); return n == null && c == null ? null : { noir: n || 0, couleur: c || 0 }; };
 
+// ---------- Actions : outils qui écrivent dans Co'Pro ----------
+// Chaque action est notée sur le poste (réglage local « ia_actions », par appel d'outil) avec de quoi l'annuler.
+// Les lignes créées ont un identifiant tiré de l'appel d'outil : une demande rejouée ne crée pas de doublon.
+const ACTIONS = new Set(['creer_tournee', 'planifier_rdv', 'creer_relance', 'noter_echange', 'ajouter_contact', 'modifier_compte']);
+const JOUR = /^\d{4}-\d{2}-\d{2}$/, HEURE = /^([01]?\d|2[0-3]):[0-5]\d$/, DATE_HEURE = /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/;
+const TYPES_ECHANGE = dict({ appel: 'Appel', email: 'E-mail', rdv: 'Rendez-vous', visite: 'Visite', salon: 'Salon', courrier: 'Courrier', note: 'Note' });
+const CHAMPS_COMPTE = ['adresse', 'code_postal', 'ville', 'telephone', 'email', 'site_web', 'horaires'];
+const LIB_CHAMPS = dict({ adresse: 'adresse', code_postal: 'code postal', ville: 'ville', telephone: 'téléphone', email: 'e-mail', site_web: 'site web', horaires: 'horaires', notes: 'notes' });
+const minutesDe = h => { const m = /^(\d{1,2}):(\d{2})/.exec(String(h || '')); return m ? +m[1] * 60 + +m[2] : null; };
+const frJour = iso => { const d = O.lireDate(iso); return d ? d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) : String(iso || ''); };
+const frDateHeure = d => `${frJour(d)} à ${d.getHours()}h${String(d.getMinutes()).padStart(2, '0')}`;
+let geoTest = null;
+// Adresse postale -> meilleur résultat de l'API Adresse ({ label, adresse, cp, ville, lat, lon }), ou null.
+const situer = async t => {
+  try {
+    const r = geoTest ? await geoTest(t) : window.Adresses && navigator.onLine !== false ? await window.Adresses.chercher(String(t), { limite: 1 }) : [];
+    const g = Array.isArray(r) ? r[0] : null;
+    return g && g.lat != null && !(g.score != null && g.score < 0.4) ? g : null;
+  } catch (e) { return null; }
+};
+const situerCompte = async a => {
+  try { if (geoTest) return (await geoTest([a.adresse, a.cp, a.ville].filter(Boolean).join(' ')))[0] || null; return window.Adresses && navigator.onLine !== false ? await window.Adresses.geocoder(a) : null; } catch (e) { return null; }
+};
+const idAction = async (appel, quoi) => {
+  if (!appel || !(window.crypto && crypto.subtle)) return O.uuid();
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`copro-ia:${appel}:${quoi}`))).slice(0, 16);
+  h[6] = (h[6] & 0x0f) | 0x40; h[8] = (h[8] & 0x3f) | 0x80;
+  const x = [...h].map(b => b.toString(16).padStart(2, '0')).join('');
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
+};
+const journal = () => { const j = St() && St().pret ? St().local.lire('ia_actions') : null; return j && typeof j === 'object' && !Array.isArray(j) ? j : {}; };
+const noterAction = async (appel, a) => {
+  if (!appel || !St() || !St().pret) return;
+  const j = journal(); j[appel] = { ...a, le: O.maintenantISO() };
+  const cles = Object.keys(j).sort((x, y) => String(j[y].le).localeCompare(String(j[x].le)));
+  cles.slice(150).forEach(k => { delete j[k]; });
+  await St().local.ecrire('ia_actions', j);
+};
+const garderResultat = async (appel, t) => { const j = journal(); if (!j[appel]) return; j[appel] = { ...j[appel], resultat: t }; await St().local.ecrire('ia_actions', j); };
+// État d'une action pour l'écran : 'faite', 'annulee', ou null (faite sur un autre poste).
+const etatAction = appel => { const a = journal()[appel]; return a ? (a.annulee ? 'annulee' : 'faite') : null; };
+async function annulerAction(appel) {
+  const j = journal(), a = j[appel];
+  if (!a) throw new Error("Action faite sur un autre poste : annule-la depuis l'écran concerné.");
+  if (a.annulee) return false;
+  if (a.genre === 'tournee') await C.tournee.restaurer(a.date, a.avant);
+  else if (a.genre === 'creation') { const l = St().ligne(a.table, a.id); if (l && !l.deleted_at) await St().supprimer(a.table, a.id); }
+  else if (a.genre === 'modification') await St().enregistrer(a.table, { id: a.id, ...a.avant });
+  j[appel] = { ...a, annulee: O.maintenantISO() };
+  await St().local.ecrire('ia_actions', j);
+  return true;
+}
+
 const OUTILS = {
   chercher_comptes(e) {
     const q = normNom(e.texte), chiffres = String(e.texte || '').replace(/\s+/g, '');
@@ -340,6 +393,121 @@ const OUTILS = {
     if (e.type === 'email_relance' && k && !k.email) avertissements.push("Le contact n'a pas d'adresse e-mail dans Co'Pro.");
     return sansVide({ document_id: ctx.id || null, statut: "Document affiché au commercial pour relecture, modification et export. Rien n'est envoyé.", type: e.type, titre: e.titre,
       compte: c ? c.nom : null, destinataire: k ? nomContact(k) : null, avertissements });
+  },
+
+  // ---------- Actions dans Co'Pro : écritures avec les droits du commercial, annulables depuis la conversation ----------
+  lire_tournee(e) {
+    if (!C.tournee) return { erreur: "L'écran Tournée n'est pas disponible." };
+    const date = e.date || C.tournee.prochaine();
+    if (!JOUR.test(date)) return { erreur: 'Date attendue au format AAAA-MM-JJ.' };
+    return C.tournee.apercu(date);
+  },
+
+  async creer_tournee(e, ctx) {
+    if (!C.tournee) return { erreur: "L'écran Tournée n'est pas disponible." };
+    if (!JOUR.test(e.date || '')) return { erreur: 'Date attendue au format AAAA-MM-JJ.' };
+    if (e.date < O.jourISO()) return { erreur: "Date passée : une tournée se prépare pour aujourd'hui ou un jour à venir." };
+    const ignores = [], avertissements = [], arrets = [];
+    for (const a of Array.isArray(e.arrets) ? e.arrets : []) {
+      const plus = { heure: HEURE.test(a.heure || '') ? a.heure : null, duree: a.duree_minutes, note: a.note };
+      if (a.compte_id) {
+        const c = ligne('comptes', a.compte_id);
+        if (!c) { ignores.push({ compte_id: a.compte_id, raison: 'Compte introuvable dans le portefeuille.' }); continue; }
+        if (c.ne_pas_contacter && c.statut !== 'client') { ignores.push({ nom: c.nom, raison: 'Compte marqué « ne pas contacter » : pas de visite de prospection.' }); continue; }
+        arrets.push({ compte_id: String(c.id), ...plus });
+      } else if (a.adresse) {
+        const g = await situer(a.adresse);
+        if (!g) avertissements.push(`« ${coupe(a.adresse, 120)} » : adresse non trouvée, arrêt ajouté sans position GPS.`);
+        arrets.push({ lieu: { nom: coupe(a.nom || a.adresse, 120), adresse: g ? g.adresse : coupe(a.adresse, 200), cp: g ? g.cp : null, ville: g ? g.ville : null, lat: g ? g.lat : null, lon: g ? g.lon : null }, ...plus });
+      } else ignores.push({ raison: 'Arrêt sans compte ni adresse.' });
+    }
+    if (!arrets.length) return { erreur: `Aucun arrêt utilisable${ignores.length ? ' : ' + ignores.map(x => `${x.nom || x.compte_id || 'arrêt'} (${x.raison})`).join(' ; ') : '.'}` };
+    const lieuDe = async (v, quoi) => {
+      if (v == null || v === '') return undefined;
+      const k = O.norm(v);
+      if (k === 'agence' || k === 'domicile') {
+        const p = window.D && window.D[k];
+        if (!p || p.lat == null) avertissements.push(k === 'agence' ? "Adresse de l'agence non réglée (Administration) : distances et heures approximatives." : 'Domicile non réglé (Mon compte) : distances et heures approximatives.');
+        return k;
+      }
+      const g = await situer(v);
+      if (!g) { avertissements.push(`${quoi} « ${coupe(v, 120)} » introuvable : départ de l'agence.`); return 'agence'; }
+      return { nom: g.label || v, adresse: g.adresse, cp: g.cp, ville: g.ville, lat: g.lat, lon: g.lon };
+    };
+    const depart = await lieuDe(e.depart, 'Départ'), arrivee = await lieuDe(e.retour, 'Retour'), h = HEURE.test(e.heure_depart || '') ? minutesDe(e.heure_depart) : null;
+    const r = await C.tournee.remplir(e.date, { depart, arrivee, heure: h, arrets, remplacer: !!e.remplacer });
+    await noterAction(ctx.id, { genre: 'tournee', date: e.date, avant: r.avant });
+    return sansVide({ action: 'tournee', fait: true, date: e.date, resume: `Tournée du ${frJour(e.date)} enregistrée : ${r.apres.resume.charAt(0).toLowerCase()}${r.apres.resume.slice(1)}.`,
+      tournee: r.apres, ignores, avertissements, annulable: true,
+      note: "Heures d'arrivée estimées par Co'Pro (trajets et durées de visite) : les annoncer plutôt que des heures fixes. Le commercial voit et annule la tournée depuis la conversation." });
+  },
+
+  async planifier_rdv(e, ctx) {
+    const c = ligne('comptes', e.compte_id); if (!c) return { erreur: 'Compte introuvable dans le portefeuille.' };
+    const k = e.contact_id ? ligne('contacts', e.contact_id) : null;
+    if (e.contact_id && (!k || String(k.compte_id) !== String(c.id))) return { erreur: "Ce contact n'appartient pas au compte : choisir un contact lu avec lire_compte." };
+    const d = DATE_HEURE.test(e.debut || '') ? O.lireDate(e.debut) : null;
+    if (!d) return { erreur: 'Début attendu au format AAAA-MM-JJTHH:MM (heure de Paris).' };
+    if (d.getTime() < Date.now() - 864e5) return { erreur: 'Date passée : un rendez-vous se planifie pour plus tard.' };
+    const id = await idAction(ctx.id, 'rdv');
+    await St().enregistrer('rdv', sansVide({ id, compte_id: String(c.id), contact_id: k ? String(k.id) : null, debut: d.toISOString(), duree_minutes: Math.round(nb(e.duree_minutes) || 60),
+      objet: coupe(e.objet, 300), lieu: coupe(e.lieu, 300), statut: 'prevu' }));
+    await noterAction(ctx.id, { genre: 'creation', table: 'rdv', id, compte_id: String(c.id) });
+    return sansVide({ action: 'rdv', fait: true, id, compte_id: String(c.id), resume: `Rendez-vous le ${frDateHeure(d)} : ${c.nom}${k ? ', avec ' + nomContact(k) : ''}${e.objet ? ` (${coupe(e.objet, 80)})` : ''}.`,
+      avertissements: c.ne_pas_contacter && c.statut !== 'client' ? ['Compte marqué « ne pas contacter » : à garder seulement si le rendez-vous a été demandé par le client.'] : null, annulable: true });
+  },
+
+  async creer_relance(e, ctx) {
+    const c = ligne('comptes', e.compte_id); if (!c) return { erreur: 'Compte introuvable dans le portefeuille.' };
+    if (!JOUR.test(e.echeance || '')) return { erreur: 'Échéance attendue au format AAAA-MM-JJ.' };
+    const motif = String(e.motif || '').trim().slice(0, 500); if (!motif) return { erreur: 'Motif de la relance manquant.' };
+    const id = await idAction(ctx.id, 'relance');
+    await St().enregistrer('relances', { id, compte_id: String(c.id), echeance: e.echeance, motif });
+    await noterAction(ctx.id, { genre: 'creation', table: 'relances', id, compte_id: String(c.id) });
+    return { action: 'relance', fait: true, id, compte_id: String(c.id), resume: `Relance le ${frDate(e.echeance)} : ${c.nom}, ${coupe(motif, 120)}`, annulable: true };
+  },
+
+  async noter_echange(e, ctx) {
+    const c = ligne('comptes', e.compte_id); if (!c) return { erreur: 'Compte introuvable dans le portefeuille.' };
+    const k = e.contact_id ? ligne('contacts', e.contact_id) : null;
+    if (e.contact_id && (!k || String(k.compte_id) !== String(c.id))) return { erreur: "Ce contact n'appartient pas au compte." };
+    const texte = String(e.texte || '').trim(); if (!texte) return { erreur: "Texte de l'échange manquant." };
+    const quand = e.date ? O.lireDate(e.date) : new Date(); if (!quand) return { erreur: 'Date attendue au format AAAA-MM-JJ ou AAAA-MM-JJTHH:MM.' };
+    const id = await idAction(ctx.id, 'echange');
+    await St().enregistrer('interactions', sansVide({ id, compte_id: String(c.id), contact_id: k ? String(k.id) : null, type: e.type, date_interaction: quand.toISOString(), texte: texte.slice(0, 5000) }));
+    await noterAction(ctx.id, { genre: 'creation', table: 'interactions', id, compte_id: String(c.id) });
+    return { action: 'echange', fait: true, id, compte_id: String(c.id), resume: `Échange ajouté à la fiche ${c.nom} (${(TYPES_ECHANGE[e.type] || 'note').toLowerCase()}).`, annulable: true };
+  },
+
+  async ajouter_contact(e, ctx) {
+    const c = ligne('comptes', e.compte_id); if (!c) return { erreur: 'Compte introuvable dans le portefeuille.' };
+    const nom = String(e.nom || '').trim(); if (!nom) return { erreur: 'Nom du contact manquant.' };
+    const meme = duCompte('contacts', c.id).find(k => O.norm(k.nom) === O.norm(nom) && O.norm(k.prenom || '') === O.norm(e.prenom || ''));
+    if (meme) return { erreur: `${nomContact(meme)} existe déjà sur la fiche ${c.nom} (contact_id ${meme.id}).` };
+    const id = await idAction(ctx.id, 'contact');
+    await St().enregistrer('contacts', sansVide({ id, compte_id: String(c.id), civilite: e.civilite, prenom: coupe(e.prenom, 80), nom: nom.slice(0, 120), fonction: coupe(e.fonction, 120),
+      telephone: coupe(e.telephone, 40), mobile: coupe(e.mobile, 40), email: coupe(e.email, 200), principal: e.principal === true ? true : null, source: 'Assistant' }));
+    await noterAction(ctx.id, { genre: 'creation', table: 'contacts', id, compte_id: String(c.id) });
+    return { action: 'contact', fait: true, id, compte_id: String(c.id), resume: `Contact ajouté sur la fiche ${c.nom} : ${nomContact({ civilite: e.civilite, prenom: e.prenom, nom, fonction: e.fonction })}.`, annulable: true };
+  },
+
+  async modifier_compte(e, ctx) {
+    const c = ligne('comptes', e.compte_id); if (!c) return { erreur: 'Compte introuvable dans le portefeuille.' };
+    if (!(C.isAdmin && C.isAdmin()) && String(c.owner || '') !== String(utilisateur() || (C.S && C.S.as) || '')) return { erreur: "Seuls le commercial du compte et l'administrateur peuvent modifier cette fiche." };
+    const maj = {}, avant = {};
+    CHAMPS_COMPTE.forEach(k => { if (e[k] != null && String(e[k]).trim() !== String(c[k] || '')) { maj[k] = String(e[k]).trim().slice(0, 300); avant[k] = c[k] == null ? null : c[k]; } });
+    if (e.note_a_ajouter) { const n = `${frDate(O.jourISO())} (assistant) : ${String(e.note_a_ajouter).trim().slice(0, 2000)}`; maj.notes = c.notes ? `${c.notes}\n\n${n}` : n; avant.notes = c.notes == null ? null : c.notes; }
+    if (!Object.keys(maj).length) return { erreur: 'Rien à changer : les valeurs données sont déjà sur la fiche.' };
+    const avertissements = [];
+    if ('adresse' in maj || 'code_postal' in maj || 'ville' in maj) {
+      const g = await situerCompte({ adresse: maj.adresse ?? c.adresse, cp: maj.code_postal ?? c.code_postal, ville: maj.ville ?? c.ville });
+      ['lat', 'lon'].forEach(k => { avant[k] = c[k] == null ? null : c[k]; maj[k] = g ? g[k] : null; });
+      if (!g) avertissements.push('Nouvelle adresse non localisée : à corriger dans la fiche pour la tournée.');
+    }
+    await St().enregistrer('comptes', { id: String(c.id), ...maj });
+    await noterAction(ctx.id, { genre: 'modification', table: 'comptes', id: String(c.id), avant, compte_id: String(c.id) });
+    const champs = Object.keys(maj).filter(k => k !== 'lat' && k !== 'lon').map(k => LIB_CHAMPS[k] || k);
+    return sansVide({ action: 'compte', fait: true, compte_id: String(c.id), resume: `Fiche ${c.nom} mise à jour : ${champs.join(', ')}.`, avertissements, annulable: true });
   }
 };
 
@@ -347,10 +515,15 @@ async function executerOutil(nom, entree, ctx = {}) {
   try {
     const f = Object.prototype.hasOwnProperty.call(OUTILS, nom) ? OUTILS[nom] : null;
     if (!f) return { contenu: `Outil inconnu : ${nom}`, erreur: true };
+    // Action déjà faite pour cet appel (demande rejouée) : même réponse, rien de refait ; annulée : on ne la refait pas.
+    const deja = ACTIONS.has(nom) && ctx.id ? journal()[ctx.id] : null;
+    if (deja && deja.annulee) return { contenu: "Action déjà faite puis annulée par le commercial : ne pas la refaire sans qu'il le redemande.", erreur: true };
+    if (deja && deja.resultat) return { contenu: deja.resultat, erreur: false };
     const r = await f(entree && typeof entree === 'object' ? entree : {}, ctx);
     if (r && r.erreur) return { contenu: String(r.erreur), erreur: true };
     let t = JSON.stringify(r);
     if (t.length > MAX_RESULTAT) t = JSON.stringify({ tronque: true, note: 'Résultat trop long : demander moins de parties ou une recherche plus précise.', debut: t.slice(0, MAX_RESULTAT / 2) });
+    if (ACTIONS.has(nom) && ctx.id && r && r.fait) await garderResultat(ctx.id, t.length <= 8000 ? t : JSON.stringify(sansVide({ action: r.action, fait: true, date: r.date, compte_id: r.compte_id, resume: r.resume, annulable: true })));
     return { contenu: t, erreur: false };
   } catch (e) { console.error(e); return { contenu: `Erreur de l'application pendant l'outil ${nom} : ${e.message}`, erreur: true }; }
 }
@@ -498,7 +671,7 @@ async function tour(id, contenu, { surEvenement, signal } = {}) {
     } else if (!peutReprendre(id)) return { arret: 'erreur', code: 'rien', message: 'Rien à reprendre : pose une nouvelle question.' };
     let suites = 0, outils = 0;
     for (;;) {
-      const corps = { mode: 'assistant', messages: msgs };
+      const corps = { mode: 'assistant', messages: msgs, actions: true };
       if (msgs.length > MAX_MESSAGES || JSON.stringify(corps).length > MAX_CORPS) return { arret: 'erreur', code: 'trop_long', message: MESSAGES.trop_long, reprise: null };
       let fin;
       try { fin = await appeler(corps, evt, signal); } catch (e) {
@@ -740,6 +913,9 @@ const detailOutil = (nom, e) => {
     case 'lire_compte': { const c = ligne('comptes', e.compte_id); return c ? c.nom : ''; }
     case 'lire_simulation': { const x = ligne('simulations', e.simulation_id); return x ? x.titre || 'simulation enregistrée' : ''; }
     case 'calculer_offre': return METIERS[e.metier] || '';
+    case 'lire_tournee': return e.date ? frJour(e.date) : '';
+    case 'creer_tournee': return e.date ? `${frJour(e.date)}, ${Array.isArray(e.arrets) ? e.arrets.length : 0} arrêt${Array.isArray(e.arrets) && e.arrets.length > 1 ? 's' : ''}` : '';
+    case 'planifier_rdv': case 'creer_relance': case 'noter_echange': case 'ajouter_contact': case 'modifier_compte': { const c = ligne('comptes', e.compte_id); return c ? c.nom : ''; }
     case 'creer_document': return s(e.titre) || TYPES_DOC[e.type] || '';
     case 'fiche_entreprise': return s(e.recherche);
     case 'annonces_bodacc': case 'marches_publics': return [s(e.siren), s(e.mot_cle)].filter(Boolean).join(', ');
@@ -756,9 +932,18 @@ const docDe = b => {
   const id = v => (typeof v === 'string' ? v : null);
   return { id: String(b.id), type: e.type, titre: ch(e.titre, 200) || TYPES_DOC[e.type], compte_id: id(e.compte_id), contact_id: id(e.contact_id), simulation_id: id(e.simulation_id), sections };
 };
+// Action faite (résultat d'un outil d'action) -> carte de la conversation : { id, nom, genre, resume, date, compte_id, avertissements }.
+const actionDe = (b, contenu) => {
+  let r = null;
+  try { const t = typeof contenu === 'string' ? contenu : Array.isArray(contenu) ? contenu.map(x => (x && typeof x.text === 'string' ? x.text : '')).join('') : ''; r = JSON.parse(t); } catch (e) { r = null; }
+  if (!r || typeof r !== 'object' || !r.fait) return null;
+  const ch = (v, n) => (typeof v === 'string' ? v.slice(0, n) : null), l = v => (Array.isArray(v) ? v : []);
+  return { id: String(b.id), nom: b.name, genre: ch(r.action, 20), resume: ch(r.resume, 400) || 'Action faite.', date: JOUR.test(r.date || '') ? r.date : null,
+    compte_id: ch(r.compte_id, 40), avertissements: [...l(r.avertissements), ...l(r.ignores).map(x => x && `${x.nom || 'Arrêt'} non ajouté : ${x.raison || ''}`)].filter(x => typeof x === 'string').slice(0, 8).map(x => x.slice(0, 300)) };
+};
 function tours(msgs) {
-  const res = new Map(), out = [];
-  (msgs || []).forEach(m => { if (m && m.role === 'user') blocsDe(m).forEach(b => { if (b.type === 'tool_result') res.set(b.tool_use_id, !!b.is_error); }); });
+  const res = new Map(), contenus = new Map(), out = [];
+  (msgs || []).forEach(m => { if (m && m.role === 'user') blocsDe(m).forEach(b => { if (b.type === 'tool_result') { res.set(b.tool_use_id, !!b.is_error); contenus.set(b.tool_use_id, b.content); } }); });
   let ia = null, texte = null;
   (msgs || []).forEach((m, rang) => {
     if (!m || m.role === 'system') return;
@@ -776,6 +961,7 @@ function tours(msgs) {
         const etat = res.has(b.id) ? (res.get(b.id) ? 'erreur' : 'ok') : 'attente';
         ia.etapes.push({ nom: b.name, detail: detailOutil(b.name, b.input), etat });
         if (b.name === 'creer_document' && etat === 'ok') { const d = docDe(b); if (d) { ia.parts.push({ type: 'document', doc: d }); texte = null; } }
+        if (ACTIONS.has(b.name) && etat === 'ok') { const a = actionDe(b, contenus.get(b.id)); if (a) { ia.parts.push({ type: 'action', action: a }); texte = null; } }
       } else if (b.type === 'server_tool_use') ia.etapes.push({ nom: b.name || 'web_search', detail: detailOutil(b.name || 'web_search', b.input), etat: 'ok' });
       else if (/_tool_result$/.test(b.type || '') && b.type !== 'tool_result') {
         const d = ia.etapes[ia.etapes.length - 1];
@@ -908,10 +1094,10 @@ C.ia = {
   analyser, enCours: id => analyses.has(String(id)), rendreAnalyse,
   conversations, creer, renommer, supprimer, charger, messages, envoyer, reprendre, peutReprendre: id => peutReprendre(id),
   joindre, oublierPieces, lienPiece, nbPieces, PJ_PAR_CONV,
-  tours, markdown, sources: sourcesHTML,
+  tours, markdown, sources: sourcesHTML, annulerAction, etatAction,
   documents, document: documentDe, modifierDocument, rendreDocument, texteDocument, exporter,
   consommation: () => (conso ? { ...conso } : null),
   // Pour les tests (tests-assistant.js) : faux serveur, base locale, outils, rendu Word.
-  _tests: { transport(f) { transport = f || transportServeur; }, base(b) { baseTest = b || null; oublier(); }, outil: executerOutil, docx, blocsMd, mdDocument }
+  _tests: { transport(f) { transport = f || transportServeur; }, geo(f) { geoTest = f || null; }, base(b) { baseTest = b || null; oublier(); }, outil: executerOutil, docx, blocsMd, mdDocument }
 };
 }

@@ -31,3 +31,6 @@
 .regle .imp-sir-acts{grid-column:2/-1;justify-self:start;display:flex;gap:6px}
 @media (min-width:900px){.regle .imp-sir-acts{grid-column:auto;justify-self:end}}
 .btn.imp-danger{background:var(--bad);border-color:var(--bad);color:#fff}
+/* Note d'un arrêt (préparée par l'assistant ou saisie) : sous le nom, sur toute la largeur. */
+.vline .t .tr-note{display:block;flex-basis:100%;margin-top:4px;font-size:13.5px;line-height:1.4;color:var(--ink2);white-space:pre-line}
+.vline .t .tr-note b{color:var(--ink);font-weight:600}

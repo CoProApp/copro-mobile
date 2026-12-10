@@ -195,7 +195,8 @@ const majComposer = () => { const f = C.$('#askform'); if (!f) return; const v =
 // ---------- Avec les vraies données : l'assistant de Copro.ia (fonction serveur « assistant ») ----------
 // Pièces jointes (PDF, photos) : déposées dans le stockage privé dès le choix (Copro.ia.joindre), citées dans le message.
 const O = window.Outils;
-const OUTILS_IA = { chercher_comptes: ['search', 'Tes comptes'], lire_compte: ['portefeuille', 'Compte'], lire_simulation: ['simulateur', 'Simulation'],
+const OUTILS_IA = { lire_tournee: ['tournee', 'Tournée'], creer_tournee: ['tournee', 'Tournée préparée'], planifier_rdv: ['cal', 'Rendez-vous'], creer_relance: ['refresh', 'Relance'],
+  noter_echange: ['fiche', 'Échange noté'], ajouter_contact: ['user', 'Contact ajouté'], modifier_compte: ['portefeuille', 'Fiche modifiée'], chercher_comptes: ['search', 'Tes comptes'], lire_compte: ['portefeuille', 'Compte'], lire_simulation: ['simulateur', 'Simulation'],
   calculer_offre: ['euro', "Calcul de l'offre"], creer_document: ['doc', 'Document'], fiche_entreprise: ['entreprise', 'Annuaire des entreprises'],
   annonces_bodacc: ['globe', 'BODACC'], marches_publics: ['radar', 'Marchés publics'], annuaire_mairie: ['mairie', "Annuaire de l'administration"],
   population_commune: ['mairie', 'Données de la commune'], web_search: ['search', 'Recherche web'], web_fetch: ['globe', 'Page web'] };
@@ -290,19 +291,42 @@ const tourHTML = (m, i) => {
   const enc = !!m.encours, note = enc && P.live ? P.live.note || (!m.parts.length && !m.etapes.length ? 'Réflexion en cours…' : '') : '';
   return `<div class="msg ia${enc ? ' encours' : ''}" id="m${i}"${enc ? ' aria-busy="true"' : ''}><span class="ia-av" aria-hidden="true">${C.icon('assistant')}</span><div class="body">${m.etapes.length ? traceProd(m.etapes, enc) : ''}
     ${m.reflexion ? `<details class="iarefl"><summary>Réflexion</summary><p>${esc(m.reflexion)}</p></details>` : ''}
-    ${m.parts.map(p => (p.type === 'document' ? `<div class="blk">${docCarteProd(p.doc)}</div>` : `<div class="blk iamd">${C.ia.markdown(p.texte, m.sources)}</div>`)).join('')}
+    ${m.parts.map(p => (p.type === 'document' ? `<div class="blk">${docCarteProd(p.doc)}</div>` : p.type === 'action' ? `<div class="blk">${actionCarte(p.action)}</div>` : `<div class="blk iamd">${C.ia.markdown(p.texte, m.sources)}</div>`)).join('')}
     ${note ? `<p class="iaattente">${esc(note)}</p>` : ''}${m.sources && m.sources.length ? C.ia.sources(m.sources) : ''}${m.repli ? '<p class="sub">Réponse du modèle de secours.</p>' : ''}
     ${enc ? `<div class="acts"><button class="btn sm" id="iastop">${C.icon('x')}Arrêter</button></div>` : ''}</div></div>`; };
 const issueHTML = () => { const r = P.issue; if (!r || P.live) return '';
   const warn = ['interrompu', 'delai', 'max_tokens', 'refus'].includes(r.arret);
   const btn = r.reprise === 'reessayer' ? `<button class="btn sm" id="iaretry">${C.icon('refresh')}${r.arret === 'delai' ? 'Continuer' : 'Réessayer'}</button>` : r.reprise === 'suite' ? `<button class="btn sm" id="iasuite">${C.icon('fleche')}Demander la suite</button>` : '';
   return `<div class="alerte ${warn ? 'warn' : 'bad'} iaissue" role="alert">${C.icon('alerte')}<div><span>${esc(r.message || 'Erreur inattendue.')}</span>${btn ? `<div class="acts">${btn}</div>` : ''}</div></div>`; };
+// Action faite par l'assistant (tournée, rendez-vous, relance, échange, contact, fiche) : ce qui a été fait, l'ouvrir, l'annuler.
+const ACTION_IC = { tournee: ['tournee', 'Tournée'], rdv: ['cal', 'Rendez-vous'], relance: ['refresh', 'Relance'], echange: ['fiche', 'Échange noté'], contact: ['user', 'Contact'], compte: ['portefeuille', 'Fiche du compte'] };
+const actionCarte = a => {
+  const e = C.ia.etatAction(a.id), [ic, lib] = ACTION_IC[a.genre] || ['check', 'Action'], annulee = e === 'annulee';
+  const ouvrir = a.genre === 'tournee' && a.date ? `<button class="btn sm" data-iatour="${esc(a.date)}">Ouvrir la tournée</button>` : a.compte_id && C.compte(a.compte_id) ? `<button class="btn sm" data-compte="${esc(a.compte_id)}">Ouvrir la fiche</button>` : '';
+  return `<div class="iaact${annulee ? ' annulee' : ''}"><span class="iaact-ic" aria-hidden="true">${C.icon(annulee ? 'x' : ic)}</span><div class="t"><b>${esc(lib)}${annulee ? ' : annulé' : ''}</b><small>${esc(a.resume)}</small>
+    ${!annulee && a.avertissements.length ? `<ul class="iaact-av">${a.avertissements.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}</div>
+    <div class="acts">${annulee ? '' : ouvrir}${e === 'faite' ? `<button class="btn sm ghost" data-iaannule="${esc(a.id)}">Annuler</button>` : ''}</div></div>`; };
+const annulerActionProd = async (id, btn) => {
+  if (btn) btn.disabled = true;
+  try { const ok = await C.ia.annulerAction(id); C.toast(ok ? 'Action annulée' : 'Déjà annulée'); rendreEcran(); }
+  catch (e) { if (btn) btn.disabled = false; C.toast(e.message); } };
+// Historique à droite (grand écran) : les conversations du poste, relues après chaque affichage. Renommer et supprimer : fenêtre « Conversations ».
+const histHTML = () => { const l = P.convs || [], on = c => !!P.conv && P.conv.id === c.id;
+  return `<aside class="as-hist" id="iahist" aria-label="Historique des conversations"><div class="bandh"><h2>Historique</h2><button class="btn sm" data-ianouv>${C.icon('ajout')}Nouvelle</button></div>
+    ${l.length ? `<ul class="iaconvs">${l.slice(0, 80).map(c => `<li${on(c) ? ' class="on"' : ''}><button class="iaconv-o" data-iaouvre="${esc(c.id)}"${on(c) ? ' aria-current="true"' : ''}><b>${esc(c.titre)}</b><small>${esc(quand(c.maj_le))}</small></button></li>`).join('')}</ul>
+    <button class="btn sm ghost as-gerer" data-iaconvl>Renommer ou supprimer</button>` : '<p class="empty">Tes conversations apparaîtront ici.</p>'}</aside>`; };
+const avecHist = h => `<div class="as-grid">${h}${histHTML()}</div>`;
+let histEnCours = null;
+const majHist = () => { if (histEnCours || !C.ia || !C.ia.actif()) return;
+  histEnCours = C.ia.conversations().then(l => { const avant = JSON.stringify(P.convs || null); P.convs = l; const el = C.$('#iahist'); if (el && JSON.stringify(l) !== avant) el.outerHTML = histHTML(); })
+    .catch(() => null).finally(() => { histEnCours = null; }); };
 const rendreProd = () => {
   verifierUtilisateur();
   if (!C.ia || !C.ia.actif()) return `<div class="head"><div><h1>Assistant</h1></div></div><section class="card"><p class="empty">L'assistant démarre avec tes données : patiente un instant.</p></section>`;
-  if (!P.conv) return `<div class="as vide">${accueilProd()}${composerProd()}<p class="sr" id="askstatus" aria-live="polite"></p></div>`;
-  return `<div class="as"><div class="head as-head"><div><h1>${esc(P.conv.titre)}</h1>${quotaHTML()}</div><div class="acts"><button class="btn" id="iaconvs">${C.icon('fiche')}Conversations</button><button class="btn" id="iaconvnew">${C.icon('ajout')}Nouvelle conversation</button></div></div>
-    <div class="thread" id="iafil">${toursAffiches().map(tourHTML).join('')}</div>${issueHTML()}${composerProd()}<p class="sr" id="askstatus" aria-live="polite"></p></div>`; };
+  setTimeout(majHist, 0);
+  if (!P.conv) return avecHist(`<div class="as vide">${accueilProd()}${composerProd()}<p class="sr" id="askstatus" aria-live="polite"></p></div>`);
+  return avecHist(`<div class="as"><div class="head as-head"><div><h1>${esc(P.conv.titre)}</h1>${quotaHTML()}</div><div class="acts"><button class="btn" id="iaconvs">${C.icon('fiche')}Conversations</button><button class="btn" id="iaconvnew">${C.icon('ajout')}Nouvelle conversation</button></div></div>
+    <div class="thread" id="iafil">${toursAffiches().map(tourHTML).join('')}</div>${issueHTML()}${composerProd()}<p class="sr" id="askstatus" aria-live="polite"></p></div>`); };
 // Pendant la réponse, seul le dernier message change (au plus une fois par image).
 let image = 0;
 const majFil = () => { image = 0; const el = C.$('#iafil'); if (!el) return;
@@ -478,6 +502,8 @@ document.addEventListener('click', e => {
   const t = e.target.closest('button,a'); if (!t) return;
   const d = t.dataset;
   if (d.iap !== undefined) { const s = P.sugg[+d.iap]; if (s) envoyerProd(s[3]); }
+  else if (d.iatour) { if (C.tournee) C.tournee.ouvrirJour(d.iatour); }
+  else if (d.iaannule) annulerActionProd(d.iaannule, t);
   else if (t.id === 'iastop' || t.id === 'iastop2') arreter();
   else if (t.id === 'iaretry') reprendreProd();
   else if (t.id === 'iasuite') envoyerProd("Continue ta réponse là où elle s'est arrêtée.");

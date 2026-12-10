@@ -1,4 +1,4 @@
-// Lecture des fichiers Excel (.xlsx) et CSV, et écriture de classeurs .xlsx simples, sans dépendance.
+// Lecture des fichiers Excel (.xlsx, .xlsb) et CSV, et écriture de classeurs .xlsx simples, sans dépendance.
 // .xlsx : archive zip lue par son répertoire central, décompression par DecompressionStream('deflate-raw'),
 // XML lu par DOMParser. Textes partagés et en ligne, nombres, dates (numéros de série -> AAAA-MM-JJ).
 // .csv : séparateur « ; », « , » ou tabulation, guillemets, UTF-8 avec ou sans BOM, sinon Windows-1252.
@@ -110,6 +110,62 @@ async function lireXlsx(b) {
   return { feuilles };
 }
 
+// ---------- .xlsb (classeur binaire, enregistrements BIFF12) ----------
+// Lu : noms et ordre des feuilles (workbook.bin), textes partagés (sharedStrings.bin), cellules des feuilles :
+// textes, nombres (réels et RK), booléens, résultats de formules. Les dates restent des numéros de série.
+const utf16 = new TextDecoder('utf-16le');
+function* enregistrements(b) {
+  let o = 0;
+  while (o < b.length) {
+    let t = b[o++]; if (t & 0x80) t = (t & 0x7f) | ((b[o++] & 0x7f) << 7);
+    let n = 0;
+    for (let k = 0, d = 0; k < 4; k++, d += 7) { const x = b[o++]; n |= (x & 0x7f) << d; if (!(x & 0x80)) break; }
+    if (o + n > b.length) return;
+    yield [t, o, n]; o += n;
+  }
+}
+// Chaîne « XLWideString » : longueur sur 4 octets, puis UTF-16. -> [texte, position suivante]
+const chaine = (b, o) => { const n = u32(b, o); if (n === 0xffffffff) return ['', o + 4]; return [utf16.decode(b.subarray(o + 4, o + 4 + 2 * n)), o + 4 + 2 * n]; };
+const reel = (b, o) => new DataView(b.buffer, b.byteOffset + o, 8).getFloat64(0, true);
+const rk = v => { let x; if (v & 2) x = (v | 0) >> 2; else { const d = new DataView(new ArrayBuffer(8)); d.setUint32(4, v & 0xfffffffc, true); x = d.getFloat64(0, true); } return v & 1 ? x / 100 : x; };
+async function lireXlsb(b) {
+  const fichiers = repertoire(b);
+  const brut = async chemin => { const f = fichiers.get(chemin); return f ? extraire(b, f) : null; };
+  const wb = await brut('xl/workbook.bin');
+  if (!wb) throw erreur("Ce fichier n'est pas un classeur Excel binaire (.xlsb) lisible.");
+  const rels = await brut('xl/_rels/workbook.bin.rels'), liens = xml(rels ? utf8.decode(rels) : '<Relationships/>');
+  const cibles = new Map(tous(liens, 'Relationship').map(r => [attr(r, 'Id'), attr(r, 'Target')]));
+  const ordre = [];
+  for (const [t, o] of enregistrements(wb)) if (t === 156) { const [id, p] = chaine(wb, o + 8), [nom] = chaine(wb, p); ordre.push([nom, id]); }
+  const ss = await brut('xl/sharedStrings.bin'), partages = [];
+  if (ss) for (const [t, o] of enregistrements(ss)) if (t === 19) partages.push(chaine(ss, o + 1)[0]);
+  const feuilles = [];
+  for (const [nom, id] of ordre) {
+    const cible = cibles.get(id); if (!cible) continue;
+    const contenu = await brut(cible.startsWith('/') ? cible.slice(1) : 'xl/' + cible.replace(/^\.\//, '')); if (!contenu) continue;
+    const lignes = []; let r = -1, ligne = null, j = -1;
+    for (const [t, o] of enregistrements(contenu)) {
+      if (t === 0) { r = u32(contenu, o); ligne = lignes[r] = lignes[r] || []; j = -1; continue; }
+      if (!ligne || t < 1 || t > 18) continue;
+      const court = t >= 12; j = court ? j + 1 : u32(contenu, o);
+      const v = o + (court ? 4 : 8), genre = court ? t - 11 : t;
+      let val;
+      if (genre === 2) val = rk(u32(contenu, v));
+      else if (genre === 5 || genre === 9) val = reel(contenu, v);
+      else if (genre === 6 || genre === 8) val = chaine(contenu, v)[0];
+      else if (genre === 7) val = partages[u32(contenu, v)] ?? '';
+      else if (genre === 4 || genre === 10) val = contenu[v] === 1;
+      else continue; // vide ou erreur
+      while (ligne.length < j) ligne.push('');
+      ligne[j] = val;
+    }
+    for (let i = 0; i < lignes.length; i++) if (!lignes[i]) lignes[i] = [];
+    while (lignes.length && !lignes[lignes.length - 1].some(x => x !== '' && x !== null)) lignes.pop();
+    feuilles.push({ nom, lignes });
+  }
+  return { feuilles };
+}
+
 // ---------- CSV ----------
 function decoder(b) {
   if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return utf8.decode(b.subarray(3));
@@ -142,6 +198,7 @@ async function lire(octets, nomFichier = '') {
   const ext = (String(nomFichier).toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1] || '';
   if (ext === 'xls') throw erreur('Ancien format Excel (.xls) : enregistre le fichier en .xlsx ou en .csv depuis Excel.');
   const zip = b[0] === 0x50 && b[1] === 0x4b;
+  if (ext === 'xlsb') { if (!zip) throw erreur("Ce fichier n'est pas un classeur Excel binaire (.xlsb) lisible."); return lireXlsb(b); }
   if (ext === 'xlsx' || ext === 'xlsm' || (!ext && zip)) return lireXlsx(b);
   if (ext === 'csv' || ext === 'txt' || !ext) return { feuilles: [{ nom: String(nomFichier).replace(/\.[^.]*$/, '') || 'CSV', lignes: lireCsv(b) }] };
   throw erreur(`Format « .${ext} » non pris en charge : choisis un fichier .xlsx ou .csv.`);
@@ -152,7 +209,7 @@ const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n+
 const crc32 = b => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
 const zip = fichiers => {
   const enc = new TextEncoder(), parts = [], centre = []; let off = 0;
-  fichiers.forEach(([nom, contenu]) => { const n = enc.encode(nom), d = enc.encode(contenu), crc = crc32(d);
+  fichiers.forEach(([nom, contenu]) => { const n = enc.encode(nom), d = typeof contenu === 'string' ? enc.encode(contenu) : contenu, crc = crc32(d);
     const h = new Uint8Array(30 + n.length), v = new DataView(h.buffer);
     v.setUint32(0, 0x04034b50, true); v.setUint16(4, 20, true); v.setUint16(6, 0x0800, true); v.setUint32(14, crc, true); v.setUint32(18, d.length, true); v.setUint32(22, d.length, true); v.setUint16(26, n.length, true); h.set(n, 30);
     const c = new Uint8Array(46 + n.length), w = new DataView(c.buffer);
@@ -173,5 +230,5 @@ const classeurXlsx = feuilles => zip([
   ['xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${feuilles.map((f, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}</Relationships>`],
   ...feuilles.map((f, i) => [`xl/worksheets/sheet${i + 1}.xml`, feuilleXml(f[1])])
 ]);
-window.Xlsx = { lire, ecrire: classeurXlsx, _csv: lireCsv, _dateISO: dateISO };
+window.Xlsx = { lire, ecrire: classeurXlsx, _csv: lireCsv, _dateISO: dateISO, _zip: zip };
 }

@@ -129,7 +129,7 @@ function lignes() {
   t.profils = EQUIPE.map(u => ({ ...base, id: u.id, email: u.email, nom_complet: u.nom, role: u.role, statut: u.statut, secteur: u.secteur, quota_ia_mensuel_usd: null, valide_par: null, valide_le: null }));
   t.parametres = [
     { ...base, deleted_at: null, cle: 'agence', valeur: { nom: 'Agence', adresse: "Zone d'activités du Pré-Fleuri", cp: '', ville: '', lat: lat(360), lon: lon(470) }, description: "Point de départ des tournées" },
-    { ...base, deleted_at: null, cle: 'page_tournee_url', valeur: 'https://fakegod1803.github.io/copro-tournee/', description: 'Page publique de la tournée pour Waze' }
+    { ...base, deleted_at: null, cle: 'page_tournee_url', valeur: 'https://coproapp.github.io/copro-tournee/', description: 'Page publique de la tournée pour Waze' }
   ];
   let nc = 0, nk = 0, ni = 0;
   COMPTES.forEach(c => {

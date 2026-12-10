@@ -16,7 +16,7 @@ const ROLES = { admin: 'Admin', commercial: 'Commercial' };
 const STATUTS_PROFIL = { actif: 'actif', en_attente: 'en attente', suspendu: 'bloqué' };
 const SOURCES_MARCHE = { boamp: 'BOAMP', decp: 'DECP', profil_acheteur: "Profil d'acheteur", autre: 'Autre' };
 const JOURS = { dim: 0, lun: 1, mar: 2, mer: 3, jeu: 4, ven: 5, sam: 6 };
-const PAGE_TOURNEE = 'https://fakegod1803.github.io/copro-tournee/';
+const PAGE_TOURNEE = 'https://coproapp.github.io/copro-tournee/';
 
 const num = v => (v === null || v === undefined || v === '' || !isFinite(+v) ? null : +v);
 const temps = s => { const d = O.lireDate(s); return d ? d.getTime() : 0; };

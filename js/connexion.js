@@ -245,7 +245,7 @@ const formulaireMfa = (facteurId, intro) => {
 // ---------- Ordinateur : ouvrir son compte sur le téléphone ----------
 // Le serveur (fonction « jumelage ») donne un code à usage unique valable 10 minutes ; le QR code mène à la
 // version téléphone avec ce code après le #. Le téléphone l'échange contre sa propre session.
-const URL_MOBILE = 'https://fakegod1803.github.io/copro-mobile/';
+const URL_MOBILE = 'https://coproapp.github.io/copro-mobile/';
 let minuteurJumelage = null;
 const resteJumelage = fin => {
   const el = C.$('#jum-reste'), boite = C.$('#jumelage');

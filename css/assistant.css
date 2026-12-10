@@ -65,3 +65,32 @@
 .ia-rendu .ia-q :is(ol,ul){margin:0;padding-left:22px}
 .ia-rendu a.src-k{color:var(--brand-t);text-decoration:none;cursor:pointer}
 .ia-rendu .isig span{color:var(--ink2)}
+
+/* Historique des conversations, à droite sur grand écran (en dessous : bouton « Conversations ») */
+.as-grid{display:grid;grid-template-columns:minmax(0,1fr) 288px;gap:28px;align-items:start}
+.as-grid>.as{width:100%}
+.as-hist{position:sticky;top:76px;display:grid;gap:4px;max-height:calc(100vh - 96px);max-height:calc(100dvh - 96px);overflow:auto;padding:14px 12px 12px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+.as-hist .bandh{margin:0 4px 4px}
+.as-hist h2{font-size:15px}
+.as-hist .iaconvs{margin:0}
+.as-hist .iaconvs li{min-height:0;padding:1px 0;border-top:0}
+.as-hist .iaconv-o{padding:8px 10px}
+.as-hist .iaconvs li.on .iaconv-o{background:var(--hover)}
+.as-hist .as-gerer{justify-self:start;margin:6px 4px 0}
+.as-hist .empty{margin:8px 4px}
+.as-grid #iaconvs{display:none}
+@media (max-width:1100px){
+  .as-grid{display:block}
+  .as-hist{display:none}
+  .as-grid #iaconvs{display:inline-flex}
+}
+
+/* Action faite par l'assistant dans Co'Pro (annulable) */
+.iaact{display:flex;align-items:flex-start;gap:12px;padding:12px 14px;border:1px solid var(--line);border-left:3px solid var(--ok);border-radius:12px;background:var(--surface)}
+.iaact.annulee{border-left-color:var(--line);opacity:.75}
+.iaact-ic{display:grid;flex:none;place-items:center;width:34px;height:34px;border-radius:10px;background:var(--hover);color:var(--brand-t)}
+.iaact .t{display:grid;flex:1;gap:3px;min-width:0}
+.iaact .t small{color:var(--ink2);font-size:14px;line-height:1.45}
+.iaact-av{margin:4px 0 0;padding-left:18px;color:var(--ink2);font-size:13px}
+.iaact .acts{flex:none;flex-wrap:wrap;justify-content:flex-end;margin:0}
+@media (max-width:700px){.iaact{flex-wrap:wrap}.iaact .acts{flex-basis:100%;justify-content:flex-start}}
