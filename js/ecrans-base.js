@@ -370,7 +370,21 @@ const semaine = () => { const a = C.activiteDe(), l = [['Rendez-vous', a.rdv], [
   return `<div class="bandh"><h2>Cette semaine</h2><span class="sub">8 semaines</span></div>
   ${l.map(([lab, v]) => `<div class="wk"><span>${lab}</span><b>${v[7].toLocaleString('fr-FR')}</b>${C.spark(v, 96, 28)}</div>`).join('')}`; };
 
+// Compte réel sans aucune donnée : pas de tableau de bord vide, la première étape est l'import.
+// Tant que la première synchronisation n'a pas répondu, on attend (des données arrivent peut-être).
+const premiereEtape = () => {
+  const e = C.etat();
+  C.attenteDonnees = !e.derniereSynchro && e.enLigne !== false;
+  if (C.attenteDonnees) return `<div class="head" data-ecran="accueil"><div><h1>Bienvenue</h1><p>Récupération de tes données…</p></div></div>
+    <section class="card"><p class="empty">Co'Pro télécharge les données de ton équipe : un instant.</p></section>`;
+  return `<div class="head" data-ecran="accueil"><div><h1>Bienvenue dans Co'Pro</h1><p>Aucune donnée pour le moment : on commence par ton fichier.</p></div></div>
+    <section class="card premiere"><span class="pe-num" aria-hidden="true">1</span><div><h2>Importe tes données</h2>
+      <p>Ton fichier Excel (.xlsx) ou CSV : mairies, entreprises, contacts, contrats en cours. Co'Pro reconnaît les colonnes, écarte les doublons et les entreprises fermées, puis remplit ton portefeuille. Ton tableau de bord s'affiche dès que l'import est fait.</p>
+      <div class="acts"><button class="btn pri" data-go="import">${C.icon('import')}Importer mon fichier</button></div></div></section>`;
+};
 C.screens.accueil = { render() {
+  if (!C.estDemo() && !D.comptes.length) return premiereEtape();
+  C.attenteDonnees = false;
   T.noterFocus('accueil');
   const mes = C.mesComptes(), rel = D.relances.filter(r => mes.some(c => c.id === r.compte)), retard = rel.filter(r => (r.quand.j || 0) < 0).length;
   return `<div class="head" data-ecran="accueil"><div><h1>${cap(C.fjour(new Date()))}</h1><p>${resumeJour()}${retard ? `, ${retard} relance${retard > 1 ? 's' : ''} en retard` : ''}</p></div>
@@ -383,7 +397,7 @@ C.screens.accueil = { render() {
     <section class="card span2">${signaux()}</section>
     <section class="card">${semaine()}</section>
   </div>`;
-}, after() { C.fig('fig-horizon', drawHorizon); T.rendreFocus('accueil'); } };
+}, after() { if (C.estDemo() || D.comptes.length) { C.fig('fig-horizon', drawHorizon); T.rendreFocus('accueil'); } } };
 
 // ---------- Portefeuille ----------
 // Pour chaque métier : équipé par nous, chez un concurrent (échéance connue) ou à découvrir.

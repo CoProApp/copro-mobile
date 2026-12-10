@@ -83,8 +83,10 @@ async function semerDemo() {
 // ---------- File d'envoi ----------
 // Une modification encore en attente pour la même ligne (ni partie, ni refusée) absorbe la nouvelle.
 async function mettreEnFile(entree) {
-  const prec = [...file].reverse().find(e => e.table === entree.table && e.ligne_id === entree.ligne_id);
-  if (prec && entree.operation === 'update' && !prec.enCours && !refusee(prec)) {
+  // Une modification rejoint la dernière entrée de sa ligne (création comprise) si elle n'est pas partie.
+  let prec = null;
+  if (entree.operation === 'update') for (let i = file.length - 1; i >= 0; i--) { const e = file[i]; if (e.table === entree.table && e.ligne_id === entree.ligne_id) { prec = e; break; } }
+  if (prec && !prec.enCours && !refusee(prec)) {
     prec.donnees = { ...prec.donnees, ...entree.donnees };
     await base.outboxModifier(prec);
     return prec;
@@ -116,17 +118,61 @@ async function envoyerUne(e) {
   throw new Supa.ErreurSupa(400, 'operation', `Opération « ${e.operation} » non prise en charge`);
 }
 
+// Réponse du serveur reçue pour une entrée : retirée de la file, version du serveur dans le cache,
+// plus les modifications locales encore en attente pour cette ligne.
+async function recues(t, paires) {
+  const faites = new Set(paires.map(([e]) => e));
+  paires.forEach(([e]) => { e.partie = true; });
+  file = file.filter(x => !faites.has(x));
+  await base.outboxSupprimer(paires.map(([e]) => e.id));
+  const ids = new Set(paires.filter(([, rep]) => rep).map(([e]) => e.ligne_id)), restes = new Map();
+  if (ids.size) file.forEach(x => { if (x.table === t && ids.has(x.ligne_id)) (restes.get(x.ligne_id) || restes.set(x.ligne_id, []).get(x.ligne_id)).push(x); });
+  const lignes = paires.filter(([, rep]) => rep).map(([e, rep]) => {
+    const l = { ...rep };
+    (restes.get(e.ligne_id) || []).forEach(x => Object.assign(l, x.donnees));
+    return l;
+  });
+  if (lignes.length) {
+    await ecrireCache(t, lignes);
+    emettre('change', { table: t, ids: paires.filter(([, rep]) => rep).map(([e]) => e.ligne_id), origine: 'serveur' });
+  }
+}
+
 // Envoi dans l'ordre. Refus : les entrées suivantes de la même ligne attendent, les autres continuent.
 // Coupure : arrêt (l'erreur remonte), rien n'est perdu.
+// Insertions consécutives d'une même table : un lot (une requête, LOT lignes au plus). Si le lot est refusé
+// ou n'arrive pas, chacune de ses lignes repart seule, avec la gestion habituelle (409, refus, coupure).
+const LOT = 200;
 async function envoyer() {
-  const bloquees = new Set();
+  const bloquees = new Set(), seules = new Set();
   etatS.envoi = true; emettreEtat();
   try {
     for (const e of [...file]) {
-      if (!file.includes(e)) continue;
+      if (e.partie || !file.includes(e)) continue;
       const k = e.table + '|' + e.ligne_id;
       if (bloquees.has(k)) continue;
       if (refusee(e)) { bloquees.add(k); continue; }
+      if (e.operation === 'insert' && !seules.has(e) && typeof window.Supa.insererLot === 'function') {
+        const lot = [e];
+        for (let j = file.indexOf(e) + 1; j < file.length && lot.length < LOT; j++) {
+          const x = file[j];
+          if (x.table !== e.table || x.operation !== 'insert' || x.enCours || refusee(x) || seules.has(x) || bloquees.has(x.table + '|' + x.ligne_id)) break;
+          lot.push(x);
+        }
+        if (lot.length > 1) {
+          lot.forEach(x => { x.enCours = true; });
+          let reps = null;
+          try { reps = await window.Supa.insererLot(e.table, lot.map(x => x.donnees)); } catch (err) { reps = null; }
+          lot.forEach(x => { x.enCours = false; });
+          if (reps) {
+            const c = cleDe(e.table), par = new Map(reps.map(r => [String(r && r[c]), r]));
+            await recues(e.table, lot.map(x => [x, par.get(String(x.ligne_id)) || null]));
+            emettreEtat();
+            continue;
+          }
+          lot.forEach(x => seules.add(x));
+        }
+      }
       e.enCours = true;
       let rep;
       try { rep = await envoyerUne(e); } catch (err) {
@@ -138,15 +184,7 @@ async function envoyer() {
         continue;
       }
       e.enCours = false;
-      file = file.filter(x => x !== e);
-      await base.outboxSupprimer([e.id]);
-      if (rep) {
-        // Version du serveur, plus les modifications locales encore en attente pour cette ligne.
-        const l = { ...rep };
-        file.filter(x => x.table === e.table && x.ligne_id === e.ligne_id).forEach(x => Object.assign(l, x.donnees));
-        await ecrireCache(e.table, [l]);
-        emettre('change', { table: e.table, ids: [e.ligne_id], origine: 'serveur' });
-      }
+      await recues(e.table, [[e, rep]]);
       emettreEtat();
     }
   } finally { etatS.envoi = false; }
@@ -185,28 +223,30 @@ async function recevoirTable(t) {
   return recues;
 }
 
-// Ménage : les comptes qui ne sont plus visibles (réattribués) et leurs lignes sortent du cache.
-async function menage() {
-  const Supa = window.Supa, visibles = new Set();
+// Ménage (une fois par jour, et quand la portée change) : les lignes que le serveur n'a plus sortent du cache.
+// Effacées pour de bon, ou devenues invisibles (compte réattribué, droits changés : les lignes d'un compte suivent
+// ses règles). Une modification locale pas encore partie est gardée. Table refusée : son cache est laissé tel quel.
+async function clesServeur(t) {
+  const c = cleDe(t), vues = new Set();
   let apres = null;
   for (;;) {
-    const page = (await Supa.lire('comptes', `select=id&order=id.asc&limit=${PAGE}${apres ? '&id=gt.' + encodeURIComponent(apres) : ''}`)) || [];
-    page.forEach(r => visibles.add(String(r.id)));
-    if (page.length < PAGE) break;
-    apres = String(page[page.length - 1].id);
+    const page = (await window.Supa.lire(t, `select=${c}&order=${c}.asc&limit=${PAGE}${apres ? `&${c}=gt.${encodeURIComponent(apres)}` : ''}`)) || [];
+    page.forEach(r => vues.add(String(r[c])));
+    if (page.length < PAGE) return vues;
+    apres = String(page[page.length - 1][c]);
   }
-  let n = 0;
-  const retirer = async (t, garder) => {
-    const ids = [...table(t).entries()].filter(([id, l]) => !garder(l) && !enAttente(t, id)).map(([id]) => id);
+}
+async function menage() {
+  let n = 0, comptes = null;
+  for (const t of TABLES) {
+    if (!table(t).size) continue;
+    let vues;
+    try { vues = await clesServeur(t); } catch (err) { if (passagere(err)) throw err; continue; }
+    if (t === 'comptes') comptes = vues;
+    const enFile = new Set(file.filter(e => e.table === t).map(e => String(e.ligne_id)));
+    const hors = LIEES.includes(t) && comptes ? l => l.compte_id && !comptes.has(String(l.compte_id)) : () => false;
+    const ids = [...table(t).entries()].filter(([id, l]) => (!vues.has(id) || hors(l)) && !enFile.has(id)).map(([id]) => id);
     if (ids.length) { await retirerCache(t, ids); n += ids.length; }
-  };
-  await retirer('comptes', l => visibles.has(String(l.id)));
-  for (const t of LIEES) await retirer(t, l => (l.compte_id ? visibles.has(String(l.compte_id)) : true));
-  if (!adminEffectif() && utilisateur) {
-    const moi = utilisateur.id;
-    await retirer('profils', l => String(l.id) === moi);
-    await retirer('tournees', l => String(l.owner) === moi);
-    await retirer('analyses_ia', l => !!l.compte_id || String(l.created_by) === moi);
   }
   await localEcrire('menage_le', O.jourISO());
   if (n) emettre('change', { table: '*', ids: [], origine: 'serveur' });

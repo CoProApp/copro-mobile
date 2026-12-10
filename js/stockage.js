@@ -132,7 +132,7 @@ const memoire = ({ prefixe = 'copro:', persister = true, magasin = null } = {}) 
     async outboxTout() { return O.copie(outbox); },
     async outboxAjouter(e) { const id = ++seq; outbox.push({ id, table: e.table, operation: e.operation, ligne_id: e.ligne_id, donnees: O.copie(e.donnees), cree_le: O.maintenantISO(), tentatives: 0, erreur: null }); await await garderFile(); return id; },
     async outboxModifier(e) { const x = outbox.find(o => o.id === e.id); if (x) { x.donnees = O.copie(e.donnees); x.tentatives = e.tentatives || 0; x.erreur = O.copie(e.erreur) || null; await garderFile(); } },
-    async outboxSupprimer(ids) { outbox = outbox.filter(o => !ids.includes(o.id)); await garderFile(); },
+    async outboxSupprimer(ids) { const s = new Set(ids); outbox = outbox.filter(o => !s.has(o.id)); await garderFile(); },
     async outboxVider() { outbox = []; await garderFile(); },
     async curseurs() { return O.copie(curseurs); },
     async curseurEcrire(table, dernier, synchro) { curseurs[table] = { dernier, synchro }; await ecrire('curseurs', curseurs); },

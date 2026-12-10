@@ -207,6 +207,8 @@ const horsLigne = () => !!S.offline || navigator.onLine === false;
 const msgsConv = () => (P.conv ? C.ia.messages(P.conv.id) : []);
 const arreter = () => { if (P.ctrl) P.ctrl.abort(); };
 const fermerConv = () => { arreter(); Object.assign(P, { conv: null, live: null, ctrl: null, issue: null }); };
+// Données du poste effacées (ou démo remise à zéro) : la conversation affichée n'existe plus.
+if (window.Store) window.Store.on('change', d => { if (d && d.table === '*' && d.origine === 'local') fermerConv(); });
 const verifierUtilisateur = () => { const u = uid(); if (P.uid !== u) { fermerConv(); P.uid = u; P.brouillon = ''; } };
 const rendreEcran = () => { if (location.hash === '#assistant') C.render(); };
 const titreDe = v => { const t = v.replace(/\s+/g, ' ').trim(); return t.length > 60 ? t.slice(0, 58).replace(/\s+\S*$/, '') + '…' : t; };

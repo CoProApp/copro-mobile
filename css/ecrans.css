@@ -904,3 +904,9 @@ body:has(#modal:not([hidden]) .paper) #root,.toast,.tip{display:none!important}
 @keyframes pin{from{box-shadow:0 0 0 3px var(--surface),0 0 0 3px var(--pin)}to{box-shadow:0 0 0 3px var(--surface),0 0 0 12px transparent}}
 @keyframes spin{to{transform:rotate(360deg)}}
 }
+
+/* Première étape (compte réel sans aucune donnée) : l'import */
+.premiere{display:flex;gap:16px;align-items:flex-start;max-width:760px}
+.premiere .pe-num{flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:var(--brand);color:#fff;font-family:var(--disp);font-weight:700;font-size:18px}
+.premiere h2{margin:6px 0 8px}
+.premiere p{margin:0 0 14px;color:var(--ink2);max-width:62ch}

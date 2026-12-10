@@ -209,6 +209,7 @@ const menuHTML = me => {
     ${aal1 ? `<button class="btn" id="mfa">${C.icon('cadenas')}Double authentification</button>` : ''}
     ${!demo && !window.Natif.estMobile ? `<button class="btn" id="ouvrirtel">${C.icon('qr')}Ouvrir sur mon téléphone</button>` : ''}
     ${window.Maj ? window.Maj.menuHTML() : ''}
+    ${!demo ? `<button class="btn" id="effposte">${C.icon('refresh')}Effacer les données de ce poste</button>` : ''}
     <button class="btn" id="logout">${demo ? 'Quitter la démonstration' : 'Se déconnecter'}</button></div>`;
 };
 C.topbar = () => {
@@ -284,6 +285,7 @@ const surEtat = e => {
   etat = e; S.offline = e.enLigne === false; S.pending = e.enAttente || 0;
   C.majSync();
   if (S.logged && !!e.admin !== adminAvant) { adminAvant = !!e.admin; C.shell(); C.render(); }
+  else if (S.logged && C.attenteDonnees && (e.derniereSynchro || e.enLigne === false)) C.rafraichir(); // première synchronisation finie
 };
 let branche = false;
 // Appelé par connexion.js une fois le Store démarré pour cet utilisateur.
@@ -341,6 +343,14 @@ document.addEventListener('click', e => {
     else window.Connexion.deconnecter();
   }
   if (t.id === 'logoutok') window.Connexion.deconnecter();
+  if (t.id === 'effposte') {
+    S.menu = false; C.topbar();
+    const n = C.etat().enAttente || 0;
+    C.modal(`<h2>Effacer les données de ce poste ?</h2><p>Co'Pro efface sa copie locale (comptes, fiches, tournées, réglages de ce poste) et tes conversations avec l’assistant (gardées seulement ici), puis recharge depuis le serveur tout ce qui s'y trouve encore. Rien n'est effacé sur le serveur, et tu restes connecté.</p>
+      ${n ? `<div class="alerte warn">${C.icon('alerte')}<span>${n} modification${n > 1 ? 's' : ''} pas encore envoyée${n > 1 ? 's' : ''} ser${n > 1 ? 'ont perdues' : 'a perdue'}. Mieux vaut attendre le réseau.</span></div>` : ''}
+      <div class="acts"><button class="btn iadanger" id="effposteok">Effacer et recharger</button><button class="btn" data-close>Annuler</button></div>`);
+  }
+  if (t.id === 'effposteok') { t.disabled = true; Promise.resolve().then(() => St().effacer()).then(() => { C.close(); C.go('accueil'); C.toast('Données de ce poste effacées : rechargement depuis le serveur'); return St().synchroniser(); }, err => { t.disabled = false; C.toast(`Effacement impossible : ${err.message || err}`); }); }
   if (t.id === 'plus') C.modal(`<h2>Autres écrans</h2><nav class="links" aria-label="Autres écrans">${ROUTES.filter(r => !TABS.includes(r.id) && (!r.admin || C.isAdmin())).map(r => `<a href="#${r.id}">${C.icon(r.id)}<span>${r.l}</span></a>`).join('')}</nav>`);
   if (t.hasAttribute('data-close') || t.id === 'modal') C.close();
   if (t.dataset.go) { e.preventDefault(); C.go(t.dataset.go); }

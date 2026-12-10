@@ -204,6 +204,14 @@ const Supa = {
     const d = await requete(`/rest/v1/${table}`, { methode: 'POST', corps: ligne, entetes: { Prefer: 'return=representation' } });
     return Array.isArray(d) ? d[0] || null : d;
   },
+  // Plusieurs lignes en une requête (une seule instruction : tout passe ou rien). Les colonnes absentes
+  // d'une ligne prennent leur valeur par défaut (columns + missing=default), jamais null.
+  async insererLot(table, lignes) {
+    const cols = [...new Set(lignes.flatMap(l => Object.keys(l)))];
+    if (!cols.every(c => /^[a-z_][a-z0-9_]*$/.test(c))) throw new ErreurSupa(400, 'colonne', 'Nom de colonne invalide');
+    const d = await requete(`/rest/v1/${table}?columns=${cols.join(',')}`, { methode: 'POST', corps: lignes, entetes: { Prefer: 'return=representation,missing=default' } });
+    return Array.isArray(d) ? d : [];
+  },
   // Renvoie la ligne modifiée, ou null si aucune ligne ne correspond (absente ou invisible pour les règles RLS).
   async modifier(table, id, champs, colonneCle = 'id') {
     const d = await requete(`/rest/v1/${table}?${filtreCle(colonneCle, id)}`, { methode: 'PATCH', corps: champs, entetes: { Prefer: 'return=representation' } });

@@ -14,7 +14,7 @@ const enLigne = () => !S.offline && navigator.onLine !== false && C.etat().enLig
 const norm = O.norm;
 const cleNom = s => (C.terrain && C.terrain.normNom ? C.terrain.normNom(s) : norm(s).replace(/ /g, ''));
 const pret = () => !!(St() && St().pret);
-const DERNIER = 'import_dernier', GEO = 'import_geo', MODELE = 'import_modele', PAQUET = 25, MAX_LIGNES = 20000;
+const DERNIER = 'import_dernier', GEO = 'import_geo', MODELE = 'import_modele', PAQUET = 25, TRANCHE = 100, MAX_LIGNES = 20000;
 const CP = /^[0-9][0-9AB][0-9]{3}$/, NAF = /^(\d{2})\.?(\d{2})([A-Z])$/, EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 // ---------- Champs et colonnes ----------
@@ -420,18 +420,25 @@ const executer = async () => {
       res.equipe = pris.size; items = items.filter(it => !pris.has(it));
     }
     await st.local.ecrire(DERNIER, cree);
-    for (let k = 0; k < items.length; k++) {
-      const it = items[k];
-      try {
-        let id = it.existant;
-        if (!id) { id = O.uuid(); await st.enregistrer('comptes', { ...it.compte, id, owner, secteur: it.compte.secteur || secteur }); cree.comptes.push(id); if (it.revue) res.rev++; else res.comptes++; } else res.completes++;
-        for (const c of it.contacts) { const cid = O.uuid(); await st.enregistrer('contacts', { ...c, id: cid, compte_id: id }); cree.contacts.push(cid); res.contacts++; }
-        for (const c of it.contrats) { const cid = O.uuid(); await st.enregistrer('contrats', { ...c, id: cid, compte_id: id }); cree.contrats.push(cid); res.contrats++; }
-      } catch (err) { res.erreurs++; if (!res.erreur) res.erreur = err.message; console.error(err); }
-      if (k % PAQUET === PAQUET - 1 || k === items.length - 1) {
-        progres(10 + (k + 1) / items.length * 90, `Création des comptes : ${nf(k + 1)} sur ${nf(items.length)}`);
-        await st.local.ecrire(DERNIER, cree); await O.attendre(0);
+    // Par tranches : les comptes, puis leurs contacts, puis leurs contrats. Les insertions d'une même table se
+    // suivent dans la file d'envoi, qui les envoie par lots (une requête pour des dizaines de lignes).
+    const rate = err => { res.erreurs++; if (!res.erreur) res.erreur = err.message; console.error(err); };
+    for (let d = 0; d < items.length; d += TRANCHE) {
+      const tranche = items.slice(d, d + TRANCHE), ids = new Map();
+      for (const it of tranche) {
+        try {
+          let id = it.existant;
+          if (!id) { id = O.uuid(); await st.enregistrer('comptes', { ...it.compte, id, owner, secteur: it.compte.secteur || secteur }); cree.comptes.push(id); if (it.revue) res.rev++; else res.comptes++; } else res.completes++;
+          ids.set(it, id);
+        } catch (err) { rate(err); }
       }
+      for (const it of tranche) { const id = ids.get(it); if (!id) continue;
+        for (const c of it.contacts) { try { const cid = O.uuid(); await st.enregistrer('contacts', { ...c, id: cid, compte_id: id }); cree.contacts.push(cid); res.contacts++; } catch (err) { rate(err); } } }
+      for (const it of tranche) { const id = ids.get(it); if (!id) continue;
+        for (const c of it.contrats) { try { const cid = O.uuid(); await st.enregistrer('contrats', { ...c, id: cid, compte_id: id }); cree.contrats.push(cid); res.contrats++; } catch (err) { rate(err); } } }
+      const k = Math.min(items.length, d + TRANCHE);
+      progres(10 + k / items.length * 90, `Création des comptes : ${nf(k)} sur ${nf(items.length)}`);
+      await st.local.ecrire(DERNIER, cree); await O.attendre(0);
     }
   } finally { S.impEtat = 'fini'; f.res = res; }
   // Adresses à placer sur la carte (production) : liste gardée sur le poste pour reprendre après une coupure.
