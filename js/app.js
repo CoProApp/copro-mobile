@@ -31,6 +31,7 @@ const ICON = {
   assistant: 'M12 21l-3.1-3.6H7a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v5.4a4 4 0 0 1-4 4h-1.9zM8 9.5h8M8 13h5',
   pin: 'M12 21s-6-5.6-6-11a6 6 0 0 1 12 0c0 5.4-6 11-6 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
   tel: 'M5 4h3l1.5 4-2 1.2a11 11 0 0 0 5.3 5.3l1.2-2 4 1.5v3a2 2 0 0 1-2 2A15 15 0 0 1 3 6a2 2 0 0 1 2-2z',
+  phoning: 'M5 4h3l1.5 4-2 1.2a11 11 0 0 0 5.3 5.3l1.2-2 4 1.5v3a2 2 0 0 1-2 2A15 15 0 0 1 3 6a2 2 0 0 1 2-2zM14 3a7 7 0 0 1 7 7M14 6.5a3.5 3.5 0 0 1 3.5 3.5',
   nav: 'M3 11l18-8-8 18-2-8z',
   check: 'M5 12.5l4.5 4.5L19 7.5',
   fleche: 'M5 12h14M13 6l6 6-6 6',
@@ -70,6 +71,7 @@ const ICON = {
 const ROUTES = [
   { id: 'accueil', l: 'Ma journée', s: 'Journée', g: 'Terrain' }, { id: 'portefeuille', l: 'Portefeuille', s: 'Comptes', g: 'Terrain' },
   { id: 'fiche', l: 'Fiche de prospection', s: 'Fiche', g: 'Terrain' }, { id: 'tournee', l: 'Tournée', s: 'Tournée', g: 'Terrain' },
+  { id: 'phoning', l: 'Phoning', s: 'Phoning', g: 'Terrain' },
   { id: 'import', l: 'Import Excel', g: 'Terrain' },
   { id: 'contrats', l: 'Échéances', g: 'Anticiper' }, { id: 'radar', l: 'Marchés publics', g: 'Anticiper' },
   { id: 'pipeline', l: 'Pipeline', g: 'Piloter' }, { id: 'tableau', l: 'Tableau de bord', g: 'Piloter' }, { id: 'simulateur', l: 'Simulateur', g: 'Piloter' },
@@ -242,7 +244,7 @@ C.shell = () => {
 const bandeau = () => { const e = C.etat();
   if (C.estDemo() || !e.profil || e.profil.role !== 'admin' || e.aal === 'aal2') return '';
   return `<div class="bandeau" role="status">${C.icon('cadenas')}<span class="t">Valide ta double authentification pour retrouver les droits d'administrateur.</span><button class="btn sm pri" id="mfavalider">Valider</button></div>`; };
-const VIDE = { fiche: ['Fiche de prospection', 'La fiche se remplit pour un de tes comptes.'], simulateur: ['Simulateur', "Le simulateur chiffre une offre pour un de tes comptes."] };
+const VIDE = { fiche: ['Fiche de prospection', 'La fiche se remplit pour un de tes comptes.'], phoning: ['Phoning', "Tes sessions d'appels, pour enchaîner les prospects sans rappeler les mêmes."], simulateur: ['Simulateur', "Le simulateur chiffre une offre pour un de tes comptes."] };
 const ecranVide = id => `<div class="head"><div><h1>${VIDE[id][0]}</h1><p>${VIDE[id][1]}</p></div></div><section class="card"><p class="empty">Aucun compte pour le moment : importe ton fichier Excel ou attends la fin de la première synchronisation.</p><div class="acts"><button class="btn" data-go="import">${C.icon('import')}Importer un Excel</button></div></section>`;
 
 C.render = () => {
@@ -308,15 +310,38 @@ C.fermer = () => {
 // ---------- Événements ----------
 // Les formulaires ne partent jamais vers une adresse : chaque écran traite son envoi.
 document.addEventListener('submit', e => e.preventDefault());
-// Liens externes : https, tel: et mailto: seulement, ouverts par le système.
+// Liens externes : https, tel:, callto: et mailto: seulement, ouverts par le système.
 // Exception : le téléchargement préparé par Natif.enregistrerFichier dans le navigateur
 // (lien « download » vers un blob de cette page).
+// Numéros de téléphone : le clic part vers le logiciel d'appel choisi sur ce poste (réglage local
+// « telephonie ») : lien tel: (3CX pour Windows ou mobile, ou l'appli de téléphone), callto: (ancienne
+// application 3CX) ou client web 3CX ouvert sur le numéro (adresse https du serveur 3CX).
+const MODES_TEL = ['tel', 'callto', 'web'];
+C.telephonie = () => {
+  const t = (window.Store && window.Store.pret && window.Store.local.lire('telephonie')) || {};
+  return { mode: MODES_TEL.includes(t.mode) ? t.mode : 'tel', adresse: typeof t.adresse === 'string' && /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(t.adresse) ? t.adresse : '' };
+};
+C.adresse3cx = v => {
+  let s = String(v || '').trim(); if (!s) return '';
+  if (!/^[a-z]+:\/\//i.test(s)) s = 'https://' + s;
+  let u; try { u = new URL(s); } catch (e) { return null; }
+  return u.protocol === 'https:' && !u.username && !u.password && /^[a-z0-9.-]+$/i.test(u.hostname) && u.hostname.includes('.') ? u.origin : null;
+};
+C.lienAppel = h => {
+  const m = /^(?:tel|callto):(.*)$/i.exec(String(h || '')); if (!m) return h;
+  let n = m[1]; try { n = decodeURIComponent(n); } catch (e) { /* tel brut */ }
+  n = n.replace(/[^\d+]/g, ''); if (!/\d/.test(n)) return h;
+  const t = C.telephonie();
+  if (t.mode === 'callto') return 'callto:' + n;
+  if (t.mode === 'web' && t.adresse) return `${t.adresse}/webclient/#/call?phone=${encodeURIComponent(n)}`;
+  return 'tel:' + n;
+};
 document.addEventListener('click', e => {
   const a = e.target.closest && e.target.closest('a[href]'); if (!a) return;
   const h = a.getAttribute('href') || '';
   if (a.hasAttribute('download') && h.startsWith(`blob:${location.origin}/`)) return;
-  if (window.Natif.lienAutorise(h)) { e.preventDefault(); window.Natif.ouvrirLien(h).catch(err => C.toast(err.message)); }
-  else if (/^[a-z][a-z0-9+.-]*:/i.test(h)) { e.preventDefault(); C.toast('Lien refusé : seuls les liens https, tel: et mailto: sont ouverts'); }
+  if (window.Natif.lienAutorise(h)) { e.preventDefault(); window.Natif.ouvrirLien(C.lienAppel(h)).catch(err => C.toast(err.message)); }
+  else if (/^[a-z][a-z0-9+.-]*:/i.test(h)) { e.preventDefault(); C.toast('Lien refusé : seuls les liens https, tel:, callto: et mailto: sont ouverts'); }
 }, true);
 document.addEventListener('click', e => {
   if (S.menu && !e.target.closest('#menu,#me')) { S.menu = false; C.topbar(); }

@@ -41,14 +41,14 @@ const secret = {
   async effacer(cle) { verifier(cle); if (estTauri) return invoke('secret_delete', { cle }); try { stockageWeb().removeItem('copro:secret:' + cle); } catch (e) { /* rien */ } }
 };
 
-// Liens externes : https, tel: et mailto: seulement (même liste que les droits de l'appli).
-const lienAutorise = url => /^(https:\/\/|tel:|mailto:)/i.test(String(url || ''));
+// Liens externes : https, tel:, callto: (logiciel de téléphonie, 3CX par exemple) et mailto: seulement (même liste que les droits de l'appli).
+const lienAutorise = url => /^(https:\/\/|tel:|callto:|mailto:)/i.test(String(url || ''));
 const ouvrirLien = async url => {
-  if (!lienAutorise(url)) throw new Error('Lien refusé : https, tel: ou mailto: seulement');
+  if (!lienAutorise(url)) throw new Error('Lien refusé : https, tel:, callto: ou mailto: seulement');
   if (estTauri) return T.opener.openUrl(url);
   // Téléphone : appel et e-mail ouvrent directement le téléphone ou la messagerie (une fenêtre
   // vide resterait ouverte, ou l'appli installée la bloquerait).
-  if (estMobile && /^(tel|mailto):/i.test(url)) { location.href = url; return; }
+  if (estMobile && /^(tel|callto|mailto):/i.test(url)) { location.href = url; return; }
   window.open(url, '_blank', 'noopener');
 };
 
