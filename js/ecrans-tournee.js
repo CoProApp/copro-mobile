@@ -119,11 +119,16 @@ const arretsDe = t => t.arrets.map(a => {
   return { id: k, p, duree: num(a.duree) > 0 ? num(a.duree) : VISITE };
 });
 // Heures d'arrivée et distances ; un arrêt sans position GPS ne compte pas dans les distances.
+// Par la route quand l'itinéraire IGN de cet ordre est connu (distance et durée de chaque tronçon),
+// sinon estimées : à vol d'oiseau × 1,3, à 55 km/h.
 const plan = t => {
-  const dep = lieu(t.dep, t), fin = lieu(t.arr, t); let m = t.h, prev = dep;
-  const etapes = arretsDe(t).map(a => { const d = situe(a.p) ? km(prev, a.p) : 0; m += d / VITESSE * 60; const e = { ...a, d, arr: m }; m += a.duree; if (situe(a.p)) prev = a.p; return e; });
-  const retour = km(prev, fin);
-  return { dep, arrivee: fin, etapes, retour, fin: m + retour / VITESSE * 60, km: etapes.reduce((s, e) => s + e.d, 0) + retour };
+  const dep = lieu(t.dep, t), fin = lieu(t.arr, t), arrets = arretsDe(t);
+  const r = routeDe(dep, arrets.map(a => a.p), fin), legs = r && r.etat === 'ok' ? r.legs : null;
+  const jambe = (a, b) => { const l = legs && legs.get(C.geo(a) + '>' + C.geo(b)); if (l) return l; const d = km(a, b); return { km: d, min: d / VITESSE * 60 }; };
+  let m = t.h, prev = dep;
+  const etapes = arrets.map(a => { const j = situe(a.p) ? jambe(prev, a.p) : { km: 0, min: 0 }; m += j.min; const e = { ...a, d: j.km, arr: m }; m += a.duree; if (situe(a.p)) prev = a.p; return e; });
+  const ret = jambe(prev, fin);
+  return { dep, arrivee: fin, etapes, retour: ret.km, fin: m + ret.min, km: etapes.reduce((s, e) => s + e.d, 0) + ret.km, route: !!legs };
 };
 // Plus proche voisin depuis le départ, puis 2-opt. Le départ et l'arrivée ne bougent pas ; les arrêts sans position vont à la fin.
 const optimiser = t => {
@@ -149,7 +154,7 @@ const autour = t => {
 const finLigne = (t, p) => (t.arr === 'agence' ? "Retour à l'agence" : t.arr === 'domicile' ? 'Retour au domicile' : 'Arrivée : ' + nomLong(p.arrivee));
 const resume = (t, p) => { const n = p.etapes.length; if (!n) return 'Aucun arrêt pour le moment';
   const fin = t.arr === 'agence' ? `retour à l'agence vers ${hm(p.fin)}` : t.arr === 'domicile' ? `retour au domicile vers ${hm(p.fin)}` : `arrivée vers ${hm(p.fin)}`;
-  return `${n} visite${n > 1 ? 's' : ''}, ${Math.round(p.km)} km, ${fin}`; };
+  return `${n} visite${n > 1 ? 's' : ''}, ${Math.round(p.km)} km${p.route ? ' par la route' : ''}, ${fin}`; };
 const etiquettes = (e, jourD) => { const c = e.p.compte, o = c && c.ouv && c.ouv[jourD.getDay()];
   return c && c.ouv && !o ? `<span class="pill red">${C.icon('alerte')}fermé ce jour-là</span>`
     : o && (e.arr < o[0] || e.arr + e.duree > o[1]) ? `<span class="pill amb">${C.icon('alerte')}ouvert ${hm(o[0])}-${hm(o[1])}</span>` : ''; };
@@ -224,33 +229,134 @@ const liensMaps = (t, p) => {
   return parts;
 };
 
-// ---------- Carte schématique ----------
+// ---------- Carte : fond Plan IGN, itinéraire par la route ----------
+// Fond : tuiles Plan IGN v2 de la Géoplateforme (data.geopf.fr, licence ouverte, source IGN), projection Web Mercator.
+// Itinéraire : service d'itinéraire IGN (voiture, le plus rapide) pour l'ordre des arrêts, gardé en mémoire par ordre ;
+// ses tronçons donnent distances et heures (plan). Le domicile n'est jamais envoyé : le trajet depuis ou vers le
+// domicile reste estimé (pointillés). Hors connexion : tracé à vol d'oiseau sur le fond déjà en cache.
+const TUILE = 256, ZMIN = 5, ZMAX = 18;
+const tuile = (z, x, y) => `https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX=${z}&TILEROW=${y}&TILECOL=${x}&FORMAT=image/png`;
+const monde = (q, z) => { const n = TUILE * 2 ** z, la = Math.max(-85, Math.min(85, +q.lat)) * Math.PI / 180;
+  return [(+q.lon + 180) / 360 * n, (1 - Math.log(Math.tan(la) + 1 / Math.cos(la)) / Math.PI) / 2 * n]; };
+const mParPx = (lat, z) => 156543.03392 * Math.cos(lat * Math.PI / 180) / 2 ** z;
+
+const routes = new Map(); let attenteRoute = null;
+const pointsRoute = (dep, arrets, fin) => {
+  const l = [dep, ...arrets, fin].filter(situe);
+  if (l.length && l[0].genre === 'domicile') l.shift();
+  if (l.length && l[l.length - 1].genre === 'domicile') l.pop();
+  return l.filter((q, i) => !i || C.geo(q) !== C.geo(l[i - 1]));
+};
+const cleRoute = l => l.map(C.geo).join(';');
+const routeDe = (dep, arrets, fin) => { const l = pointsRoute(dep, arrets, fin); return l.length > 1 ? routes.get(cleRoute(l)) || null : null; };
+const demanderRoute = (dep, arrets, fin) => {
+  const l = pointsRoute(dep, arrets, fin), cle = cleRoute(l), r = routes.get(cle);
+  if (l.length < 2 || l.length > 27 || !enLigne() || (r && (r.etat !== 'erreur' || Date.now() - r.quand < 60000))) return;
+  if (attenteRoute && attenteRoute.cle === cle) return; // déjà prévu (l'écran se redessine souvent)
+  const go = window.fetch.bind(window); if (attenteRoute) clearTimeout(attenteRoute.minuteur);
+  attenteRoute = { cle, minuteur: setTimeout(() => {
+    attenteRoute = null;
+    routes.set(cle, { etat: 'encours' }); if (routes.size > 40) routes.delete(routes.keys().next().value);
+    const ll = q => `${(+q.lon).toFixed(5)},${(+q.lat).toFixed(5)}`, u = new URL('https://data.geopf.fr/navigation/itineraire');
+    Object.entries({ resource: 'bdtopo-osrm', profile: 'car', optimization: 'fastest', start: ll(l[0]), end: ll(l[l.length - 1]), intermediates: l.slice(1, -1).map(ll).join('|'),
+      geometryFormat: 'geojson', getSteps: 'false', distanceUnit: 'kilometer', timeUnit: 'minute' }).forEach(([k, v]) => { if (v) u.searchParams.set(k, v); });
+    const ctrl = new AbortController(), m = setTimeout(() => ctrl.abort(), 12000);
+    go(String(u), { signal: ctrl.signal }).then(rep => (rep.ok ? rep.json() : Promise.reject(new Error('HTTP ' + rep.status))))
+      .then(j => { const c = j && j.geometry && j.geometry.coordinates, por = j && j.portions;
+        if (!Array.isArray(c) || c.length < 2 || !Array.isArray(por) || por.length !== l.length - 1) throw new Error('Itinéraire illisible');
+        const legs = new Map(); por.forEach((x, i) => { if (isFinite(+x.distance) && isFinite(+x.duration)) legs.set(C.geo(l[i]) + '>' + C.geo(l[i + 1]), { km: +x.distance, min: +x.duration }); });
+        routes.set(cle, { etat: 'ok', coords: c.filter(x => Array.isArray(x) && isFinite(x[0]) && isFinite(x[1])), legs }); })
+      .catch(() => routes.set(cle, { etat: 'erreur', quand: Date.now() }))
+      .finally(() => { clearTimeout(m); if (location.hash === '#tournee') { redessiner(); C.rafraichir(); } });
+  }, 450) };
+};
+
+// Vue : zoom et centre (pixels du monde à ce zoom). Recadrée sur la tournée quand ses lieux changent ;
+// gardée quand on la déplace ou zoome (auto: false), jusqu'au bouton « Recadrer ».
+let vue = null;
+const centrer = (q, z) => { const [cx, cy] = monde(q, z); return { z, cx, cy }; };
+const cadrer = (pts, W, H) => {
+  if (!pts.length) { const c = C.mesComptes().filter(situe); if (!c.length) return centrer({ lat: 46.6, lon: 2.4 }, 6); pts = c; }
+  if (pts.length === 1) return centrer(pts[0], 13);
+  const pad = Math.min(56, W / 6, H / 6);
+  for (let z = 15; ; z--) {
+    const xy = pts.map(q => monde(q, z)), xs = xy.map(a => a[0]), ys = xy.map(a => a[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    if ((x1 - x0 <= W - 2 * pad && y1 - y0 <= H - 2 * pad) || z <= ZMIN) return { z, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 };
+  }
+};
+const redessiner = () => { const svg = C.$('#fig-carte svg'); if (svg && svg.clientWidth > 0 && svg.clientHeight > 0) svg.innerHTML = drawMap(svg.clientWidth, svg.clientHeight); };
+const zoomer = (dz, mx, my) => {
+  if (!vue) return; const z = Math.max(ZMIN, Math.min(ZMAX, vue.z + dz)); if (z === vue.z) return;
+  const k = 2 ** (z - vue.z), wx = vue.cx - vue.W / 2 + mx, wy = vue.cy - vue.H / 2 + my;
+  vue = { ...vue, z, cx: wx * k - mx + vue.W / 2, cy: wy * k - my + vue.H / 2, auto: false }; redessiner();
+};
 const drawMap = (W, H) => {
-  const t = etat(ecran().date), p = plan(t), X = x => x / 1000 * W, Y = y => y / 640 * H, small = W < 520;
-  // Un lieu sans position GPS (adresse pas encore géocodée) n'est pas dessiné.
-  const place = q => !!q && q.x != null && q.y != null, xy = q => [X(q.x), Y(q.y)];
-  const route = [p.dep, ...p.etapes.map(e => e.p), p.arrivee].filter(place).map(q => xy(q).map(v => v.toFixed(1)).join(',')).join(' ');
-  const forets = [[120, 120, 150, 90], [380, 520, 170, 80], [860, 140, 120, 110], [720, 560, 130, 60], [600, 90, 90, 50]];
+  const t = etat(ecran().date), p = plan(t), small = W < 520, f = v => v.toFixed(1);
+  const seq = [p.dep, ...p.etapes.map(e => e.p), p.arrivee].filter(situe);
+  const cle = `${ecran().date}|${seq.map(C.geo).join(';')}`;
+  // Cadrage : les lieux de la tournée, et le tracé de la route quand il est connu (il peut faire un détour).
+  const r = routeDe(p.dep, p.etapes.map(e => e.p), p.arrivee), ok = !!r && r.etat === 'ok';
+  const cadre = ok ? seq.concat(r.coords.filter((x, i) => i % Math.ceil(r.coords.length / 200) === 0).map(([lon, lat]) => ({ lat, lon }))) : seq;
+  if (!vue || vue.cle !== cle || (vue.auto && (vue.W !== W || vue.H !== H || vue.ok !== ok))) vue = { cle, auto: true, ok, ...cadrer(cadre, W, H) };
+  vue.W = W; vue.H = H;
+  const z = vue.z, ox = Math.round(vue.cx - W / 2), oy = Math.round(vue.cy - H / 2);
+  const xy = q => { const [x, y] = monde(q, z); return [x - ox, y - oy]; };
+  const dedans = ([x, y], m = 40) => x > -m && y > -m && x < W + m && y < H + m;
+  // Fond : les tuiles visibles, plus une rangée autour pour le glisser.
+  const n = 2 ** z; let fond = '';
+  for (let ty = Math.max(0, Math.floor(oy / TUILE) - 1); ty <= Math.min(n - 1, Math.floor((oy + H) / TUILE) + 1); ty++)
+    for (let tx = Math.floor(ox / TUILE) - 1; tx <= Math.floor((ox + W) / TUILE) + 1; tx++)
+      fond += `<image href="${tuile(z, ((tx % n) + n) % n, ty)}" x="${tx * TUILE - ox}" y="${ty * TUILE - oy}" width="${TUILE}" height="${TUILE}"/>`;
+  // Parcours : la route quand elle est connue, sinon (ou vers le domicile) des pointillés.
+  const lr = pointsRoute(p.dep, p.etapes.map(e => e.p), p.arrivee);
+  const ligne = l => l.map((q, i) => `${i ? 'L' : 'M'}${f(q[0])} ${f(q[1])}`).join('');
+  let trace = '', estime = '';
+  if (ok) {
+    const c = []; let d = null;
+    for (const [lon, lat] of r.coords) { const q = xy({ lat, lon }); if (!d || Math.abs(q[0] - d[0]) + Math.abs(q[1] - d[1]) > 1.5) { c.push(q); d = q; } }
+    trace = ligne(c);
+    if (seq.length && lr.length && seq[0] !== lr[0]) estime += ligne([xy(seq[0]), xy(lr[0])]);
+    if (seq.length && lr.length && seq[seq.length - 1] !== lr[lr.length - 1]) estime += ligne([xy(lr[lr.length - 1]), xy(seq[seq.length - 1])]);
+  } else if (seq.length > 1) estime = ligne(seq.map(xy));
   const near = S.autour ? autour(t) : [], ids = new Set([t.dep, t.arr, ...t.arrets.map(cleArret)]);
   // Départ : carré plein. Arrivée : carré évidé. Un seul carré plein quand c'est le même lieu.
-  const borne = (q, role) => { if (!place(q)) return ''; const [x, y] = xy(q), plein = role !== 'arr';
+  const borne = (q, role) => { if (!situe(q)) return ''; const [x, y] = xy(q), plein = role !== 'arr';
     const qd = role === 'dep' ? `Départ à ${hm(t.h)}` : role === 'arr' ? `Arrivée vers ${hm(p.fin)}` : `Départ à ${hm(t.h)}, retour vers ${hm(p.fin)}`;
     const nom = q.genre === 'agence' || q.genre === 'domicile' ? q.nom : role === 'dep' ? 'Départ' : role === 'arr' ? 'Arrivée' : 'Départ et arrivée';
-    return `<g data-tip="${esc(nomLong(q))}\n${qd}"><rect x="${x - 9}" y="${y - 9}" width="18" height="18" rx="4" fill="${plein ? 'var(--ink)' : 'var(--surface)'}" stroke="var(--ink)" stroke-width="${plein ? 0 : 3}"/>${small ? '' : `<text x="${x + 14}" y="${y + 22}" font-weight="600">${esc(nom)}</text>`}</g>`; };
-  return `<rect width="${W}" height="${H}" fill="var(--land)"/>
-    ${forets.map(([x, y, rx, ry]) => `<ellipse cx="${X(x)}" cy="${Y(y)}" rx="${X(rx)}" ry="${Y(ry)}" fill="var(--foret)"/>`).join('')}
-    <path d="M${X(0)} ${Y(560)} C${X(200)} ${Y(500)} ${X(260)} ${Y(330)} ${X(420)} ${Y(300)} S${X(700)} ${Y(330)} ${X(1000)} ${Y(180)}" fill="none" stroke="var(--eau)" stroke-width="5"/>
-    <ellipse cx="${X(175)}" cy="${Y(445)}" rx="${X(38)}" ry="${Y(26)}" fill="var(--eau)"/>
-    <path d="M${X(40)} ${Y(330)} L${X(470)} ${Y(360)} L${X(980)} ${Y(330)} M${X(470)} ${Y(360)} L${X(560)} ${Y(30)} M${X(470)} ${Y(360)} L${X(640)} ${Y(630)}" fill="none" stroke="var(--route)" stroke-width="5" stroke-linecap="round"/>
-    ${S.autour ? p.etapes.filter(e => place(e.p)).map(e => `<ellipse cx="${X(e.p.x)}" cy="${Y(e.p.y)}" rx="${X(RAYON / C.kmParUnite())}" ry="${Y(RAYON / C.kmParUnite())}" fill="var(--brand)" fill-opacity=".06" stroke="var(--brand-t)" stroke-opacity=".5" stroke-dasharray="4 4"/>`).join('') : ''}
-    <polyline points="${route}" fill="none" stroke="var(--surface)" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/>
-    <polyline points="${route}" fill="none" stroke="var(--brand)" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
-    ${C.mesComptes().filter(c => !ids.has(c.id) && c.x != null).map(c => { const n = near.some(x => x.c.id === c.id); return `<circle cx="${X(c.x)}" cy="${Y(c.y)}" r="${n ? 7 : 5}" fill="${n ? 'var(--brand-soft)' : 'var(--surface)'}" stroke="${n ? 'var(--brand-t)' : 'var(--mute)'}" stroke-width="${n ? 2.5 : 1.5}" data-tip="${esc(c.nom)}${n ? '\nProche de ta tournée' : ''}"/>${n && !small ? `<text x="${X(c.x) + 11}" y="${Y(c.y) + 4}">${esc(c.nom)}</text>` : ''}`; }).join('')}
+    return `<g data-tip="${esc(nomLong(q))}\n${qd}"><rect x="${f(x - 10)}" y="${f(y - 10)}" width="20" height="20" rx="5" fill="${plein ? 'var(--ink)' : 'var(--surface)'}" stroke="${plein ? 'var(--surface)' : 'var(--ink)'}" stroke-width="${plein ? 2.5 : 3.5}"/>${small ? '' : `<text x="${f(x + 15)}" y="${f(y + 22)}">${esc(nom)}</text>`}</g>`; };
+  return `<g class="vue"><g class="fond"><rect x="${-W}" y="${-H}" width="${3 * W}" height="${3 * H}" fill="var(--land)"/>${fond}</g>
+    ${S.autour ? p.etapes.filter(e => situe(e.p)).map(e => { const [x, y] = xy(e.p); return `<circle cx="${f(x)}" cy="${f(y)}" r="${f(RAYON * 1000 / mParPx(e.p.lat, z))}" class="rayon"/>`; }).join('') : ''}
+    ${trace ? `<path d="${trace}" class="trace-bord"/><path d="${trace}" class="trace"/>` : ''}${estime ? `<path d="${estime}" class="trace-estime"/>` : ''}
+    ${C.mesComptes().filter(c => !ids.has(c.id) && situe(c)).map(c => { const q = xy(c); if (!dedans(q)) return ''; const k = near.some(x => x.c.id === c.id);
+      return `<circle cx="${f(q[0])}" cy="${f(q[1])}" r="${k ? 7 : 5}" class="${k ? 'cpt proche' : 'cpt'}" data-tip="${esc(c.nom)}${k ? '\nProche de ta tournée' : ''}"/>${k && !small ? `<text x="${f(q[0] + 11)}" y="${f(q[1] + 4)}">${esc(c.nom)}</text>` : ''}`; }).join('')}
     ${t.dep === t.arr ? borne(p.dep, 'both') : borne(p.arrivee, 'arr') + borne(p.dep, 'dep')}
-    ${p.etapes.map((e, i, all) => { if (!place(e.p)) return ''; const [x, y] = xy(e.p), dup = all.slice(0, i).some(o => o.p.ville === e.p.ville);
-      return `<g data-tip="${i + 1}. ${esc(nomLong(e.p))}\nArrivée ${hm(e.arr)}"><circle cx="${x}" cy="${y}" r="13" fill="var(--brand)" stroke="var(--surface)" stroke-width="2.5"/><text class="n" x="${x}" y="${y + 4.5}" text-anchor="middle">${i + 1}</text>${small || dup ? '' : `<text x="${x + 18}" y="${y - 9}">${esc(e.p.ville)}</text>`}</g>`; }).join('')}`;
+    ${p.etapes.map((e, i, all) => { if (!situe(e.p)) return ''; const [x, y] = xy(e.p), dup = all.slice(0, i).some(o => o.p.ville === e.p.ville);
+      return `<g data-tip="${i + 1}. ${esc(nomLong(e.p))}\nArrivée ${hm(e.arr)}"><circle cx="${f(x)}" cy="${f(y)}" r="14" fill="var(--brand)" stroke="#fff" stroke-width="3"/><text class="n" x="${f(x)}" y="${f(y + 4.5)}" text-anchor="middle">${i + 1}</text>${small || dup ? '' : `<text x="${f(x + 19)}" y="${f(y - 10)}">${esc(e.p.ville)}</text>`}</g>`; }).join('')}</g>`;
 };
-const legende = t => `<div class="legend carte-l">${t.dep === t.arr ? '<span><i class="lg-dep"></i>Départ et arrivée</span>' : '<span><i class="lg-dep"></i>Départ</span><span><i class="lg-arr"></i>Arrivée</span>'}<span><i class="lg-stop"></i>Arrêt</span><span><i class="lg-cpt"></i>Autre compte</span>${S.autour ? '<span><i class="lg-near"></i>Proche du parcours</span>' : ''}</div>`;
+// Glisser pour déplacer, molette ou double-clic pour zoomer, boutons + / - / recadrer.
+const brancherCarte = box => {
+  const svg = box.querySelector('svg'); if (!svg) return;
+  let g = null, molette = 0;
+  const pos = e => { const b = svg.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+  svg.addEventListener('pointerdown', e => { if (e.button !== 0 || !vue) return; g = { x: e.clientX, y: e.clientY, dx: 0, dy: 0, id: e.pointerId }; svg.setPointerCapture(e.pointerId); box.classList.add('glisse'); });
+  svg.addEventListener('pointermove', e => { if (!g || e.pointerId !== g.id) return; g.dx = e.clientX - g.x; g.dy = e.clientY - g.y; const v = svg.querySelector('.vue'); if (v) v.setAttribute('transform', `translate(${g.dx} ${g.dy})`); });
+  const lacher = e => { if (!g || e.pointerId !== g.id) return; const { dx, dy } = g; g = null; box.classList.remove('glisse');
+    if (Math.abs(dx) + Math.abs(dy) > 3) { vue.cx -= dx; vue.cy -= dy; vue.auto = false; C.hideTip(); redessiner(); } };
+  svg.addEventListener('pointerup', lacher); svg.addEventListener('pointercancel', lacher);
+  svg.addEventListener('wheel', e => { e.preventDefault(); const now = Date.now(); if (now - molette < 220 || !e.deltaY) return; molette = now; const [x, y] = pos(e); zoomer(e.deltaY < 0 ? 1 : -1, x, y); }, { passive: false });
+  svg.addEventListener('dblclick', e => { e.preventDefault(); const [x, y] = pos(e); zoomer(1, x, y); });
+  box.addEventListener('click', e => { const b = e.target.closest('[data-carte]'); if (!b || !vue) return;
+    if (b.dataset.carte === 'cadrer') { vue = null; redessiner(); } else zoomer(b.dataset.carte === 'plus' ? 1 : -1, vue.W / 2, vue.H / 2); });
+};
+const etatRoute = p => {
+  const lr = pointsRoute(p.dep, p.etapes.map(e => e.p), p.arrivee); if (lr.length < 2) return null;
+  const r = routeDe(p.dep, p.etapes.map(e => e.p), p.arrivee);
+  return r && r.etat === 'ok' ? ['', 'Itinéraire par la route'] : r && r.etat === 'erreur' ? ['est', "Itinéraire indisponible : distances estimées"]
+    : enLigne() ? ['est', 'Itinéraire par la route en cours de calcul'] : ['est', 'Hors connexion : distances estimées'];
+};
+const legende = (t, p) => { const r = etatRoute(p);
+  return `<div class="legend carte-l">${t.dep === t.arr ? '<span><i class="lg-dep"></i>Départ et arrivée</span>' : '<span><i class="lg-dep"></i>Départ</span><span><i class="lg-arr"></i>Arrivée</span>'}<span><i class="lg-stop"></i>Arrêt</span>${r ? `<span><i class="lg-route${r[0] ? ' ' + r[0] : ''}"></i>${r[1]}</span>` : ''}<span><i class="lg-cpt"></i>Autre compte</span>${S.autour ? '<span><i class="lg-near"></i>Proche du parcours</span>' : ''}</div>`; };
 
 // ---------- Complétion : comptes, lieux enregistrés, adresses de France ----------
 // Sans accents ni ponctuation, chaque mot tapé doit commencer un mot du nom, de la ville, de l'adresse ou d'un contact.
@@ -460,10 +566,14 @@ C.screens.tournee = { render() {
       <p class="sr" id="tour-aide">Flèches haut et bas pour changer l'ordre de passage.</p>
       ${sans ? `<div class="alerte warn mt">${C.icon('alerte')}<div><b>${sans} arrêt${sans > 1 ? 's' : ''} sans position GPS</b><p>Distances et heures approximatives, et la page Waze ${sans > 1 ? 'les saute' : 'le saute'} : corrige ${sans > 1 ? 'leur' : 'son'} adresse.</p></div></div>` : ''}
       ${S.autour ? `<div class="bandh sep"><h2>À moins de ${RAYON} km du parcours</h2></div>${near.map(x => `<div class="row"><div class="t"><b>${esc(x.c.nom)}</b><br><small>${Math.round(x.near.d)} km de ${esc(x.near.p.ville || x.near.p.nom)}, ${esc(x.c.statut.toLowerCase())}</small></div><button class="btn sm" data-tradd="${esc(x.c.id)}">${C.icon('ajout')}Ajouter</button></div>`).join('') || '<p class="empty">Aucun autre compte à proximité.</p>'}` : ''}</section>
-    <section class="card mapc"><div class="fig carte" id="fig-carte"><svg role="img" aria-label="${esc(`Carte schématique : départ ${nomLong(p.dep)}, ${n} arrêt${n > 1 ? 's' : ''}, arrivée ${nomLong(p.arrivee)}`)}"></svg></div>${legende(t)}</section></div>
+    <section class="card mapc"><div class="fig carte" id="fig-carte"><svg role="img" aria-label="${esc(`Carte : départ ${nomLong(p.dep)}, ${n} arrêt${n > 1 ? 's' : ''}, arrivée ${nomLong(p.arrivee)}`)}"></svg>
+      <div class="carte-ctl"><button type="button" class="btn sm ico" data-carte="plus" aria-label="Zoomer" title="Zoomer">+</button><button type="button" class="btn sm ico" data-carte="moins" aria-label="Dézoomer" title="Dézoomer">−</button><button type="button" class="btn sm ico" data-carte="cadrer" aria-label="Recadrer sur la tournée" title="Recadrer sur la tournée">${C.icon('pin')}</button></div>
+      <small class="carte-src">Fond et itinéraire : IGN</small></div>${legende(t, p)}</section></div>
   <div class="sr" id="tour-statut" role="status" aria-live="polite"></div>`;
 }, after() {
   C.fig('fig-carte', drawMap);
+  const box = C.$('#fig-carte'); if (box) brancherCarte(box);
+  { const t = etat(ecran().date), p = plan(t); demanderRoute(p.dep, p.etapes.map(e => e.p), p.arrivee); }
   // Écran redessiné après un enregistrement : le focus revient sur la commande utilisée juste avant.
   if (voeu && Date.now() < voeu.jusqua) { const a = document.activeElement; if (!a || a === document.body) focusSur(document.querySelector(voeu.sel)); }
   geoAuto();
@@ -598,6 +708,8 @@ C.tournee = {
   etat: date => O.copie(etat(date || prochaine())),
   liens: date => { const t = etat(date || prochaine()), p = plan(t); return { waze: liensWaze(t, p), maps: liensMaps(t, p) }; },
   enregistrer: date => sauver(date || prochaine()),
+  // Itinéraire par la route (service IGN, demandé si besoin) : état et nombre de lieux envoyés (le domicile n'en fait jamais partie).
+  route: date => { const t = etat(date || prochaine()), p = plan(t), a = p.etapes.map(e => e.p); demanderRoute(p.dep, a, p.arrivee); const r = routeDe(p.dep, a, p.arrivee); return { etat: r ? r.etat : null, points: pointsRoute(p.dep, a, p.arrivee).length }; },
   // Tournée d'un jour pour « Ma journée » : arrêts dans l'ordre, heure d'arrivée estimée (minutes depuis minuit).
   duJour: date => { const t = etat(date || jour(0)); if (!t.arrets.length) return null; const p = plan(t);
     return { depart: t.h, fin: p.fin, km: p.km, arrets: p.etapes.map((e, i) => ({ compte: t.arrets[i] && t.arrets[i].compte_id ? String(t.arrets[i].compte_id) : null, nom: e.p.nom, arr: e.arr, duree: e.duree })) }; }

@@ -13,7 +13,7 @@ const courbes = () => { let s = 7, o = ''; const rnd = () => (s = s * 16807 % 21
       o += `<path d="${d}Z" fill="none" stroke="#fff" stroke-opacity="${k % 5 ? .14 : .28}" stroke-width="${k % 5 ? 1 : 1.6}"/>`; } });
   const pinS = (x, y, k) => `<g transform="translate(${x} ${y})"><path d="M0 0c-9-11-14-17-14-24a14 14 0 0 1 28 0c0 7-5 13-14 24z" fill="${k ? '#fff' : 'var(--pin)'}"/><circle cy="-24" r="5.5" fill="${k ? 'var(--side)' : '#fff'}"/></g>`;
   return `<svg viewBox="0 0 900 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><radialGradient id="fondu" cx=".62" cy=".42" r=".62"><stop offset=".55" stop-color="#fff"/><stop offset="1" stop-color="#000"/></radialGradient><mask id="mq"><rect width="900" height="900" fill="url(#fondu)"/></mask></defs><g mask="url(#mq)">${o}</g>
-    <path d="M150 760 C 260 640, 420 700, 470 560 S 640 380, 760 250" fill="none" stroke="#fff" stroke-width="5" stroke-dasharray="1 12" stroke-linecap="round" opacity=".9"/>
+    <path d="M640 905 C 600 790, 500 700, 470 560 S 640 380, 760 250" fill="none" stroke="#fff" stroke-width="5" stroke-dasharray="1 12" stroke-linecap="round" opacity=".9"/>
     ${pinS(470, 560, 1)}${pinS(612, 420, 1)}${pinS(760, 250, 0)}</svg>`; };
 
 // ---------- Écrans ----------

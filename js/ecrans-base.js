@@ -133,6 +133,7 @@ T.colonnesContact = f => {
   const l = { civilite: ['Mme', 'M.'].includes(f.civilite) ? f.civilite : null, prenom: net(f.prenom, 80), nom: net(f.nom, 120), fonction: net(f.fonction, 120), telephone: net(f.telephone, 40), email: net(f.email, 200) };
   if (!l.nom) throw erreur('Donne au moins le nom du contact.', 'nom');
   if (l.email && !EMAIL.test(l.email)) throw erreur('Adresse e-mail incomplète.', 'email');
+  if ('mobile' in f) l.mobile = net(f.mobile, 40); // saisi au phoning (la fiche contact ne le propose pas encore)
   if ('ne_pas_contacter' in f) l.ne_pas_contacter = !!f.ne_pas_contacter;
   return l;
 };

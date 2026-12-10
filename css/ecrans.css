@@ -349,6 +349,23 @@ div.tl{container-type:inline-size}
 .legend .lg-near{width:12px;height:12px;border:2.5px solid var(--brand-t);border-radius:50%;background:var(--brand-soft)}
 .carte text{font-size:13px;font-weight:600;fill:var(--ink);stroke:var(--land);stroke-width:4px;stroke-linejoin:round;paint-order:stroke}
 .carte text.n{font:700 13px/1 var(--disp);fill:#fff;stroke:none}
+.fig.carte{overflow:hidden;background:var(--land)}
+.fig.carte>svg{touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
+.fig.carte.glisse>svg{cursor:grabbing}
+.carte .trace-bord{fill:none;stroke:#fff;stroke-width:9;stroke-linejoin:round;stroke-linecap:round;opacity:.95}
+.carte .trace{fill:none;stroke:var(--brand);stroke-width:5;stroke-linejoin:round;stroke-linecap:round}
+.carte .trace-estime{fill:none;stroke:var(--brand);stroke-width:4;stroke-dasharray:1 9;stroke-linecap:round}
+.carte .rayon{fill:var(--brand);fill-opacity:.07;stroke:var(--brand-t);stroke-opacity:.6;stroke-dasharray:4 4}
+.carte .cpt{fill:#fff;stroke:#5b6474;stroke-width:1.8}
+.carte .cpt.proche{fill:var(--brand-soft);stroke:var(--brand-t);stroke-width:2.5}
+.carte-ctl{position:absolute;top:12px;right:12px;z-index:1;display:grid;gap:6px}
+.carte-ctl .btn{background:var(--surface);box-shadow:0 2px 8px rgba(0,0,0,.18);font-size:20px;font-weight:600;line-height:1}
+.carte-ctl .btn svg{width:18px;height:18px}
+.carte-src{position:absolute;right:8px;bottom:6px;z-index:1;padding:1px 6px;border-radius:4px;background:rgba(255,255,255,.8);color:#333;font-size:11px;pointer-events:none}
+.legend .lg-route{width:20px;height:4px;border-radius:2px;background:var(--brand)}
+.legend .lg-route.est{height:0;border-radius:0;background:none;border-top:3px dotted var(--brand)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .carte .fond{filter:invert(1) hue-rotate(180deg) brightness(.95) contrast(.85) saturate(.6)}}
+:root[data-theme=dark] .carte .fond{filter:invert(1) hue-rotate(180deg) brightness(.95) contrast(.85) saturate(.6)}
 .vline{--c:24px;margin:4px 0 0;padding:0;list-style:none}
 .vline li{position:relative;display:grid;grid-template-columns:52px 28px minmax(0,1fr) auto;grid-template-areas:"h d t a";align-items:start;column-gap:12px;padding:10px 0}
 .vline li::before{content:"";position:absolute;left:74px;top:0;bottom:0;width:8px;background:var(--road)}
@@ -406,7 +423,7 @@ div.tl{container-type:inline-size}
 .vline .extr .cb{grid-area:c}
 .vline .heure,.vline .extr small{grid-area:x;align-self:center}
 .vline .heure{width:100px}
-.fig.carte{height:240px}
+.fig.carte{height:clamp(300px,48vh,380px)}
 }
 @media (max-width:700px) and (pointer:coarse){
 .vline{--c:32px}
@@ -872,6 +889,7 @@ ol.qs li::marker{font-weight:700;color:var(--brand-t)}
 /* Fiches jointes à la feuille de route : imprimées seulement (case « Joindre une fiche »). */
 @media screen{.paper.fr-fiche{display:none}}
 @media print{
+.fab-ia{display:none!important}
 body:has(#modal:not([hidden]) .paper) #root,.toast,.tip{display:none!important}
 #modal:has(.paper){position:static;display:block;padding:0;background:none}
 .sheet:has(.paper){max-width:none;max-height:none;padding:0;border-radius:0;box-shadow:none;overflow:visible}

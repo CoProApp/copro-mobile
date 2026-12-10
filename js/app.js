@@ -31,6 +31,8 @@ const ICON = {
   assistant: 'M12 21l-3.1-3.6H7a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v5.4a4 4 0 0 1-4 4h-1.9zM8 9.5h8M8 13h5',
   pin: 'M12 21s-6-5.6-6-11a6 6 0 0 1 12 0c0 5.4-6 11-6 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
   tel: 'M5 4h3l1.5 4-2 1.2a11 11 0 0 0 5.3 5.3l1.2-2 4 1.5v3a2 2 0 0 1-2 2A15 15 0 0 1 3 6a2 2 0 0 1 2-2z',
+  replier: 'M4 5v14M17 7l-5 5 5 5',
+  deplier: 'M4 5v14M11 7l5 5-5 5',
   phoning: 'M5 4h3l1.5 4-2 1.2a11 11 0 0 0 5.3 5.3l1.2-2 4 1.5v3a2 2 0 0 1-2 2A15 15 0 0 1 3 6a2 2 0 0 1 2-2zM14 3a7 7 0 0 1 7 7M14 6.5a3.5 3.5 0 0 1 3.5 3.5',
   nav: 'M3 11l18-8-8 18-2-8z',
   check: 'M5 12.5l4.5 4.5L19 7.5',
@@ -223,20 +225,26 @@ C.topbar = () => {
     ${syncHTML()}
     ${window.Maj ? window.Maj.pastilleHTML() : ''}
     <button class="ib" id="searchbtn" aria-label="Rechercher" aria-expanded="${S.find}">${C.icon('search')}</button>
-    <a class="iabtn" href="#assistant" aria-label="Assistant" ${ici ? 'aria-current="page"' : ''}>${C.icon('assistant')}<span>Assistant</span></a>
+
     ${C.themeBtn()}
     <button class="avatar" id="me" aria-label="Mon compte : ${esc(me.nom)}" aria-expanded="${S.menu}">${esc(ini(me.nom))}</button>
     ${S.menu ? menuHTML(me) : ''}`;
+  const fab = $('#fabia'); if (fab) fab.hidden = ici;
 };
 
+// Barre de gauche réduite aux icônes : réglage de ce poste, gardé d'une ouverture à l'autre.
+const barreReduite = () => { try { return localStorage.getItem('copro:barre') === 'reduite'; } catch (e) { return false; } };
+const boutonBarre = r => `<button type="button" class="replier" id="replier" aria-expanded="${!r}" aria-label="${r ? 'Afficher les noms des écrans' : 'Réduire la barre'}" title="${r ? 'Afficher les noms des écrans' : 'Réduire la barre'}">${C.icon(r ? 'deplier' : 'replier')}<span>Réduire la barre</span></button>`;
 C.shell = () => {
   let g = '';
   const nav = ROUTES.filter(r => !r.admin || C.isAdmin()).map(r => { const h = r.g !== g ? `<div class="grp">${r.g}</div>` : ''; g = r.g; return h + `<a href="#${r.id}" data-r="${r.id}" title="${r.l}" aria-label="${r.l}">${C.icon(r.id)}<span>${r.l}</span></a>`; }).join('');
   const tabs = TABS.map(id => `<a href="#${id}" data-r="${id}">${C.icon(id)}<span>${ROUTES.find(r => r.id === id).s}</span></a>`).join('');
-  $('#root').innerHTML = `<div class="app"><aside class="side"><a class="brand" href="#accueil" aria-label="Co'Pro, ma journée">${C.marque(34)}<span>Co'Pro</span></a>
-    <nav class="nav" aria-label="Navigation">${nav}</nav><div class="foot">${C.estDemo() ? 'Démonstration, données fictives' : 'Données de ton équipe'}</div></aside>
+  const r = barreReduite();
+  $('#root').innerHTML = `<div class="app${r ? ' replie' : ''}"><aside class="side"><a class="brand" href="#accueil" aria-label="Co'Pro, ma journée">${C.marque(34)}<span>Co'Pro</span></a>
+    <nav class="nav" aria-label="Navigation">${nav}</nav><div class="side-bas"><div class="foot">${C.estDemo() ? 'Démonstration, données fictives' : 'Données de ton équipe'}</div>${boutonBarre(r)}</div></aside>
     <div class="main"><header class="top" id="top"></header><main class="view" id="view"></main></div></div>
-    <nav class="tabbar" aria-label="Navigation rapide">${tabs}<button type="button" id="plus" aria-label="Autres écrans">${C.icon('plus')}<span>Plus</span></button></nav>`;
+    <nav class="tabbar" aria-label="Navigation rapide">${tabs}<button type="button" id="plus" aria-label="Autres écrans">${C.icon('plus')}<span>Plus</span></button></nav>
+    <a class="fab-ia" id="fabia" href="#assistant" aria-label="Ouvrir l'assistant" title="Assistant">${C.icon('assistant')}</a>`;
   C.topbar();
 };
 
@@ -358,6 +366,7 @@ document.addEventListener('click', e => {
   if (t.id === 'me') { S.menu = !S.menu; C.topbar(); if (S.menu) { const f = $('#menu select, #menu button'); if (f) f.focus(); } }
   if (t.id === 'theme') { S.theme = C.dark() ? 'light' : 'dark'; document.documentElement.dataset.theme = S.theme; $('#theme').outerHTML = C.themeBtn(); $('#theme').focus(); }
   if (t.id === 'searchbtn') { S.find = !S.find; C.topbar(); if (S.find) $('#recherche').focus(); }
+  if (t.id === 'replier') { const r = !barreReduite(); try { localStorage.setItem('copro:barre', r ? 'reduite' : 'complete'); } catch (e) { /* stockage interdit : pour cette fois */ } const a = $('.app'); if (a) a.classList.toggle('replie', r); t.outerHTML = boutonBarre(r); const b = $('#replier'); if (b) b.focus(); }
   if (t.id === 'demoraz') { S.menu = false; St().reinitialiserDemo().then(() => { C.toast('Démonstration remise à zéro'); }); }
   if (t.id === 'mfa' || t.id === 'mfavalider') { S.menu = false; C.topbar(); window.Connexion.mfa(); }
   if (t.id === 'ouvrirtel') { S.menu = false; C.topbar(); window.Connexion.telephone(); }
