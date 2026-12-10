@@ -1,19 +1,20 @@
-// Mises à jour de l'appli de bureau : vérification discrète après la connexion puis
-// toutes les 6 heures, pastille « Mise à jour » dans la barre du haut, entrée dans le
-// menu du compte, installation guidée (téléchargement, installation, redémarrage).
+// Mises à jour de l'appli de bureau : vérification discrète après la connexion, puis toutes les
+// heures et quand on revient dans la fenêtre (20 min au moins après la précédente) ; pastille
+// « Mise à jour » dans la barre du haut, entrée dans le menu du compte, installation guidée
+// (téléchargement, installation, redémarrage).
 // Rien ici pour la version téléphone (elle se met à jour seule) ni pour la démonstration.
 (() => {
 'use strict';
 const C = window.Copro, esc = C.esc, N = window.Natif;
-const PERIODE = 6 * 3600 * 1000, PREMIERE = 15 * 1000;
-const M = { info: null, version: null, enCours: false, minuteur: null, installation: false };
+const PERIODE = 3600 * 1000, PREMIERE = 15 * 1000, AU_RETOUR = 20 * 60 * 1000;
+const M = { info: null, version: null, enCours: false, minuteur: null, installation: false, derniere: 0 };
 
 const actif = () => N.maj.disponible && !C.estDemo() && C.S.logged && !!window.Supa.session;
 const rafraichirBarre = () => { if (C.S.logged) C.topbar(); };
 
 async function verifier({ silencieux = false } = {}) {
   if (!actif() || M.enCours || M.installation) return null;
-  M.enCours = true;
+  M.enCours = true; M.derniere = Date.now();
   try {
     const info = await N.maj.verifier(await window.Supa.jetonFrais());
     const avant = M.info && M.info.version;
@@ -81,6 +82,10 @@ function demarrer() {
   }, PREMIERE);
 }
 function arreter() { if (M.minuteur) clearTimeout(M.minuteur); M.minuteur = null; M.info = null; }
+// Retour dans la fenêtre (Co'Pro restée ouverte toute la journée) : nouvelle vérification si la dernière est ancienne.
+const auRetour = () => { if (M.minuteur && document.visibilityState === 'visible' && Date.now() - M.derniere > AU_RETOUR) verifier({ silencieux: true }); };
+window.addEventListener('focus', auRetour);
+document.addEventListener('visibilitychange', auRetour);
 
 window.Maj = {
   demarrer, arreter, verifier, installer,

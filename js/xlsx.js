@@ -1,8 +1,9 @@
-// Lecture des fichiers Excel (.xlsx) et CSV, sans dépendance.
+// Lecture des fichiers Excel (.xlsx) et CSV, et écriture de classeurs .xlsx simples, sans dépendance.
 // .xlsx : archive zip lue par son répertoire central, décompression par DecompressionStream('deflate-raw'),
 // XML lu par DOMParser. Textes partagés et en ligne, nombres, dates (numéros de série -> AAAA-MM-JJ).
 // .csv : séparateur « ; », « , » ou tabulation, guillemets, UTF-8 avec ou sans BOM, sinon Windows-1252.
 // Xlsx.lire(octets, nomFichier) -> Promise<{ feuilles: [{ nom, lignes: [[valeur, ...], ...] }] }>
+// Xlsx.ecrire([[nomFeuille, lignes], ...]) -> octets .xlsx (nombres en nombres, le reste en texte).
 {
 const erreur = m => new Error(m);
 
@@ -146,5 +147,31 @@ async function lire(octets, nomFichier = '') {
   throw erreur(`Format « .${ext} » non pris en charge : choisis un fichier .xlsx ou .csv.`);
 }
 
-window.Xlsx = { lire, _csv: lireCsv, _dateISO: dateISO };
+// ---------- Écriture : classeur .xlsx (zip sans compression, textes en ligne) ----------
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = b => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+const zip = fichiers => {
+  const enc = new TextEncoder(), parts = [], centre = []; let off = 0;
+  fichiers.forEach(([nom, contenu]) => { const n = enc.encode(nom), d = enc.encode(contenu), crc = crc32(d);
+    const h = new Uint8Array(30 + n.length), v = new DataView(h.buffer);
+    v.setUint32(0, 0x04034b50, true); v.setUint16(4, 20, true); v.setUint16(6, 0x0800, true); v.setUint32(14, crc, true); v.setUint32(18, d.length, true); v.setUint32(22, d.length, true); v.setUint16(26, n.length, true); h.set(n, 30);
+    const c = new Uint8Array(46 + n.length), w = new DataView(c.buffer);
+    w.setUint32(0, 0x02014b50, true); w.setUint16(4, 20, true); w.setUint16(6, 20, true); w.setUint16(8, 0x0800, true); w.setUint32(16, crc, true); w.setUint32(20, d.length, true); w.setUint32(24, d.length, true); w.setUint16(28, n.length, true); w.setUint32(42, off, true); c.set(n, 46);
+    parts.push(h, d); centre.push(c); off += h.length + d.length; });
+  const tc = centre.reduce((t, c) => t + c.length, 0), fin = new Uint8Array(22), x = new DataView(fin.buffer);
+  x.setUint32(0, 0x06054b50, true); x.setUint16(8, fichiers.length, true); x.setUint16(10, fichiers.length, true); x.setUint32(12, tc, true); x.setUint32(16, off, true);
+  const tout = new Uint8Array(off + tc + 22); let p = 0; [...parts, ...centre, fin].forEach(b => { tout.set(b, p); p += b.length; }); return tout;
+};
+const lettres = i => { let s = ''; i++; while (i) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+const xe = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
+const feuilleXml = lignes => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="${Math.max(1, ...lignes.map(l => l.length))}" width="22" customWidth="1"/></cols><sheetData>${lignes.map((l, r) => `<row r="${r + 1}">${l.map((v, c) => v === '' || v == null ? '' : typeof v === 'number' ? `<c r="${lettres(c)}${r + 1}"><v>${v}</v></c>` : `<c r="${lettres(c)}${r + 1}" t="inlineStr"><is><t xml:space="preserve">${xe(v)}</t></is></c>`).join('')}</row>`).join('')}</sheetData></worksheet>`;
+// feuilles : [[nom, lignes]] -> octets .xlsx
+const classeurXlsx = feuilles => zip([
+  ['[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${feuilles.map((f, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`],
+  ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+  ['xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${feuilles.map((f, i) => `<sheet name="${xe(f[0])}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`],
+  ['xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${feuilles.map((f, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}</Relationships>`],
+  ...feuilles.map((f, i) => [`xl/worksheets/sheet${i + 1}.xml`, feuilleXml(f[1])])
+]);
+window.Xlsx = { lire, ecrire: classeurXlsx, _csv: lireCsv, _dateISO: dateISO };
 }

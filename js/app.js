@@ -7,6 +7,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const esc = O.esc;
 // « Aujourd'hui » : relu à chaque affichage (l'appli peut rester ouverte plusieurs jours).
 let now = new Date();
+let dernierEcran = null;
 const rel = r => { const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12); if (r.m) d.setMonth(d.getMonth() + r.m); if (r.j) d.setDate(d.getDate() + r.j); return d; };
 const mois = d => Math.round((d - now) / 2629800000);
 const fdate = d => d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
@@ -84,6 +85,7 @@ const TABS = ['accueil', 'portefeuille', 'fiche', 'tournee'];
 // S : état de l'interface (pas les données). S.as = identifiant de l'utilisateur connecté.
 const S = { logged: false, as: null, offline: false, pending: 0, q: '', filtre: 'Tous', compte: null, A: {}, sec: 0, menu: false, find: false, theme: null };
 const C = window.Copro = { S, $, esc, rel, mois, fdate, fjour, fmois, eur, eur2, keur, ini, screens: {} };
+C.ROUTES = ROUTES;
 
 // ---------- Données et droits ----------
 let etat = null, adminAvant = null;
@@ -212,6 +214,7 @@ const menuHTML = me => {
       <button class="btn" id="demoraz">${C.icon('refresh')}Remettre la démo à zéro</button></div>` : ''}
     ${aal1 ? `<button class="btn" id="mfa">${C.icon('cadenas')}Double authentification</button>` : ''}
     ${!demo && !window.Natif.estMobile ? `<button class="btn" id="ouvrirtel">${C.icon('qr')}Ouvrir sur mon téléphone</button>` : ''}
+    <button class="btn" id="reglages">${C.icon('admin')}Mes réglages</button>
     ${window.Maj ? window.Maj.menuHTML() : ''}
     ${!demo ? `<button class="btn" id="effposte">${C.icon('refresh')}Effacer les données de ce poste</button>` : ''}
     <button class="btn" id="logout">${demo ? 'Quitter la démonstration' : 'Se déconnecter'}</button></div>`;
@@ -221,7 +224,7 @@ C.topbar = () => {
   const me = C.me();
   const ici = (location.hash.slice(1) || 'accueil') === 'assistant';
   el.innerHTML = `<a class="brand" href="#accueil" aria-label="Co'Pro, ma journée">${C.marque()}<span>Co'Pro</span></a>
-    <div class="search ${S.find ? 'open' : ''}">${C.icon('search')}<input id="recherche" type="search" placeholder="Mairie, contact, ville…" value="${esc(S.q)}" aria-label="Rechercher" autocomplete="off"></div>
+    <div class="search ${S.find ? 'open' : ''}">${C.icon('search')}<input id="recherche" type="search" placeholder="Mairie, contact, ville… (Ctrl+K)" value="${esc(S.q)}" aria-label="Rechercher" autocomplete="off"></div>
     ${syncHTML()}
     ${window.Maj ? window.Maj.pastilleHTML() : ''}
     <button class="ib" id="searchbtn" aria-label="Rechercher" aria-expanded="${S.find}">${C.icon('search')}</button>
@@ -274,7 +277,12 @@ C.render = () => {
     console.error(err);
     html = `<section class="card"><p class="empty">Cet écran n'a pas pu s'afficher. Recharge l'appli ; si ça recommence, préviens l'administrateur.</p></section>`;
   }
-  $('#view').innerHTML = `${bandeau()}<div class="fade">${html}</div>`; window.scrollTo(0, 0);
+  // Même écran redessiné (synchronisation, fin d'une réponse, panneau ouvert…) : on garde la position et pas d'animation
+  // d'entrée ; nouvel écran : en haut de page.
+  const cle = id + '|' + (id === 'compte' ? S.compte : ''), meme = cle === dernierEcran, y = window.scrollY, de = document.documentElement; dernierEcran = cle;
+  // Lus par les écrans (assistant) : suivre la fin du fil seulement à l'ouverture ou si on y était déjà.
+  C.memeEcran = meme; C.etaitEnBas = meme && innerHeight + y >= de.scrollHeight - 48;
+  $('#view').innerHTML = `${bandeau()}<div class="${meme ? '' : 'fade'}">${html}</div>`; window.scrollTo(0, meme ? y : 0);
   if (!vide && C.screens[id].after) { try { C.screens[id].after(); } catch (err) { console.error(err); } }
 };
 
@@ -305,6 +313,7 @@ C.ouvrir = id => {
   S.as = String(id); S.logged = true; S.menu = false;
   C.reconstruire(); C.shell(); C.render();
   if (window.Maj) window.Maj.demarrer();
+  if (C.suivi) C.suivi.demarrerRappels();
 };
 // Fin de session : l'état de l'interface lié à l'utilisateur est oublié.
 C.fermer = () => {
@@ -313,6 +322,7 @@ C.fermer = () => {
   S.ia = {}; S.chat = { msgs: [], titre: '' }; S.chatPj = []; S.chatDocs = {}; S.sims = {}; S.simImport = null; S.impEtape = 0;
   etat = null; C.close(); window.Vue.vider();
   if (window.Maj) window.Maj.arreter();
+  if (C.suivi) C.suivi.arreterRappels();
 };
 
 // ---------- Événements ----------
@@ -388,7 +398,7 @@ document.addEventListener('click', e => {
   if (t.id === 'plus') C.modal(`<h2>Autres écrans</h2><nav class="links" aria-label="Autres écrans">${ROUTES.filter(r => !TABS.includes(r.id) && (!r.admin || C.isAdmin())).map(r => `<a href="#${r.id}">${C.icon(r.id)}<span>${r.l}</span></a>`).join('')}</nav>`);
   if (t.hasAttribute('data-close') || t.id === 'modal') C.close();
   if (t.dataset.go) { e.preventDefault(); C.go(t.dataset.go); }
-  if (t.dataset.compte && !e.target.closest('select')) { e.preventDefault(); S.compte = t.dataset.compte; const deja = location.hash === '#compte'; C.go('compte'); if (deja) C.render(); }
+  if (t.dataset.compte && !e.target.closest('select,input,label.sel')) { e.preventDefault(); S.compte = t.dataset.compte; const deja = location.hash === '#compte'; C.go('compte'); if (deja) C.render(); }
 });
 document.addEventListener('change', e => { if (e.target.id === 'as') { S.as = e.target.value; S.menu = false; St().changerUtilisateurDemo(S.as); C.reconstruire(); C.shell(); C.render(); } });
 document.addEventListener('input', e => { if (e.target.id === 'recherche') { S.q = e.target.value; if ((location.hash || '#accueil') !== '#portefeuille') C.go('portefeuille'); else C.renderList && C.renderList(); } });

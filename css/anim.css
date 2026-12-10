@@ -1,0 +1,78 @@
+/* Mouvement et retours visuels : transitions au survol et au clic, entrée des écrans en cascade, barres qui se
+   remplissent, fenêtres et messages qui glissent. Rien ne bouge pour qui a demandé moins d'animations au système. */
+
+/* Transitions douces (sans effet de mouvement : gardées pour tout le monde). */
+/* :where() garde ces règles sans poids : une transition ou une position déjà définie ailleurs l'emporte. */
+:where(.btn,.chip,.nav a,.replier,.ib,.row,.card,.puce,.pal-i,.og-s,.og-f,.og-x,.og-b,.tri,.sg,.ch-radio,.fu-c,.onglets [role=tab],
+.pho-file li button,input,select,textarea){transition:background-color .16s ease,border-color .16s ease,color .16s ease,box-shadow .2s ease,transform .16s ease,opacity .16s ease}
+.app{transition:padding-left .24s cubic-bezier(.2,.8,.2,1)}
+.side{transition:width .24s cubic-bezier(.2,.8,.2,1),padding .24s ease}
+
+/* Cartes : légère profondeur au survol. */
+.card:hover{box-shadow:0 1px 2px rgba(14,23,38,.04),0 8px 24px rgba(14,23,38,.06)}
+:root[data-theme=dark] .card:hover{box-shadow:0 8px 24px rgba(0,0,0,.28)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .card:hover{box-shadow:0 8px 24px rgba(0,0,0,.28)}}
+
+/* Boutons : relief au survol, enfoncement au clic. */
+.btn.pri:hover{box-shadow:0 6px 16px color-mix(in srgb,var(--brand) 32%,transparent)}
+.btn:active:not(:disabled),.chip:active:not(:disabled),.puce:active,.og-o:active{transform:translateY(1px) scale(.98)}
+:where(.btn,.chip,.nav a){position:relative;overflow:hidden}
+.onde{position:absolute;border-radius:50%;background:currentColor;opacity:.18;pointer-events:none;transform:scale(0)}
+
+@media (prefers-reduced-motion:no-preference){
+  /* Entrée d'un écran : en-tête puis cartes, en cascade. */
+  .fade{animation:none}
+  .fade>.head,.fade>.cpt-hero,.fade .anim-in{animation:monte .42s cubic-bezier(.2,.8,.2,1) both;animation-delay:calc(var(--i,0) * 45ms)}
+  @keyframes monte{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+
+  /* Barres de progression et colonnes des graphiques qui se remplissent. */
+  .fade .prog i,.fade .bar i{animation:remplit .8s cubic-bezier(.2,.8,.2,1) both;animation-delay:.12s;transform-origin:left center}
+  @keyframes remplit{from{transform:scaleX(0)}to{transform:none}}
+  .fade .fig path.bar{transform-box:fill-box;transform-origin:50% 100%;animation:pousse .7s cubic-bezier(.2,.8,.2,1) both}
+  .fade .fig path.bar:nth-of-type(2n){animation-delay:.04s}.fade .fig path.bar:nth-of-type(3n){animation-delay:.08s}
+  @keyframes pousse{from{transform:scaleY(0)}to{transform:none}}
+
+  /* Menu de gauche : l'icône glisse un peu au survol. */
+  .nav a svg{transition:transform .18s cubic-bezier(.2,.8,.2,1)}
+  .nav a:hover svg{transform:translateX(2px) scale(1.06)}
+  .nav a[aria-current=page]{animation:actif .28s cubic-bezier(.2,.8,.2,1)}
+  @keyframes actif{from{background:rgba(255,255,255,.4)}}
+
+  /* Lignes cliquables : petit décalage au survol. */
+  .row[data-compte]:hover,.pal-i:hover,.pho-file li button:hover{transform:translateX(2px)}
+  .sg:hover,.puce:is(a,button):hover{transform:translateY(-1px)}
+
+  /* Fenêtres : fond qui s'assombrit, feuille qui monte. */
+  .modal:not([hidden]){animation:voile .2s ease both}
+  .modal:not([hidden]) .sheet{animation:feuille .28s cubic-bezier(.2,.8,.2,1) both}
+  @keyframes voile{from{background:rgba(9,13,22,0)}}
+  @keyframes feuille{from{opacity:0;transform:translateY(14px) scale(.98)}to{opacity:1;transform:none}}
+  @media (max-width:700px){.modal:not([hidden]) .sheet{animation-name:tiroir}@keyframes tiroir{from{transform:translateY(40%);opacity:.4}to{transform:none;opacity:1}}}
+
+  /* Message en bas de l'écran. */
+  .toast:not([hidden]){animation:toast .32s cubic-bezier(.2,.8,.2,1) both}
+  @keyframes toast{from{opacity:0;transform:translate(-50%,16px) scale(.96)}to{opacity:1;transform:translateX(-50%)}}
+
+  /* Onglets : le contenu apparaît en fondu, le soulignement s'étire. */
+  .fade [role=tabpanel]:not([hidden]),[role=tabpanel].anim-panneau{animation:panneau .26s ease both}
+  @keyframes panneau{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+  .fade .onglets [role=tab][aria-selected=true]::after,.onglets.anim [role=tab][aria-selected=true]::after{animation:trait .26s cubic-bezier(.2,.8,.2,1)}
+  @keyframes trait{from{transform:scaleX(.2);opacity:0}}
+
+  /* Signal en retard dans les onglets de fiches : pulsation discrète. */
+  .og-p.red{animation:pouls 2.4s ease-out infinite}
+  @keyframes pouls{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--bad) 55%,transparent)}70%,100%{box-shadow:0 0 0 6px transparent}}
+
+  /* Appel suivant (phoning) et nouvelle carte en tête de liste. */
+  .anim-glisse{animation:glisse .36s cubic-bezier(.2,.8,.2,1) both}
+  @keyframes glisse{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
+
+  /* Onde au clic. */
+  .onde{animation:onde .5s ease-out forwards}
+  @keyframes onde{to{transform:scale(1);opacity:0}}
+
+  /* En-tête du compte : l'avatar s'anime à l'arrivée. */
+  .fade .hero-av{animation:avatar .5s cubic-bezier(.2,1.4,.4,1) both;animation-delay:.08s}
+  @keyframes avatar{from{opacity:0;transform:scale(.6) rotate(-8deg)}to{opacity:1;transform:none}}
+}
+@media (prefers-reduced-motion:reduce){.onde{display:none}}

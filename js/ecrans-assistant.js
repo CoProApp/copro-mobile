@@ -306,7 +306,7 @@ const rendreProd = () => {
 // Pendant la réponse, seul le dernier message change (au plus une fois par image).
 let image = 0;
 const majFil = () => { image = 0; const el = C.$('#iafil'); if (!el) return;
-  const doc = document.documentElement, bas = innerHeight + scrollY >= doc.scrollHeight - 160, t = toursAffiches();
+  const doc = document.documentElement, bas = innerHeight + scrollY >= doc.scrollHeight - 48, t = toursAffiches();
   if (el.children.length === t.length && el.lastElementChild) {
     const der = el.lastElementChild, ouverts = [...der.querySelectorAll('details')].map(x => x.open);
     der.outerHTML = tourHTML(t[t.length - 1], t.length - 1);
@@ -399,7 +399,8 @@ const apresProd = () => {
     if (f === 'rdv' && c && C.ia && C.ia.actif()) { const r = (D.rdv || []).find(x => x.compte === c.id), t = r && typeof r.h === 'string' && /^\d{1,2}:\d{2}/.test(r.h) ? ` de ${hm(r.h)}` : '';
       fermerConv(); envoyerProd(`Prépare mon rendez-vous${t} avec ${c.nom} : ce qu'il faut savoir, les questions à poser, les objections probables, et une fiche de préparation à imprimer.`, { compte_id: c.id }); return; } }
   const t = C.$('#askin');
-  if (P.conv) window.scrollTo(0, document.documentElement.scrollHeight);
+  // Suit la fin du fil à l'ouverture, ou si on y était déjà ; sinon la lecture n'est pas dérangée.
+  if (P.conv && (!C.memeEcran || C.etaitEnBas)) window.scrollTo(0, document.documentElement.scrollHeight);
   if (t && t.value) { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 220) + 'px'; }
   if (t && matchMedia('(pointer: fine)').matches) t.focus({ preventScroll: true });
 };
@@ -412,7 +413,7 @@ C.screens.assistant = { render() {
 }, after() {
   if (!C.estDemo()) { apresProd(); return; }
   if (S.askPrompt) { const f = S.askPrompt; S.askPrompt = null; lancer(f, S.compte); return; }
-  if (S.chat.msgs.length) window.scrollTo(0, document.documentElement.scrollHeight);
+  if (S.chat.msgs.length && (!C.memeEcran || C.etaitEnBas)) window.scrollTo(0, document.documentElement.scrollHeight);
   if (matchMedia('(pointer: fine)').matches) { const t = C.$('#askin'); if (t) t.focus({ preventScroll: true }); }
 } };
 
@@ -422,7 +423,7 @@ const avancer = m => {
   const pas = () => {
     const i = S.chat.msgs.indexOf(m); if (i < 0) return;
     if (location.hash !== '#assistant') { m.done = true; return; }
-    const doc = document.documentElement, bas = innerHeight + scrollY >= doc.scrollHeight - 160;
+    const doc = document.documentElement, bas = innerHeight + scrollY >= doc.scrollHeight - 48;
     if (m.k < m.trace.length) m.k++; else if (m.n < m.blocs.length) m.n++; else m.done = true;
     const el = C.$('#m' + i); if (el) el.outerHTML = msgHTML(m, i);
     if (bas) window.scrollTo(0, doc.scrollHeight);

@@ -87,6 +87,35 @@ const enregistrerFichier = async (nomPropose, octets, filtres = []) => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return nomPropose;
 };
+// Ouverture d'un fichier que l'utilisateur vient d'enregistrer (agenda .ics, classeur) par le logiciel du système.
+// Droits de l'appli : documents, téléchargements et bureau, extensions de cette liste seulement.
+const ouvrirFichier = async chemin => {
+  if (!estTauri || !/\.(ics|xlsx|csv|pdf|docx)$/i.test(String(chemin || ''))) return false;
+  await T.opener.openPath(chemin);
+  return true;
+};
+
+// Notifications : greffon de l'appli de bureau (notification Windows ou macOS) ; ailleurs, API du navigateur
+// (téléphone : par le service worker quand il existe). Renvoie false si c'est refusé ou impossible.
+const notificationsPossibles = () => (estTauri ? !!(T.notification && T.notification.sendNotification) : 'Notification' in window);
+const notifier = async (titre, texte) => {
+  try {
+    if (estTauri) {
+      const n = T.notification; if (!n || !n.sendNotification) return false;
+      let ok = await n.isPermissionGranted();
+      if (!ok) ok = (await n.requestPermission()) === 'granted';
+      if (ok) n.sendNotification({ title: titre, body: texte });
+      return !!ok;
+    }
+    if (!('Notification' in window)) return false;
+    if (Notification.permission === 'default') await Notification.requestPermission();
+    if (Notification.permission !== 'granted') return false;
+    const reg = navigator.serviceWorker && navigator.serviceWorker.getRegistration ? await navigator.serviceWorker.getRegistration() : null;
+    if (reg && reg.showNotification) await reg.showNotification(titre, { body: texte, icon: 'icone.svg', tag: titre });
+    else new Notification(titre, { body: texte, icon: 'icone.svg' });
+    return true;
+  } catch (e) { console.warn('Notification impossible', e); return false; }
+};
 
 // Base locale : classe Database du greffon SQL (Database.load('sqlite:copro.db')).
 const sql = () => (estTauri && T.sql) || null;
@@ -113,5 +142,5 @@ const maj = {
   }
 };
 
-window.Natif = { estTauri, estMobile, invoke, config, secret, lienAutorise, ouvrirLien, choisirFichier, nomFichier, lireFichier, enregistrerFichier, sql, imprimer, maj };
+window.Natif = { estTauri, estMobile, invoke, config, secret, lienAutorise, ouvrirLien, choisirFichier, nomFichier, lireFichier, enregistrerFichier, ouvrirFichier, notificationsPossibles, notifier, sql, imprimer, maj };
 }

@@ -362,13 +362,18 @@ const anticiper = () => {
   <div class="fig horizon" id="fig-horizon"><svg role="img" aria-label="Fins de contrat et dates limites d'appels d'offres sur 12 mois"></svg></div>
   <div class="proches">${proches.map(x => `<div class="pr">${x.p}<div class="t">${x.html}</div></div>`).join('')}</div>`;
 };
+// Tâche « Mail à envoyer » (phoning) : bouton pour l'écrire avec un modèle, puis la marquer envoyée.
+const ecrireMail = r => (C.suivi && C.suivi.mailDeRelance(r) ? `<button class="btn sm ghost ico" data-ecrire="${esc(r.id)}" aria-label="Écrire le mail : ${esc(r.x)}" data-tip="Écrire le mail">${C.icon('mail')}</button>` : '');
+// Texte d'une relance : un mail à envoyer s'affiche en court (destinataire et objet), l'adresse passe dessous.
+const texteRelance = (r, c) => { const m = C.suivi && C.suivi.mailDeRelance(r), lien = `<a href="#" data-compte="${esc(c.id)}">${esc(c.nom)}</a>`;
+  return m ? `<b class="rel-q">Mail à ${esc(m.qui)}</b> : ${esc(m.objet)}<br><small>${lien}<span class="rel-mail">${esc(m.email)}</span></small>` : `${esc(r.x)}<br><small>${lien}</small>`; };
 const relances = rel => `<div class="bandh"><h2>Relances</h2><span class="sub">${rel.length}</span></div>
-  ${rel.map(r => { const c = C.compte(r.compte), j = r.quand.j || 0; return `<div class="row rel"><button class="okbtn" data-fait="${esc(r.id)}" aria-label="Marquer comme faite : ${esc(r.x)}">${C.icon('check')}</button><div class="t">${esc(r.x)}<br><small><a href="#" data-compte="${esc(c.id)}">${esc(c.nom)}</a></small></div><span class="pill ${j < 0 ? 'red' : j === 0 ? 'amb' : ''}">${j < 0 ? 'en retard' : j === 0 ? "aujourd'hui" : 'dans ' + j + ' j'}</span><button class="btn sm ghost ico" data-reporter="${esc(r.id)}" aria-label="Reporter : ${esc(r.x)}" data-tip="Reporter">${C.icon('cal')}</button></div>`; }).join('') || '<p class="empty">Aucune relance.</p>'}`;
+  ${rel.map(r => { const c = C.compte(r.compte), j = r.quand.j || 0; return `<div class="row rel"><button class="okbtn" data-fait="${esc(r.id)}" aria-label="Marquer comme faite : ${esc(r.x)}">${C.icon('check')}</button><div class="t">${texteRelance(r, c)}</div><span class="pill ${j < 0 ? 'red' : j === 0 ? 'amb' : ''}">${j < 0 ? 'en retard' : j === 0 ? "aujourd'hui" : 'dans ' + j + ' j'}</span>${ecrireMail(r)}<button class="btn sm ghost ico" data-reporter="${esc(r.id)}" aria-label="Reporter : ${esc(r.x)}" data-tip="Reporter">${C.icon('cal')}</button></div>`; }).join('') || '<p class="empty">Aucune relance.</p>'}`;
 const signaux = () => { const l = D.signaux.filter(s => C.mesComptes().some(c => c.id === s.compte));
   return `<div class="bandh"><h2>Ce qui a bougé chez tes comptes</h2><span class="sub">trouvé par l'analyse IA</span></div>
   ${l.map(s => { const c = C.compte(s.compte); return `<div class="row sig"><span class="sq ${C.mc(s.m)}" aria-hidden="true"></span><div class="t"><b>${esc(s.x)}</b><br><small><a href="#" data-compte="${esc(c.id)}" data-ia="1">${esc(c.nom)}</a><span class="src">${C.icon('globe')}${esc(s.src)}</span></small></div><small class="sub nowrap">${ilya(s.j)}</small></div>`; }).join('') || '<p class="empty">Rien de nouveau.</p>'}`; };
 const semaine = () => { const a = C.activiteDe(), l = [['Rendez-vous', a.rdv], ['Fiches remplies', a.fiches], ['Kilomètres', a.km]];
-  return `<div class="bandh"><h2>Cette semaine</h2><span class="sub">8 semaines</span></div>
+  return `<div class="bandh"><h2>Cette semaine</h2>${C.suivi ? C.suivi.boutonRecap() : '<span class="sub">8 semaines</span>'}</div>
   ${l.map(([lab, v]) => `<div class="wk"><span>${lab}</span><b>${v[7].toLocaleString('fr-FR')}</b>${C.spark(v, 96, 28)}</div>`).join('')}`; };
 
 // Compte réel sans aucune donnée : pas de tableau de bord vide, la première étape est l'import.
@@ -390,13 +395,15 @@ C.screens.accueil = { render() {
   const mes = C.mesComptes(), rel = D.relances.filter(r => mes.some(c => c.id === r.compte)), retard = rel.filter(r => (r.quand.j || 0) < 0).length;
   return `<div class="head" data-ecran="accueil"><div><h1>${cap(C.fjour(new Date()))}</h1><p>${resumeJour()}${retard ? `, ${retard} relance${retard > 1 ? 's' : ''} en retard` : ''}</p></div>
     <div class="acts"><button class="btn" data-go="tournee">${C.icon('tournee')}Tournée de demain</button><button class="btn pri" data-go="fiche">${C.icon('ajout')}Nouvelle fiche</button></div></div>
+  ${C.suivi ? C.suivi.carteCR() : ''}
   <div class="grid acc">
     <section class="card span2 routec">${route()}</section>
     <section class="card">${objectif()}</section>
     <section class="card span2">${anticiper()}</section>
     <section class="card">${relances(rel)}</section>
-    <section class="card span2">${signaux()}</section>
+    ${C.suivi ? `<section class="card span2" id="surveiller">${C.suivi.carteSurveiller()}</section>` : ''}
     <section class="card">${semaine()}</section>
+    <section class="card${C.suivi ? ' wide' : ' span2'}">${signaux()}</section>
   </div>`;
 }, after() { if (C.estDemo() || D.comptes.length) { C.fig('fig-horizon', drawHorizon); T.rendreFocus('accueil'); } } };
 
@@ -412,18 +419,79 @@ const garde = (c, f) => f === 'Tous' || (f === 'Prospects' && c.statut !== 'Clie
 // Réattribution (administrateur) : utilisateurs actifs ; le suivi actuel reste affiché s'il n'en fait plus partie.
 const choixSuivi = c => { const l = D.equipe.filter(u => u.statut === 'actif'), connu = l.some(u => u.id === c.owner);
   return `${connu ? '' : `<option value="" selected disabled>${c.owner ? esc(C.nomUser(c.owner) || 'Ancien utilisateur') + ' (inactif)' : 'Non attribué'}</option>`}${l.map(u => `<option value="${esc(u.id)}" ${u.id === c.owner ? 'selected' : ''}>${esc(u.nom)}${u.role === 'Admin' ? ' (admin)' : ''}</option>`).join('')}`; };
+// Filtres en plus des pastilles : ville, et suivi (dernier contact, prochaine étape) quand le module de suivi est là.
+S.sel = S.sel || new Set(); S.ville = S.ville || ''; S.dernier = S.dernier || ''; S.tri = S.tri || null;
+const DERNIER = [['', 'Tous les suivis'], ['30', 'Sans contact depuis 1 mois'], ['90', 'Sans contact depuis 3 mois'], ['jamais', 'Jamais contactés'], ['sans', 'Sans prochaine étape'], ['retard', 'Relance en retard']];
+const DOUBLONS = 'Doublons possibles';
+const dernierOk = c => {
+  if (!S.dernier || !C.suivi) return true;
+  const j = C.suivi.joursSansContact(c.id), p = C.suivi.prochaineEtape(c.id);
+  if (S.dernier === 'jamais') return j == null;
+  if (S.dernier === 'sans') return !p;
+  if (S.dernier === 'retard') return !!(p && p.retard);
+  return j == null || j >= Number(S.dernier);
+};
+const doublonsIds = () => (C.suivi ? new Set(C.suivi.doublonsPossibles().flatMap(p => [p.a.id, p.b.id])) : new Set());
+const visibles = () => {
+  const q = S.q.trim().toLowerCase(), dbl = S.filtre === DOUBLONS ? doublonsIds() : null;
+  return C.mesComptes().filter(c => (dbl ? dbl.has(c.id) : garde(c, S.filtre))).filter(c => !S.ville || c.ville === S.ville).filter(dernierOk)
+    .filter(c => !q || [c.nom, c.ville, c.type, ...c.contacts.map(k => k.nom)].join(' ').toLowerCase().includes(q));
+};
+// Tri par colonne (clic sur l'en-tête, deuxième clic : sens inverse) ; sans tri choisi, l'ordre du portefeuille.
+const CLES = { nom: c => T.normNom(c.nom), ville: c => T.normNom(c.ville) || '~', statut: c => c.statut,
+  echeance: c => { const e = C.echeance(c); return e ? e.d.getTime() : Infinity; },
+  contact: c => { const d = C.suivi && C.suivi.dernierContact(c.id); return d ? d.d.getTime() : -Infinity; } };
+const trier = l => { if (!S.tri || !CLES[S.tri.col]) return l; const k = CLES[S.tri.col], s = S.tri.sens;
+  return l.map(c => [k(c), c]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0) * s || a[1].nom.localeCompare(b[1].nom, 'fr')).map(x => x[1]); };
+const entete = (col, label) => { const on = S.tri && S.tri.col === col;
+  return `<th aria-sort="${on ? (S.tri.sens > 0 ? 'ascending' : 'descending') : 'none'}"><button type="button" class="tri" data-tri="${col}">${label}<i aria-hidden="true">${on ? (S.tri.sens > 0 ? '▲' : '▼') : '↕'}</i></button></th>`; };
+const dernierCell = c => {
+  const j = C.suivi.joursSansContact(c.id), p = C.suivi.prochaineEtape(c.id);
+  const quand = j == null ? '<span class="sub">jamais</span>' : j === 0 ? "aujourd'hui" : j === 1 ? 'hier' : `il y a ${j} j`;
+  return `<span class="nowrap${j != null && j >= 30 ? ' froid' : ''}">${quand}</span><br>${p ? `<small class="sub${p.retard ? ' retard' : ''}">${p.type === 'rdv' ? 'RDV' : p.retard ? 'Relance en retard' : 'Relance'} ${esc(C.fdate(p.d))}</small>` : '<small class="sans-etape">sans prochaine étape</small>'}`;
+};
 C.renderList = () => {
-  const q = S.q.trim().toLowerCase();
-  const l = C.mesComptes().filter(c => garde(c, S.filtre)).filter(c => !q || [c.nom, c.ville, c.type, ...c.contacts.map(k => k.nom)].join(' ').toLowerCase().includes(q));
+  const q = S.q.trim().toLowerCase(), l = trier(visibles()), suivi = !!C.suivi;
   const el = C.$('#liste'); if (!el) return;
-  el.innerHTML = l.length ? `<div class="scroll"><table class="stack pf"><thead><tr><th>Compte</th><th>Ville</th><th><span class="covh" role="img" aria-label="Métiers : copieurs, téléphonie, internet, informatique">${C.METIERS.map(m => `<i data-tip="${m}">${m.slice(0, 3)}</i>`).join('')}</span></th><th>Prochaine échéance</th><th>Statut</th>${C.isAdmin() ? '<th>Suivi par</th>' : ''}</tr></thead><tbody>
-    ${l.map(c => { const e = C.echeance(c); return `<tr class="click" data-compte="${esc(c.id)}"><td><b>${esc(c.nom)}</b>${c.npc ? ' <span class="pill red" data-tip="Opposition à la prospection">ne pas démarcher</span>' : ''}<br><small class="sub">${esc(c.type)}, ${esc(c.taille)}</small></td><td data-l="Ville">${esc(c.ville)}</td><td data-l="Métiers">${couverture(c)}</td>
-      <td data-l="Échéance">${e ? `<span class="nowrap">${esc(e.type)} ${C.pillMois(e.d)}</span>` : '<span class="sub">inconnue</span>'}</td><td data-l="Statut"><span class="pill ${c.statut === 'Client' ? 'ok' : ''}">${esc(c.statut)}</span></td>
+  if (S.filtre === DOUBLONS && suivi) {
+    const paires = C.suivi.doublonsPossibles(), carte = c => `<a href="#" data-compte="${esc(c.id)}"><b>${esc(c.nom)}</b></a>${c.ville ? ', ' + esc(c.ville) : ''}`;
+    el.innerHTML = paires.length ? paires.map(p => `<div class="row pad-x"><div class="t">${carte(p.a)} <span class="sub">et</span> ${carte(p.b)}<br><small class="sub">${esc(p.pourquoi)}</small></div><button class="btn sm" data-fusion="${esc(p.a.id)}|${esc(p.b.id)}">${C.icon('merge')}Fusionner</button></div>`).join('')
+      : '<p class="empty pad">Aucun doublon repéré dans ton portefeuille.</p>';
+    C.$('#nb').textContent = `${paires.length} doublon${paires.length > 1 ? 's' : ''} possible${paires.length > 1 ? 's' : ''}`;
+    majSelection(); return;
+  }
+  el.innerHTML = l.length ? `<div class="scroll"><table class="stack pf"><thead><tr><th class="selc"><label class="sel"><input type="checkbox" id="sel_tout" aria-label="Tout sélectionner"></label></th>${entete('nom', 'Compte')}${entete('ville', 'Ville')}<th><span class="covh" role="img" aria-label="Métiers : copieurs, téléphonie, internet, informatique">${C.METIERS.map(m => `<i data-tip="${m}">${m.slice(0, 3)}</i>`).join('')}</span></th>${entete('echeance', 'Prochaine échéance')}${suivi ? entete('contact', 'Dernier contact') : ''}${entete('statut', 'Statut')}${C.isAdmin() ? '<th>Suivi par</th>' : ''}</tr></thead><tbody>
+    ${l.map(c => { const e = C.echeance(c), pris = S.sel.has(c.id); return `<tr class="click${pris ? ' choisi' : ''}" data-compte="${esc(c.id)}"><td class="selc"><label class="sel"><input type="checkbox" data-sel="${esc(c.id)}"${pris ? ' checked' : ''} aria-label="Sélectionner ${esc(c.nom)}"></label></td><td><b>${esc(c.nom)}</b>${c.npc ? ' <span class="pill red" data-tip="Opposition à la prospection">ne pas démarcher</span>' : ''}<br><small class="sub">${esc(c.type)}, ${esc(c.taille)}</small></td><td data-l="Ville">${esc(c.ville)}</td><td data-l="Métiers">${couverture(c)}</td>
+      <td data-l="Échéance">${e ? `<span class="nowrap">${esc(e.type)} ${C.pillMois(e.d)}</span>` : '<span class="sub">inconnue</span>'}</td>${suivi ? `<td data-l="Dernier contact">${dernierCell(c)}</td>` : ''}<td data-l="Statut"><span class="pill ${c.statut === 'Client' ? 'ok' : ''}">${esc(c.statut)}</span></td>
       ${C.isAdmin() ? `<td data-l="Suivi par"><select class="reatt" data-id="${esc(c.id)}" aria-label="Réattribuer ${esc(c.nom)}">${choixSuivi(c)}</select></td>` : ''}</tr>`; }).join('')}
     </tbody></table></div>` : q ? `<p class="empty pad">Aucun compte ne correspond à « ${esc(S.q)} ». <a href="#" id="raz">Effacer la recherche</a></p>`
     : `<p class="empty pad">${C.mesComptes().length ? 'Aucun compte dans ce filtre.' : 'Aucun compte pour le moment : importe ton fichier Excel ou crée ton premier compte.'}</p>`;
   C.$('#nb').textContent = l.length + ' compte' + (l.length > 1 ? 's' : '');
+  majSelection();
 };
+// Barre des comptes sélectionnés : tournée, statut, export.
+const majSelection = () => {
+  const b = C.$('#selbar'); if (!b) return;
+  const mes = new Set(C.mesComptes().map(c => c.id)); [...S.sel].forEach(id => { if (!mes.has(id)) S.sel.delete(id); });
+  const n = S.sel.size, pl = n > 1 ? 's' : '';
+  b.hidden = !n;
+  b.innerHTML = n ? `<b>${n} compte${pl} sélectionné${pl}</b>${C.tournee ? `<button class="btn sm" id="sel_tournee">${C.icon('tournee')}Ajouter à la tournée</button>` : ''}
+    <label class="sel-statut">Statut <select id="sel_statut"><option value="">changer…</option>${Object.entries(V.LIBELLES.STATUTS).map(([k, x]) => `<option value="${k}">${esc(x)}</option>`).join('')}</select></label>
+    ${C.suivi ? `<button class="btn sm" id="sel_export">${C.icon('upload')}Exporter</button>` : ''}<button class="btn sm ghost" id="sel_aucun">Tout désélectionner</button>` : '';
+  const tout = C.$('#sel_tout'); if (tout) { const v = visibles(), k = v.filter(c => S.sel.has(c.id)).length; tout.checked = k > 0 && k === v.length; tout.indeterminate = k > 0 && k < v.length; }
+};
+const ajouterSelection = async t => {
+  const ids = [...S.sel]; if (!ids.length) return;
+  t.disabled = true; let n = 0, deja = 0;
+  try {
+    for (const id of ids) { if (await C.tournee.ajouterArret(id)) n++; else deja++; }
+    dit(`${n} compte${n > 1 ? 's' : ''} ajouté${n > 1 ? 's' : ''} à ta prochaine tournée${deja ? `, ${deja} y ${deja > 1 ? 'étaient' : 'était'} déjà` : ''}`);
+  } catch (err) { echec(err); } finally { t.disabled = false; }
+};
+const villes = () => [...new Set(C.mesComptes().map(c => c.ville).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'fr'));
+const filtres = () => { const n = C.suivi && C.mesComptes().length ? C.suivi.doublonsPossibles().length : 0;
+  if (!n && S.filtre === DOUBLONS) S.filtre = 'Tous';
+  return [...FILTRES.map(f => [f, f]), ...(n ? [[DOUBLONS, `${DOUBLONS} (${n})`]] : [])]; };
 const barresCouverture = () => { const mes = C.mesComptes(), n = mes.length;
   return C.METIERS.map(m => { const v = { nous: 0, conc: 0, inc: 0 }; mes.forEach(c => v[etat(c, m).e]++);
     return `<div class="cvb"><span class="met ${C.mc(m)}">${m}</span><div class="seg3">${['nous', 'conc', 'inc'].filter(k => v[k]).map(k => `<i class="${k}" style="flex:${v[k]}" tabindex="0" data-tip="${m}, ${ETATS[k].toLowerCase()} : ${v[k]} compte${v[k] > 1 ? 's' : ''} sur ${n}">${v[k] / n >= 0.12 ? v[k] : ''}</i>`).join('')}</div></div>`; }).join(''); };
@@ -431,9 +499,12 @@ C.screens.portefeuille = { render() {
   T.noterFocus('portefeuille');
   const autres = D.comptes.length - C.mesComptes().length;
   return `<div class="head" data-ecran="portefeuille"><div><h1>${C.isAdmin() ? "Portefeuille de l'équipe" : 'Mon portefeuille'}</h1><p><span id="nb"></span>, secteur ${esc(C.me().secteur)}${!C.isAdmin() && autres ? `, <span data-tip="${autres} compte(s) du fichier sont suivis par un collègue. Co'Pro te prévient si tu en crées un en double." tabindex="0">${autres} chez un collègue</span>` : ''}</p></div>
-    <div class="acts"><button class="btn" data-go="import">${C.icon('import')}Importer un Excel</button><button class="btn pri" id="nouveau">${C.icon('ajout')}Nouveau compte</button></div></div>
+    <div class="acts"><button class="btn" data-go="import">${C.icon('import')}Importer un Excel</button>${C.suivi && C.mesComptes().length ? `<button class="btn" id="exporter">${C.icon('upload')}Exporter (Excel)</button>` : ''}<button class="btn pri" id="nouveau">${C.icon('ajout')}Nouveau compte</button></div></div>
   ${C.mesComptes().length ? `<section class="card mb"><div class="bandh"><h2>Où tu en es, métier par métier</h2><div class="legend">${['nous', 'conc', 'inc'].map(k => `<span><i class="cv ${k}"></i>${ETATS[k]}</span>`).join('')}</div></div><div class="cvbs">${barresCouverture()}</div></section>` : ''}
-  <div class="chips filters">${FILTRES.map(f => `<button class="chip" data-f="${f}" aria-pressed="${f === S.filtre}">${f}</button>`).join('')}</div>
+  <div class="pf-filtres"><div class="chips filters">${filtres().map(([f, l]) => `<button class="chip" data-f="${f}" aria-pressed="${f === S.filtre}">${esc(l)}</button>`).join('')}</div>
+    ${C.mesComptes().length ? `<div class="pf-sel"><label><span class="sr">Ville</span><select id="f_ville"><option value="">Toutes les villes</option>${villes().map(v => `<option${v === S.ville ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
+    ${C.suivi ? `<label><span class="sr">Suivi</span><select id="f_contact">${DERNIER.map(([v, x]) => `<option value="${v}"${v === S.dernier ? ' selected' : ''}>${x}</option>`).join('')}</select></label>` : ''}</div>` : ''}</div>
+  <div class="selbar" id="selbar" role="region" aria-label="Comptes sélectionnés" hidden></div>
   <div class="card flush" id="liste"></div>`;
 }, after() { C.renderList(); T.rendreFocus('portefeuille'); } };
 
@@ -543,7 +614,7 @@ const coordonnees = c => {
   const site = l.site_web ? (/^https:\/\//i.test(l.site_web) ? `<a href="${esc(l.site_web)}" target="_blank" rel="noopener">${esc(l.site_web.replace(/^https:\/\/(www\.)?/i, '').replace(/\/$/, ''))}</a>` : esc(l.site_web)) : '';
   const situe = c.lat != null && c.lon != null;
   const loc = !situe && (c.adresse || c.ville) ? `<br><small class="sub">Pas encore situé sur la carte</small>${edit && !C.estDemo() && enLigne() ? ` <button class="btn sm" id="localiser">${C.icon('pin')}Situer</button>` : ''}` : '';
-  return `<div class="bandh"><h2>Coordonnées</h2>${edit ? `<button class="btn sm" id="editc">Modifier</button>` : ''}</div>
+  return `<div class="bandh"><h2>Coordonnées</h2>${edit ? `<span class="bandh-acts">${C.suivi ? `<button class="btn sm ghost" data-fusion="${esc(c.id)}" data-tip="Regrouper avec une fiche en double">${C.icon('merge')}Fusionner</button>` : ''}<button class="btn sm" id="editc">Modifier</button></span>` : ''}</div>
   <dl class="kv"><dt>Standard</dt><dd>${c.tel ? `<a href="tel:${esc(c.tel.replace(/[^\d+]/g, ''))}">${esc(c.tel)}</a>` : nr('non renseigné')}</dd><dt>Ouverture</dt><dd>${c.horaires ? esc(c.horaires) : nr('non renseignée')}</dd>
     <dt>Adresse</dt><dd>${c.adresse ? esc(c.adresse) : nr('non renseignée')}${loc}</dd>${c.email ? `<dt>E-mail</dt><dd><a href="mailto:${esc(c.email)}">${esc(c.email)}</a></dd>` : ''}${site ? `<dt>Site</dt><dd>${site}</dd>` : ''}</dl>`;
 };
@@ -553,21 +624,57 @@ const contacts = c => { const edit = peutModifier(c);
     return `<div class="row"><div class="av" aria-hidden="true">${esc(C.ini(k.nom))}</div><div class="t">${edit ? `<button type="button" class="nom-lien" data-contact="${esc(k.id)}" aria-haspopup="dialog" aria-label="Modifier ${esc(k.nom)}">${nom}</button>` : `<b>${nom}</b>`}<br><small>${esc(k.fonction)}</small>${npc ? ' <span class="pill red" tabindex="0" data-tip="S\'est opposé à la prospection (RGPD) : ne pas le démarcher">ne pas démarcher</span>' : ''}</div>
       ${!bloque && k.tel ? `<a class="btn sm ico" href="tel:${esc(k.tel.replace(/[^\d+]/g, ''))}" aria-label="Appeler ${esc(k.nom)}" data-tip="${esc(k.tel)}">${C.icon('tel')}</a>` : ''}${!bloque && k.email ? `<a class="btn sm ico" href="mailto:${esc(k.email)}" aria-label="Écrire à ${esc(k.nom)}" data-tip="${esc(k.email)}">${C.icon('mail')}</a>` : ''}</div>`; }).join('') || '<p class="empty">Aucun contact : à compléter lors de la visite.</p>'}`; };
 const ETAPES = D.etapes.map(e => e[0]);
+// Page du compte : l'essentiel en haut (bandeau de suivi), le reste en onglets. On revient sur « Synthèse » en changeant de compte.
+const ONGLETS = [['synthese', 'Synthèse'], ['histo', 'Historique'], ['ia', 'Analyse IA']];
+const ongletDe = c => { if (S.ongletPour !== c.id) { S.ongletPour = c.id; S.ongletCompte = 'synthese'; } return ONGLETS.some(([k]) => k === S.ongletCompte) ? S.ongletCompte : 'synthese'; };
+const nbHisto = c => c.histo.length + St().par('rdv', 'compte_id', c.id).filter(r => !r.deleted_at).length;
+const montrerOnglet = (k, focus) => {
+  S.ongletCompte = k;
+  ONGLETS.forEach(([x]) => { const b = C.$('#og_' + x), p = C.$('#op_' + x); if (b) { b.setAttribute('aria-selected', x === k); b.tabIndex = x === k ? 0 : -1; } if (p) p.hidden = x !== k; });
+  if (focus) { const b = C.$('#og_' + k); if (b) b.focus(); }
+};
+// Doublon probable de ce compte (même nom, SIRET ou téléphone) : proposition de fusion.
+const doublonsDe = c => {
+  if (!C.suivi || !peutModifier(c)) return '';
+  const l = C.suivi.doublonsPossibles().filter(p => p.a.id === c.id || p.b.id === c.id).slice(0, 2);
+  return l.map(p => { const o = p.a.id === c.id ? p.b : p.a;
+    return `<div class="alerte warn mb" role="note">${C.icon('merge')}<div><b>Doublon probable (${esc(p.pourquoi)}) : ${esc(o.nom)}${o.ville ? ', ' + esc(o.ville) : ''}</b><p>Regroupe les deux fiches pour ne garder qu'un historique.</p><button class="btn sm mt" data-fusion="${esc(c.id)}|${esc(o.id)}">${C.icon('merge')}Fusionner</button> <a href="#" class="btn sm ghost mt" data-compte="${esc(o.id)}">Voir l'autre fiche</a></div></div>`; }).join('');
+};
+// Puces d'en-tête : standard (appel, copie), adresse (Waze), horaires, e-mail, interlocuteurs, ajout d'un interlocuteur.
+const puces = (c, edit) => {
+  const npc = c.npc, l = c._ligne || {}, tel = c.tel ? c.tel.replace(/[^\d+]/g, '') : '';
+  const p = [];
+  if (c.tel) p.push(`<span class="puce">${C.icon('tel')}${npc ? esc(c.tel) : `<a href="tel:${esc(tel)}">${esc(c.tel)}</a>`}<button type="button" class="puce-b" data-copier="${esc(c.tel)}" aria-label="Copier le numéro" title="Copier">${C.icon('copy')}</button></span>`);
+  else if (edit) p.push(`<button type="button" class="puce vide" data-act="modifier">${C.icon('tel')}Ajouter le standard</button>`);
+  if (c.adresse) p.push(`<a class="puce" href="${esc(C.waze(c))}" target="_blank" rel="noopener" title="Itinéraire Waze">${C.icon('pin')}${esc(c.adresse)}</a>`);
+  if (c.horaires) p.push(`<span class="puce" title="Ouverture">${C.icon('cal')}${esc(c.horaires)}</span>`);
+  else if (edit) p.push(`<button type="button" class="puce vide" data-act="modifier">${C.icon('cal')}Ajouter des horaires</button>`);
+  if (l.email && !npc) p.push(`<button type="button" class="puce" data-mail="${esc(c.id)}" title="Écrire">${C.icon('mail')}${esc(l.email)}</button>`);
+  const prin = x => (x._ligne && x._ligne.principal ? 1 : 0), k = c.contacts.slice().sort((a, b) => prin(b) - prin(a)).slice(0, 4).map(x => {
+    const n = `<span class="puce-av" aria-hidden="true">${esc(C.ini(x.nom))}</span>${esc([x.civ, x.nom].filter(Boolean).join(' '))}${x.fonction ? `<small>${esc(x.fonction)}</small>` : ''}`;
+    return edit ? `<button type="button" class="puce" data-contact="${esc(x.id)}" title="Voir ou modifier">${n}</button>` : `<span class="puce">${n}</span>`; });
+  if (edit) k.push(`<button type="button" class="puce vide" data-act="contact">${C.icon('user')}Interlocuteur</button>`);
+  return `<div class="hero-puces">${p.join('')}</div>${k.length ? `<div class="hero-puces">${k.join('')}</div>` : ''}`;
+};
 C.screens.compte = { render() {
   T.noterFocus('compte');
-  const c = C.compte(S.compte), opps = D.opps.filter(o => o.compte === c.id), mk = D.marches.filter(m => m.lie === c.id), edit = peutModifier(c);
+  const c = C.compte(S.compte), opps = D.opps.filter(o => o.compte === c.id), mk = D.marches.filter(m => m.lie === c.id), edit = peutModifier(c), og = ongletDe(c);
   const ct = c.contrats.filter(k => k.fin).map(k => ({ c, k, d: C.rel(k.fin) })).sort((a, b) => a.d - b.d);
-  return `<div class="head" data-ecran="compte"><div><p class="crumb"><a href="#portefeuille">Portefeuille</a> › ${esc(c.type)}</p><h1>${esc(c.nom)}</h1>
-    <p class="meta">${couverture(c)}<span>${esc(c.taille)}${c.ville ? ', ' + esc(c.ville) : ''}</span><span class="pill ${c.statut === 'Client' ? 'ok' : ''}">${esc(c.statut)}</span>${c.npc ? '<span class="pill red">Ne pas démarcher</span>' : ''}${C.isAdmin() ? `<span class="sub">suivi par ${esc(C.nomUser(c.owner) || 'personne')}</span>` : ''}</p></div>
-    <div class="acts"><a class="btn" href="${esc(C.waze(c))}" target="_blank" rel="noopener">${C.icon('nav')}Waze</a><button class="btn" id="totour">${C.icon('tournee')}Tournée</button><button class="btn" id="tosim">${C.icon('simulateur')}Simuler</button><button class="btn pri" id="tofiche">${C.icon('fiche')}Remplir une fiche</button></div></div>
+  return `<div class="head${C.suivi ? ' cpt-hero' : ''}" data-ecran="compte"><div class="hero-id">${C.suivi ? `<span class="hero-av" aria-hidden="true">${esc(C.ini(c.nom))}</span>` : ''}<div><p class="crumb"><a href="#portefeuille">Portefeuille</a> › ${esc(c.type)}</p><h1>${esc(c.nom)}</h1>
+    <p class="meta">${couverture(c)}<span>${esc(c.taille)}${c.ville ? ', ' + esc(c.ville) : ''}</span><span class="pill ${c.statut === 'Client' ? 'ok' : ''}">${esc(c.statut)}</span>${c.npc ? '<span class="pill red">Ne pas démarcher</span>' : ''}${C.isAdmin() ? `<span class="sub">suivi par ${esc(C.nomUser(c.owner) || 'personne')}</span>` : ''}</p></div></div>
+    <div class="acts"><a class="btn" href="${esc(C.waze(c))}" target="_blank" rel="noopener">${C.icon('nav')}Waze</a><button class="btn" id="totour">${C.icon('tournee')}Tournée</button><button class="btn" id="tosim">${C.icon('simulateur')}Simuler</button><button class="btn pri" id="tofiche">${C.icon('fiche')}Remplir une fiche</button></div>
+    ${C.suivi ? puces(c, edit) : ''}</div>
   ${c.npc ? `<div class="alerte bad mb" role="note">${C.icon('alerte')}<div><b>La structure s'oppose à la prospection${c.npcMotif ? ' : ' + esc(c.npcMotif) : ''}.</b> Pas d'appel, d'e-mail ni de visite commerciale ; tu peux répondre à ses demandes.</div></div>` : ''}
-  <div class="cpt">
+  ${C.suivi ? C.suivi.resumeCompte(c) : ''}
+  ${doublonsDe(c)}
+  ${C.suivi ? `<div class="onglets" role="tablist" aria-label="Sections du compte">${ONGLETS.map(([k, l]) => `<button type="button" role="tab" id="og_${k}" data-onglet="${k}" aria-controls="op_${k}" aria-selected="${k === og}" tabindex="${k === og ? 0 : -1}">${l}${k === 'histo' && nbHisto(c) ? ` <span class="sub">${nbHisto(c)}</span>` : ''}</button>`).join('')}</div>` : ''}
+  <div class="cpt"${C.suivi ? ` role="tabpanel" id="op_synthese" aria-labelledby="og_synthese"${og === 'synthese' ? '' : ' hidden'}` : ''}>
     <div class="grid">
-      <section class="card ia" id="ia" aria-live="polite">${iaPanel(c)}</section>
+      ${C.suivi ? '' : `<section class="card ia" id="ia" aria-live="polite">${iaPanel(c)}</section>`}
       <section class="card"><div class="bandh"><h2>Contrats en place${c.contrats.length ? ` <span class="sub">${c.contrats.length}</span>` : ''}</h2>${edit ? `<button class="btn sm" id="addk">${C.icon('ajout')}Ajouter</button>` : ''}</div>${ct.length ? C.frise(ct, 24, false, edit) : ''}
         ${c.contrats.filter(k => !k.fin).map(k => `<div class="row"><span class="met ${C.mc(k.type)}">${esc(k.type)}</span><div class="t">${edit ? lienContrat(k) : esc(k.prestataire)}<br><small>${esc(k.detail)}</small></div><span class="sub">fin inconnue</span></div>`).join('')}
         ${c.contrats.length ? '' : `<p class="empty">Aucun contrat connu : la fiche de prospection${edit ? ', l\'import ou « Ajouter »' : ' ou l\'import'} les fera apparaître.</p>`}</section>
-      <section class="card" id="histo">${historique(c)}</section>
+      ${C.suivi ? '' : `<section class="card" id="histo">${historique(c)}</section>`}
     </div>
     <div class="grid">
       <section class="card">${coordonnees(c)}</section>
@@ -576,11 +683,14 @@ C.screens.compte = { render() {
         return `<div class="row opp"><div class="t">${edit && C.ouvrirAffaire ? `<button type="button" class="nom-lien" data-ouvriraff="${esc(o.id)}" aria-haspopup="dialog">${esc(o.titre)}</button>` : `<b>${esc(o.titre)}</b>`}<span class="stn" role="img" aria-label="Étape : ${esc(o.etape)}" data-tip="${esc(o.etape)}">${ETAPES.map((e, i) => `<i class="${i <= k ? 'on' : ''}"></i>`).join('')}</span></div>${o._ligne && o._ligne.montant == null ? '<span class="sub nowrap">à chiffrer</span>' : `<b class="num">${C.eur(o.montant)}</b>`}</div>`; }).join('') || '<p class="empty">Aucune affaire.</p>'}</section>
       ${mk.length ? `<section class="card"><div class="bandh"><h2>Appel d'offres en cours</h2></div>${mk.map(m => `<div class="row"><span class="borne ${m.limite.j <= 15 ? 'r' : ''}"><b>J-${m.limite.j}</b></span><div class="t"><b>${esc(m.titre)}</b><br><small>${esc(m.estim)}</small></div></div>`).join('')}</section>` : ''}
     </div>
-  </div>`;
+  </div>
+  ${C.suivi ? `<div role="tabpanel" id="op_histo" aria-labelledby="og_histo"${og === 'histo' ? '' : ' hidden'}><section class="card" id="histo">${historique(c)}</section></div>
+  <div role="tabpanel" id="op_ia" aria-labelledby="og_ia"${og === 'ia' ? '' : ' hidden'}><section class="card ia" id="ia" aria-live="polite">${iaPanel(c)}</section></div>` : ''}`;
 }, after() {
   T.rendreFocus('compte');
   if (!S.iaAuto) return;
   S.iaAuto = false;
+  if (C.suivi) montrerOnglet('ia');
   const c = C.compte(S.compte);
   // Lien d'un signal : en démonstration l'analyse se rejoue ; sinon on montre l'analyse enregistrée (jamais de nouvelle analyse payante sans clic).
   if (C.estDemo() && !S.ia[S.compte]) runIA(S.compte); else { const el = C.$('#ia'); if (el && c && D.analyses[c.id]) el.scrollIntoView({ block: 'nearest' }); }
@@ -759,7 +869,7 @@ const modalRdv = (c, id, init = {}) => {
     <label class="f wide">Compte rendu<textarea id="rv_cr" rows="3" maxlength="4000" placeholder="Décisions, prochaines étapes…">${esc(v.compte_rendu || '')}</textarea></label>` : ''}
     <p class="foot-note wide">${C.icon('info')}Le rendez-vous du jour s'affiche dans « Ma journée », avec la route et Waze.</p>
     <div class="alerte bad wide" id="rv_err" role="alert" hidden></div>
-    <div class="acts wide" id="rv_acts"><button class="btn pri" type="submit">Enregistrer</button><button class="btn" type="button" data-close>Annuler</button>${r ? `<button class="btn ghost" type="button" id="rv_suppr">${C.icon('trash')}Supprimer</button>` : ''}</div>
+    <div class="acts wide" id="rv_acts"><button class="btn pri" type="submit">Enregistrer</button><button class="btn" type="button" data-close>Annuler</button>${r && C.suivi ? `<button class="btn" type="button" data-agenda="${esc(r.id)}">${C.icon('cal')}Ajouter à mon agenda</button>` : ''}${r ? `<button class="btn ghost" type="button" id="rv_suppr">${C.icon('trash')}Supprimer</button>` : ''}</div>
   </form>`);
 };
 // Depuis la fiche de prospection : rendez-vous pré-rempli (jour, objet).
@@ -785,12 +895,12 @@ const modalContrat = (c, id) => {
   </form>`);
 };
 // Envoi commun : nombre mal saisi signalé, contrôles avant écriture, bouton occupé pendant l'enregistrement.
-const soumettreFenetre = async (formId, boite, champs, lire, travail, message) => {
+const soumettreFenetre = async (formId, boite, champs, lire, travail, message, apres) => {
   const form = C.$('#' + formId); if (!form || enCours) return;
   const mauvais = [...form.querySelectorAll('input[type="number"]')].find(x => x.validity && x.validity.badInput);
   if (mauvais) { montrer(boite, erreur('Nombre illisible : corrige le champ.'), {}); mauvais.focus(); return; }
   enCours = true; occuper(form, true, 'Enregistrement…');
-  try { const f = lire(); await travail(form, f); C.close(); dit(message(form, f)); }
+  try { const f = lire(), res = await travail(form, f); C.close(); dit(message(form, f)); if (apres) apres(res, form, f); }
   catch (err) { occuper(form, false); montrer(boite, err, champs); }
   finally { enCours = false; }
 };
@@ -805,7 +915,18 @@ const soumettreRdv = () => soumettreFenetre('rv_form', 'rv_err', CHAMPS_RDV, () 
   const f = { objet: val('rv_objet'), date: val('rv_date'), heure: val('rv_heure'), duree: val('rv_duree'), contact: val('rv_contact'), lieu: val('rv_lieu') };
   if (C.$('#rv_statut')) { f.statut = val('rv_statut'); f.compte_rendu = val('rv_cr'); }
   return f;
-}, (form, f) => T.enregistrerRdv(form.dataset.cpt, f, form.dataset.id || null), form => (form.dataset.id ? 'Rendez-vous modifié' : 'Rendez-vous planifié'));
+}, (form, f) => T.enregistrerRdv(form.dataset.cpt, f, form.dataset.id || null), form => (form.dataset.id ? 'Rendez-vous modifié' : 'Rendez-vous planifié'),
+// Nouveau rendez-vous : proposition de l'ajouter à l'agenda (Outlook, Google…).
+(res, form) => { if (!form.dataset.id && res && res.id && C.suivi) C.suivi.proposerAgenda(String(res.id), 'Rendez-vous planifié : à ton agenda ?'); });
+// Fenêtres réutilisées par la recherche rapide (Ctrl+K) et les cartes de suivi, hors de la page du compte.
+C.fenetres = { echange: c => modalEchange(c), rdv: (c, init) => modalRdv(c, null, init), contact: c => modalContact(c), compte: () => modalCompte() };
+// Changement de statut de plusieurs comptes (portefeuille) : comptes que je peux modifier, statut permis par la base.
+T.changerStatut = async (ids, statut) => {
+  if (!V.LIBELLES.STATUTS[statut]) throw erreur('Statut inconnu.');
+  const l = ids.map(id => St().ligne('comptes', id)).filter(x => x && !x.deleted_at && peutModifier(C.compte(x.id)) && x.statut !== statut);
+  for (const x of l) await St().enregistrer('comptes', { id: String(x.id), statut });
+  return l.length;
+};
 const soumettreContrat = () => soumettreFenetre('kt_form', 'kt_err', CHAMPS_CONTRAT, () => ({
   metier: val('kt_metier'), prestataire: val('kt_presta'), est_notre_contrat: !!(C.$('#kt_nous') && C.$('#kt_nous').checked), detail: val('kt_detail'),
   debut: val('kt_debut'), fin: val('kt_fin'), duree_mois: val('kt_duree'), loyer: val('kt_loyer'), periodicite: val('kt_per'), notes: val('kt_notes')
@@ -866,10 +987,20 @@ document.addEventListener('click', e => {
   if (t.id === 'nouveau') modalCompte();
   if (t.id === 'histotout') { const c = compteOuvert(); S.histoTout = c ? c.id : null; const h = C.$('#histo'); if (h && c) { h.innerHTML = historique(c); const r = h.querySelectorAll('.row')[8]; if (r) { r.setAttribute('tabindex', '-1'); r.focus(); } } }
   if (t.dataset.voirfiche) { e.preventDefault(); if (C.ficheVoir) C.ficheVoir(t.dataset.voirfiche); }
+  if (t.dataset.tri) { const col = t.dataset.tri; S.tri = { col, sens: S.tri && S.tri.col === col ? -S.tri.sens : 1 }; C.renderList(); const b = C.$(`[data-tri="${col}"]`); if (b) b.focus(); }
+  if (t.id === 'sel_aucun') { S.sel.clear(); C.renderList(); }
+  if (t.dataset.copier) { const x = t.dataset.copier; (C.suivi ? C.suivi.copier(x) : Promise.resolve(false)).then(ok => C.toast(ok ? `Copié : ${x}` : 'Copie impossible')); }
+  if (t.id === 'sel_tournee') ajouterSelection(t);
+  if (t.id === 'sel_export' || t.id === 'exporter') { const ids = t.id === 'sel_export' ? [...S.sel] : null; t.disabled = true; C.suivi.exporterExcel(ids).catch(echec).finally(() => { t.disabled = false; }); }
   const c = compteOuvert(); if (!c || location.hash !== '#compte' && !t.closest('#modal')) return;
+  if (t.dataset.onglet) montrerOnglet(t.dataset.onglet);
   if (t.id === 'totour') ajouterTournee(c);
   if (t.id === 'analyser' || t.id === 'iaredo') lancerIA(c.id, t.id === 'iaredo');
   if (!peutModifier(c)) return;
+  if (t.dataset.act === 'noter' && !t.dataset.regle) modalEchange(c);
+  if (t.dataset.act === 'rdv' && !t.dataset.regle) modalRdv(c);
+  if (t.dataset.act === 'modifier' && !t.dataset.regle) modalModifier(c);
+  if (t.dataset.act === 'contact' && !t.dataset.regle) modalContact(c);
   if (t.id === 'addc') modalContact(c);
   if (t.dataset.contact) modalContact(c, t.dataset.contact);
   if (t.id === 'editc') modalModifier(c);
@@ -905,6 +1036,27 @@ document.addEventListener('change', e => {
   if (e.target.id === 'kt_nous') { const p = C.$('#kt_presta'); if (p) { p.disabled = e.target.checked; if (e.target.checked) p.value = ''; } }
 });
 document.addEventListener('input', e => { if (e.target.closest && e.target.closest('#cf_form') && !C.$('#cf_form').dataset.id && ['cf_nom', 'cf_cp', 'cf_siret'].includes(e.target.id)) oublierDoublons(); });
+// Onglets de la page du compte : flèches gauche et droite, début et fin.
+document.addEventListener('keydown', e => {
+  const t = e.target; if (!t.dataset || !t.dataset.onglet || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault();
+  const i = ONGLETS.findIndex(([k]) => k === t.dataset.onglet), n = ONGLETS.length;
+  const j = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + n) % n;
+  montrerOnglet(ONGLETS[j][0], true);
+});
+// Portefeuille : sélection (cases), filtres ville et dernier contact, statut des comptes sélectionnés.
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset && t.dataset.sel) { if (t.checked) S.sel.add(t.dataset.sel); else S.sel.delete(t.dataset.sel); const tr = t.closest('tr'); if (tr) tr.classList.toggle('choisi', t.checked); majSelection(); }
+  if (t.id === 'sel_tout') { visibles().forEach(c => { if (t.checked) S.sel.add(c.id); else S.sel.delete(c.id); }); C.renderList(); const x = C.$('#sel_tout'); if (x) x.focus(); }
+  if (t.id === 'f_ville') { S.ville = t.value; C.renderList(); }
+  if (t.id === 'f_contact') { S.dernier = t.value; C.renderList(); }
+  if (t.id === 'sel_statut' && t.value) {
+    const statut = t.value, ids = [...S.sel]; t.disabled = true;
+    T.changerStatut(ids, statut).then(n => { dit(n ? `${n} compte${n > 1 ? 's' : ''} passé${n > 1 ? 's' : ''} en ${V.LIBELLES.STATUTS[statut].toLowerCase()}` : 'Rien à changer'); })
+      .catch(echec).finally(() => { t.disabled = false; t.value = ''; });
+  }
+});
 document.addEventListener('change', e => {
   const s = e.target; if (!s.classList || !s.classList.contains('reatt')) return;
   const c = C.compte(s.dataset.id), owner = s.value; if (!c || !owner || owner === c.owner) return;
