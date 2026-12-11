@@ -32,3 +32,37 @@ button.doc.add:disabled{opacity:.55;cursor:default}
 .tarif-t td.num,.tarif-t th.num{text-align:right;font-variant-numeric:tabular-nums}
 .tarif-g{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px}
 .tarif-p .prog{margin-top:8px}
+
+/* Vue client : prix d'achat, marges, minimums et points de vigilance masqués (écran montré au client). */
+.cli .int,.catlist.cli .catp{display:none!important}
+
+/* Métiers de la proposition : chacun se propose depuis sa famille du catalogue. */
+.grp-h .gst{margin-left:auto}
+.grp-h .btn{flex:none}
+.grp-m.vide .grp-h{background:none}
+.grp-m.vide .gst{font:400 14px/1.3 Barlow,system-ui,sans-serif;color:var(--mute)}
+
+/* Options d'une ligne : les choisies, les autres repliées. */
+.olink{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:4px 8px;border:0;background:none;font:inherit;font-size:14px;font-weight:600;color:var(--brand-t);cursor:pointer}
+.olink svg.i{width:16px;height:16px}
+.olink:hover{text-decoration:underline}
+.bilan-r{width:100%;margin-top:14px}
+
+/* Bandeau du résultat : en bas de l'écran quand le bilan n'est pas à côté, à gauche du bouton de l'assistant. */
+.simbar{position:sticky;bottom:24px;z-index:5;margin:16px 68px 0 0}
+.sb{display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px;width:100%;min-height:56px;padding:8px 16px;border:1px solid var(--brand-line);border-radius:14px;background:var(--surface);box-shadow:0 6px 20px rgba(0,0,0,.22);font:inherit;color:var(--ink);text-align:left;cursor:pointer}
+.sb>span{display:grid;gap:1px}
+.sb small{font-size:12px;color:var(--mute)}
+.sb b{font:600 16px/1.2 var(--disp);font-variant-numeric:tabular-nums;white-space:nowrap}
+.sb .sb-e b{font-size:19px;color:var(--ok)}
+.sb .sb-e.neg b{color:var(--bad)}
+.sb .lo b{color:var(--warn)}
+.sb .sb-a{display:inline-flex;align-items:center;gap:4px;margin-left:auto;font-weight:700;color:var(--warn)}
+.sb .sb-a svg.i{width:18px;height:18px}
+@media (min-width:1101px){.simbar{display:none}}
+@media (max-width:700px){
+  .simbar{bottom:calc(84px + env(safe-area-inset-bottom));margin-right:60px}
+  .sb{gap:2px 14px;padding:6px 12px}
+  .sb .sb-e b{font-size:17px}
+  .sb b{font-size:15px}
+}

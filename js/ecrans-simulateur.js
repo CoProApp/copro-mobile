@@ -185,21 +185,34 @@ const bilanHTML = T => `<div class="kl">${T.eco >= 0 ? 'Économie pour le client
   <div class="legend mt"><span><i class="dot-a"></i>Aujourd'hui</span><span><i class="dot-b"></i>Proposition</span></div>
   <div class="mdbs">${miniDB(T)}</div>
   <dl class="bl">${T.loc ? `<dt>Loyer</dt><dd>${T.loc.ok ? `${eur(T.loc.trim)} par trimestre` : '<span class="pill red">à revoir</span>'}</dd>` : ''}<dt>À l'installation</dt><dd>${eur(T.unique)}</dd><dt>Rentabilisé en</dt><dd>${T.retour === null ? '–' : T.retour === 0 ? 'tout de suite' : T.retour + ' mois'}</dd></dl>
-  <div class="mrg"><div class="mh"><span>Ta marge</span><b>${eur(T.margeU)}, ${Math.round(T.pct)} %</b></div><div class="tgt" data-tip="Ton objectif : ${esc(CAT.margeCible)} % sur le prix d'achat" tabindex="0"><i class="${T.pct < CAT.margeCible ? 'lo' : ''}" style="width:${Math.min(100, T.pct / ((CAT.margeCible || 25) * 2) * 100)}%"></i><em style="left:50%"></em></div><small class="sub">+ ${e2(T.margeR)} par mois sur les abonnements</small></div>
-  ${T.alertes.length ? `<button class="alink" data-simtab="offre" data-goal="alertes">${C.icon('alerte')}${T.alertes.length} point${T.alertes.length > 1 ? 's' : ''} de vigilance</button>` : ''}`;
+  <div class="mrg int"><div class="mh"><span>Ta marge</span><b>${eur(T.margeU)}, ${Math.round(T.pct)} %</b></div><div class="tgt" data-tip="Ton objectif : ${esc(CAT.margeCible)} % sur le prix d'achat" tabindex="0"><i class="${T.pct < CAT.margeCible ? 'lo' : ''}" style="width:${Math.min(100, T.pct / ((CAT.margeCible || 25) * 2) * 100)}%"></i><em style="left:50%"></em></div><small class="sub">+ ${e2(T.margeR)} par mois sur les abonnements</small></div>
+  ${T.alertes.length ? `<button class="alink int" data-simtab="offre" data-goal="alertes">${C.icon('alerte')}${T.alertes.length} point${T.alertes.length > 1 ? 's' : ''} de vigilance</button>` : ''}
+  <button class="btn sm bilan-r" data-rapport ${T.L.length ? '' : 'disabled'}>${C.icon('doc')}Rapport pour le client</button>`;
+// Bandeau du résultat en bas de l'écran, quand le bilan n'est pas à côté (écran étroit, téléphone) : un appui mène au bilan.
+const barreHTML = T => { const a = T.alertes.filter(x => x[0] !== 'info').length;
+  return `<button class="sb" data-simbilan aria-label="Voir le bilan détaillé"><span class="sb-e ${T.eco >= 0 ? '' : 'neg'}"><small>${T.eco >= 0 ? 'Économie client' : 'Surcoût client'}</small><b>${eur(Math.abs(T.eco))} par mois</b></span>`
+    + `${T.loc && T.loc.ok ? `<span><small>Loyer</small><b>${eur(T.loc.trim)} par trim.</b></span>` : ''}`
+    + `${T.achatU ? `<span class="int ${T.pct < CAT.margeCible ? 'lo' : ''}"><small>Ta marge</small><b>${Math.round(T.pct)} %</b></span>` : ''}`
+    + `${a ? `<span class="sb-a int" title="Points de vigilance">${C.icon('alerte')}${a}</span>` : ''}</button>`; };
 const sousPV = x => x.paU != null ? `${Math.round(x.taux)} % de marge` : x.p.paliers ? `${e2(x.pvU)} l'unité` : '';
 const perTxt = p => p.per === 'mois' ? 'par mois' : p.per === 'trim' ? 'par trimestre' : p.per === 'an' ? 'par an' : '';
 const PER_OPT = { mois: 'mois', trim: 'trimestre', an: 'an' };
 const prixOpt = (p, o) => { const x = CAT.prixOption(p, o); if (!x) return ''; if (x.inclus) return 'inclus';
   return `${e2(x.pa != null ? x.pa : x.pv || 0)}${x.per ? ' par ' + PER_OPT[x.per] : ''}`; };
+// Options d'une ligne : celles choisies, les autres repliées derrière un bouton (un copieur en a souvent une dizaine).
+const optionsHTML = (l, p, opts) => { if (!opts.length) return ''; const ouv = !!(S.simOptOuv || {})[l.uid], vis = ouv ? opts : opts.filter(o => l.opts.includes(o)), cache = opts.length - vis.length;
+  return `<div class="ln-o">${vis.map(o => { const op = CAT.options[o], on = l.opts.includes(o); return `<button class="ochip" data-lo="${esc(o)}" aria-pressed="${on}">${C.icon(on ? 'check' : 'ajout')}${esc(op.nom)}<small class="int">${prixOpt(p, o)}</small></button>`; }).join('')}`
+    + `${cache || ouv ? `<button class="olink" data-lopen aria-expanded="${ouv}">${ouv ? 'Replier les options' : vis.length ? `+ ${cache} autre${cache > 1 ? 's' : ''} option${cache > 1 ? 's' : ''}` : `${C.icon('ajout')}${cache} option${cache > 1 ? 's' : ''} possible${cache > 1 ? 's' : ''}`}</button>` : ''}</div>`; };
 const ligneHTML = x => { const l = x.l, p = x.p, opts = (p.opts || []).filter(o => CAT.options[o]);
   return `<div class="ln" data-uid="${l.uid}"><div class="ln-n"><b>${esc(p.nom)}</b><small>${esc(p.d)}${p.per !== 'u' ? (p.d ? ', ' : '') + perTxt(p) : ''}${x.fas ? `, frais d'accès ${e2(x.fas.pv)}` : ''}</small></div>
     <div class="qty" role="group" aria-label="Quantité de ${esc(p.nom)}"><button data-lq="-1" aria-label="Retirer un">−</button><input type="number" min="1" value="${l.q}" data-lqi aria-label="Quantité de ${esc(p.nom)}"><button data-lq="1" aria-label="Ajouter un">+</button></div>
-    ${x.paU != null ? `<div class="ln-pa"><small>achat</small><span>${e2(x.paU)}</span></div><div class="ln-m"><small>marge</small><span class="mg"><input type="number" step="any" value="${l.mv}" data-lm aria-label="Marge sur ${esc(p.nom)}"><button class="mu" data-lu aria-label="Marge en ${l.mu === '%' ? 'pourcentage' : 'euros'} : changer d'unité">${l.mu}</button></span></div>`
-      : `<div class="ln-pa ln-tarif"><small>tarif</small><span>${p.paliers ? 'selon la quantité' : 'prix fixe'}</span></div>`}
-    <div class="ln-pv"><small>vente${p.per !== 'u' ? ' ' + perTxt(p) : ''}</small><b data-pv>${e2(x.total)}</b><small data-pvu>${sousPV(x)}</small></div>
+    ${x.paU != null ? `<div class="ln-pa int"><small>achat</small><span>${e2(x.paU)}</span></div><div class="ln-m int"><small>marge</small><span class="mg"><input type="number" step="any" value="${l.mv}" data-lm aria-label="Marge sur ${esc(p.nom)}"><button class="mu" data-lu aria-label="Marge en ${l.mu === '%' ? 'pourcentage' : 'euros'} : changer d'unité">${l.mu}</button></span></div>`
+      : `<div class="ln-pa ln-tarif int"><small>tarif</small><span>${p.paliers ? 'selon la quantité' : 'prix fixe'}</span></div>`}
+    <div class="ln-pv"><small>vente${p.per !== 'u' ? ' ' + perTxt(p) : ''}</small><b data-pv>${e2(x.total)}</b><small data-pvu class="int">${sousPV(x)}</small></div>
     <button class="btn sm ico ghost ln-x" data-ldel aria-label="Retirer ${esc(p.nom)}">${C.icon('trash')}</button>
-    ${opts.length ? `<div class="ln-o">${opts.map(o => { const op = CAT.options[o], on = l.opts.includes(o); return `<button class="ochip" data-lo="${esc(o)}" aria-pressed="${on}">${C.icon(on ? 'check' : 'ajout')}${esc(op.nom)}<small>${prixOpt(p, o)}</small></button>`; }).join('')}</div>` : ''}</div>`; };
+    ${optionsHTML(l, p, opts)}</div>`; };
+// Famille du catalogue qui ouvre pour un métier (Copieurs, Téléphonie, Internet, Informatique).
+const familleDe = m => (CAT.familles.find(x => x[2] === m) || [])[0];
 const sousTotal = (T, m) => { const o = T.parM[m]; return `${eur(o.prop)} par mois${o.unique ? ` + ${eur(o.unique)} à l'installation` : ''}`; };
 const finInfo = (s, T) => { if (s.fin.mode === 'achat') return `<div class="fi"><span>Matériel payé à la commande</span><b>${eur(T.base)}</b></div>`;
   if (!T.loc) return '<p class="empty">Aucun matériel à financer.</p>';
@@ -248,25 +261,27 @@ const vueActuel = (s, T) => { const imp = S.simImport;
       <button class="doc add" id="simfile" ${imp ? 'disabled' : ''}>${C.icon('upload')}<span class="t"><b>Lire une facture ou un contrat</b><small>PDF ou photo : les montants te sont proposés, tu les vérifies</small></span></button></div></section>
   <section class="card flush"><div class="bandh pad"><h2>Ce que le client paie aujourd'hui</h2><b id="actot">${eur(T.actuel)} par mois</b></div>
     <div id="aclignes">${actuelHTML(s)}</div>
-    <div class="addl pad"><select id="nm" aria-label="Métier">${C.METIERS.map(m => `<option>${esc(m)}</option>`).join('')}</select><input type="text" id="nl" placeholder="Ce qui est facturé" aria-label="Libellé"><span class="unit"><input type="number" id="nv" step="any" min="0" placeholder="0" aria-label="Montant par mois"><i>€/mois</i></span><button class="btn" id="addact">${C.icon('ajout')}Ajouter</button></div></section>
+    <div class="addl pad"><select id="nm" aria-label="Métier">${C.METIERS.map(m => `<option ${m === S.simMet ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select><input type="text" id="nl" placeholder="Ce qui est facturé" aria-label="Libellé"><span class="unit"><input type="number" id="nv" step="any" min="0" placeholder="0" aria-label="Montant HT"><i>€</i></span><select id="np" aria-label="Montant payé">${perOpts(S.simPer || 'mois')}</select><button class="btn" id="addact">${C.icon('ajout')}Ajouter</button></div></section>
   ${contratHTML(s)}
   <section class="card"><div class="bandh"><h2>Volumes d'impression par mois</h2><span class="sub">relevés sur le contrat ou les compteurs</span></div>
     <div class="grid g2"><label class="f">Pages noir<span class="unit"><input type="number" min="0" value="${s.volumes.nb}" data-vol="nb"><i>pages</i></span></label><label class="f">Pages couleur<span class="unit"><input type="number" min="0" value="${s.volumes.coul}" data-vol="coul"><i>pages</i></span></label></div></section>
   <div class="acts end"><button class="btn pri" data-simtab="offre">Préparer la proposition ${C.icon('fleche')}</button></div>`; };
 const vueOffre = (s, T) => { const b = CAT.location[s.fin.bailleur], sol = solde(s), r = s.actuel.find(x => x.reste), maj = b ? b.majoration || CAT.majoration : CAT.majoration;
   return `${s.retirees && s.retirees.length ? `<div class="alerte warn">${C.icon('alerte')}<span>${s.retirees.length > 1 ? `${s.retirees.length} produits ne sont plus` : 'Un produit n\'est plus'} au catalogue, retiré${s.retirees.length > 1 ? 's' : ''} de la proposition : ${esc(s.retirees.join(', '))}.</span></div>` : ''}
-  <section class="card flush"><div class="bandh pad"><h2>Ta proposition</h2><button class="btn pri sm" id="catalogue">${C.icon('ajout')}Ajouter un produit</button></div>
-    ${C.METIERS.map(m => { const L = T.L.filter(x => x.m === m); if (!L.length) return ''; return `<div class="grp-m" data-grp="${esc(m)}"><div class="grp-h"><span class="met ${C.mc(m)}">${esc(m)}</span><span class="gst">${sousTotal(T, m)}</span></div>${L.map(ligneHTML).join('')}</div>`; }).join('') || '<p class="empty pad">Ajoute des produits depuis le catalogue.</p>'}</section>
-  <div class="grid g2"><section class="card"><div class="bandh"><h2>Financement du matériel</h2><div class="seg" role="radiogroup" aria-label="Mode de financement">${[['loc', 'Location'], ['achat', 'Achat']].map(([k, l]) => `<button role="radio" aria-checked="${s.fin.mode === k}" data-finmode="${k}">${l}</button>`).join('')}</div></div>
+  <section class="card flush"><div class="bandh pad"><h2>Ta proposition</h2><button class="btn sm" id="catalogue">${C.icon('search')}Chercher un produit</button></div>
+    ${C.METIERS.map(m => { const L = T.L.filter(x => x.m === m), f = familleDe(m), a = T.comp.find(x => x.m === m), act = a ? a.act : 0; if (!f && !L.length) return '';
+      return `<div class="grp-m${L.length ? '' : ' vide'}" data-grp="${esc(m)}"><div class="grp-h"><span class="met ${C.mc(m)}">${esc(m)}</span><span class="gst">${L.length ? sousTotal(T, m) : act ? `${eur(act)} par mois aujourd'hui, gardé tel quel` : 'rien de proposé'}</span>${f ? `<button class="btn sm${L.length ? ' ghost' : ''}" data-catouvre="${esc(f)}" aria-label="${L.length ? 'Ajouter' : 'Proposer'} : ${esc(m)}">${C.icon('ajout')}${L.length ? 'Ajouter' : 'Proposer'}</button>` : ''}</div>${L.map(ligneHTML).join('')}</div>`; }).join('')}</section>
+  ${T.mat > 0 || sol || T.cp.has ? `<div class="grid${(T.mat > 0 || sol) && T.cp.has ? ' g2' : ''}">` : ''}${T.mat > 0 || sol ? `<section class="card"><div class="bandh"><h2>Financement du matériel</h2><div class="seg" role="radiogroup" aria-label="Mode de financement">${[['loc', 'Location'], ['achat', 'Achat']].map(([k, l]) => `<button role="radio" aria-checked="${s.fin.mode === k}" data-finmode="${k}">${l}</button>`).join('')}</div></div>
       ${s.fin.mode === 'loc' && b ? `<label class="f">Bailleur<select data-fin="bailleur">${Object.entries(CAT.location).map(([k, v]) => `<option value="${esc(k)}" ${k === s.fin.bailleur ? 'selected' : ''}>${esc(v.nom)}</option>`).join('')}</select></label>
       <div class="f mt"><span>Durée</span><div class="chips">${(CAT.durees || []).map(d => `<button class="chip" data-duree="${d}" aria-pressed="${d === s.fin.duree}" ${b.durees[d] ? '' : `disabled data-tip="${esc(b.nom)} ne finance pas sur ${d} trimestres"`}>${d} trim.</button>`).join('')}</div></div>
       <label class="check mt"><input type="checkbox" data-fin="mandat" ${s.fin.mandat ? 'checked' : ''}> Mandat administratif ou virement (+${pctF((maj - 1) * 100)} %)</label>` : ''}
       ${sol ? `<label class="check mt"><input type="checkbox" data-fin="rachat" ${s.fin.rachat ? 'checked' : ''}> Racheter le contrat en cours : ${r.reste} mois, ${eur(sol)}</label>` : ''}
-      <div id="fininfo" class="mt">${finInfo(s, T)}</div></section>
-    <section class="card"><div class="bandh"><h2>Coût copie</h2></div>
-      <div class="grid g2"><label class="f">Prix page noir<span class="unit"><input type="number" step="0.0001" min="0" value="${s.cpc.nb}" data-cpc="nb"><i>€</i></span>${T.cp.has ? `<small class="sub">minimum ${cpcF(T.cp.minNb)}</small>` : ''}</label><label class="f">Prix page couleur<span class="unit"><input type="number" step="0.0001" min="0" value="${s.cpc.coul}" data-cpc="coul"><i>€</i></span>${T.cp.has ? `<small class="sub">minimum ${cpcF(T.cp.minCoul)}</small>` : ''}</label></div>
-      <div id="copinfo" class="mt">${copInfo(s, T)}</div></section></div>
-  <section class="card" id="alertes"><div class="bandh"><h2>Points de vigilance</h2></div><div id="alertes-l" class="alertes">${alertesHTML(T)}</div></section>
+      <div id="fininfo" class="mt">${finInfo(s, T)}</div></section>` : ''}
+    ${T.cp.has ? `<section class="card"><div class="bandh"><h2>Coût copie</h2></div>
+      <div class="grid g2"><label class="f">Prix page noir<span class="unit"><input type="number" step="0.0001" min="0" value="${s.cpc.nb}" data-cpc="nb"><i>€</i></span><small class="sub int">minimum ${cpcF(T.cp.minNb)}</small></label><label class="f">Prix page couleur<span class="unit"><input type="number" step="0.0001" min="0" value="${s.cpc.coul}" data-cpc="coul"><i>€</i></span><small class="sub int">minimum ${cpcF(T.cp.minCoul)}</small></label>
+        <label class="f">Pages noir par mois<span class="unit"><input type="number" min="0" value="${s.volumes.nb}" data-vol="nb"><i>pages</i></span></label><label class="f">Pages couleur par mois<span class="unit"><input type="number" min="0" value="${s.volumes.coul}" data-vol="coul"><i>pages</i></span></label></div>
+      <div id="copinfo" class="mt">${copInfo(s, T)}</div></section>` : ''}${T.mat > 0 || sol || T.cp.has ? '</div>' : ''}
+  <section class="card int" id="alertes"><div class="bandh"><h2>Points de vigilance</h2></div><div id="alertes-l" class="alertes">${alertesHTML(T)}</div></section>
   <div class="acts end"><button class="btn pri" data-simtab="comp">Voir le comparatif ${C.icon('fleche')}</button></div>`; };
 const affaire = s => s.oppId && St() && St().pret && (St().ligne('opportunites', s.oppId) || {}).deleted_at == null && St().ligne('opportunites', s.oppId);
 const vueComp = (s, T) => `<section class="card"><div class="bandh"><h2>Par métier, chaque mois</h2><button class="btn sm ghost twinb" data-twin="fig-db" aria-pressed="false">${C.icon('filtre')}Tableau</button></div>
@@ -299,9 +314,11 @@ const pastilles = s => { const ex = !C.estDemo() && CAT.source === 'exemple';
   return `<span id="simsave">${saveHTML(s)}</span>${ex ? ` <span class="pill amb" tabindex="0" data-tip="${C.isAdmin() ? "Aucun tarif importé : le simulateur chiffre avec le catalogue d'exemple" : "Aucun tarif importé : demande à ton administrateur d'importer les tarifs de l'équipe"}">prix d'exemple</span>` : ''}${ex && C.isAdmin() ? ` <button class="btn sm" id="simtarifs">${C.icon('upload')}Importer les tarifs</button>` : ''}`; };
 C.screens.simulateur = { render() {
   const s = sim(), T = totaux(s), id = simId(), n = s.docs.length;
-  return `<div class="head"><div><h1 id="simh1">${esc(titre(T))}</h1><p class="simhp"><select id="simcpt" class="inline-sel" aria-label="Compte simulé">${C.mesComptes().map(c => `<option value="${esc(c.id)}" ${c.id === id ? 'selected' : ''}>${esc(c.nom)}</option>`).join('')}</select> <span class="sub">${n} document${n > 1 ? 's' : ''}</span> ${pastilles(s)}</p></div></div>
+  return `<div class="head"><div><h1 id="simh1">${esc(titre(T))}</h1><p class="simhp"><select id="simcpt" class="inline-sel" aria-label="Compte simulé">${C.mesComptes().map(c => `<option value="${esc(c.id)}" ${c.id === id ? 'selected' : ''}>${esc(c.nom)}</option>`).join('')}</select> <span class="sub">${n} document${n > 1 ? 's' : ''}</span> ${pastilles(s)}</p></div>
+    <div class="acts"><button class="btn sm${S.simCli ? ' pri' : ''}" id="simcli" aria-pressed="${!!S.simCli}" data-tip="${S.simCli ? 'Réafficher tes prix d\'achat, marges et points de vigilance' : 'Masquer tes prix d\'achat, marges et points de vigilance pour montrer l\'écran au client'}">${C.icon('eye')}${S.simCli ? 'Vue client' : 'Montrer au client'}</button></div></div>
   <div class="simtabs" role="tablist" aria-label="Étapes de la simulation">${[['actuel', "Aujourd'hui", T.actuel], ['offre', 'Ta proposition', T.propose], ['comp', 'Comparatif', null]].map(([k, l, v], i) => `<button role="tab" aria-selected="${s.tab === k}" data-simtab="${k}"><span class="n">${i + 1}</span><span class="tl">${l}</span>${v != null ? `<b data-v="${k}">${eur(v)} par mois</b>` : ''}</button>`).join('')}</div>
-  <div class="simg"><div class="grid simmain" role="tabpanel">${{ actuel: vueActuel, offre: vueOffre, comp: vueComp }[s.tab](s, T)}</div><aside class="card bilan" id="bilan" aria-live="polite">${bilanHTML(T)}</aside></div>`;
+  <div class="simg${S.simCli ? ' cli' : ''}"><div class="grid simmain" role="tabpanel">${{ actuel: vueActuel, offre: vueOffre, comp: vueComp }[s.tab](s, T)}</div><aside class="card bilan" id="bilan" aria-live="polite">${bilanHTML(T)}</aside></div>
+  <div class="simbar${S.simCli ? ' cli' : ''}" id="simbar">${barreHTML(T)}</div>`;
 }, after() {
   if (sim().tab === 'comp') { C.fig('fig-db', drawDB); C.fig('fig-cumul', drawCumul); }
   // Après un nouveau rendu (données synchronisées), le focus clavier revient où il était.
@@ -316,10 +333,10 @@ document.addEventListener('focusin', e => { const el = e.target; if (!el.closest
 
 // Mise à jour sans redessiner les champs (garde le curseur dans la saisie).
 const maj = () => { const s = sim(), T = totaux(s), set = (q, h) => { const el = C.$(q); if (el) el.innerHTML = h; };
-  set('#view #bilan', bilanHTML(T)); const h = C.$('#simh1'); if (h) h.textContent = titre(T);
+  set('#view #bilan', bilanHTML(T)); set('#simbar', barreHTML(T)); const h = C.$('#simh1'); if (h) h.textContent = titre(T);
   document.querySelectorAll('[data-v]').forEach(b => { b.textContent = eur(b.dataset.v === 'actuel' ? T.actuel : T.propose) + ' par mois'; });
   T.L.forEach(x => { const el = C.$(`.ln[data-uid="${x.l.uid}"]`); if (!el) return; el.querySelector('[data-pv]').textContent = e2(x.total); el.querySelector('[data-pvu]').textContent = sousPV(x); });
-  document.querySelectorAll('[data-grp]').forEach(g => { g.querySelector('.gst').textContent = sousTotal(T, g.dataset.grp); });
+  document.querySelectorAll('[data-grp]').forEach(g => { if (T.L.some(x => x.m === g.dataset.grp)) g.querySelector('.gst').textContent = sousTotal(T, g.dataset.grp); });
   set('#fininfo', finInfo(s, T)); set('#copinfo', copInfo(s, T)); set('#alertes-l', alertesHTML(T));
   const at = C.$('#actot'); if (at) at.textContent = eur(T.actuel) + ' par mois';
   if (s.tab === 'comp') { C.fig('fig-db', drawDB); C.fig('fig-cumul', drawCumul); } };
@@ -335,7 +352,8 @@ const CAT_MAX = 40, CAT_MAX_Q = 120, CAT_REPLI = 150, catTextes = new WeakMap();
 const catTexte = p => { let t = catTextes.get(p); if (t == null) { t = O.norm(`${p.nom} ${p.d} ${p.g} ${p.reference || ''}`); catTextes.set(p, t); } return t; };
 const catLigne = p => { const n = (S.catAj || {})[p.id] || 0;
   const prix = p.pa != null ? `<small>achat</small>${e2(p.pa)}` : p.paliersPa ? `<small>achat dès</small>${e2(p.paliersPa[p.paliersPa.length - 1][1])}` : p.paliers ? `<small>dès</small>${e2(p.paliers[p.paliers.length - 1][1])}` : `<small>tarif</small>${e2(p.pv || 0)}`;
-  return `<div class="catr"><div class="t"><b>${esc(p.nom)}</b><small>${esc(p.d)}</small></div><span class="catp">${prix}${p.per !== 'u' ? `<small>${perTxt(p)}</small>` : ''}</span><button class="btn sm ${n ? '' : 'pri'}" data-catadd="${esc(p.id)}">${n ? `${C.icon('check')}Ajouté${n > 1 ? ' ×' + n : ''}` : `${C.icon('ajout')}Ajouter`}</button></div>`; };
+  const no = (p.opts || []).filter(o => CAT.options[o]).length;
+  return `<div class="catr"><div class="t"><b>${esc(p.nom)}</b><small>${esc(p.d)}${no ? ` · ${no} option${no > 1 ? 's' : ''} au choix` : ''}</small></div><span class="catp">${prix}${p.per !== 'u' ? `<small>${perTxt(p)}</small>` : ''}</span><button class="btn sm ${n ? '' : 'pri'}" data-catadd="${esc(p.id)}">${n ? `${C.icon('check')}Ajouté${n > 1 ? ' ×' + n : ''}` : `${C.icon('ajout')}Ajouter`}</button></div>`; };
 const catListe = () => { const q = O.norm((S.catQ || '').trim()), f = S.catF || 'copieurs', ouv = S.catOuv || {};
   const l = CAT.produits.filter(p => q ? catTexte(p).includes(q) : p.f === f);
   if (!l.length) return `<p class="empty">${q ? 'Aucun produit ne correspond.' : 'Aucun produit dans cette famille.'}</p>`;
@@ -346,8 +364,8 @@ const catListe = () => { const q = O.norm((S.catQ || '').trim()), f = S.catF || 
     + [...grp].filter(([g]) => !replie || ouv[g]).map(([g, lg]) => { const tout = q || ouv[g] === 'tout' || lg.length <= CAT_MAX + 5;
       return `<h3>${esc(g)}${lg.length > 1 ? ` <small>${lg.length}</small>` : ''}</h3>${(tout ? lg : lg.slice(0, CAT_MAX)).map(catLigne).join('')}${tout ? '' : `<button class="btn sm" data-catplus="${esc(g)}" data-tout="1">${C.icon('ajout')}Afficher les ${lg.length - CAT_MAX} autres</button>`}`; }).join('')
     + (fermes.length ? `<p class="sub">${l.length} produits : choisis un groupe ou cherche un nom, une référence.</p><div class="chips" role="group" aria-label="Groupes">${fermes.map(([g, lg]) => `<button class="chip" data-catplus="${esc(g)}">${esc(g)} <small>${lg.length}</small></button>`).join('')}</div>` : ''); };
-const catalogue = () => { S.catAj = {}; S.catOuv = {}; C.modal(`<h2>Ajouter au devis</h2>${!C.estDemo() && CAT.source === 'exemple' ? '<p class="sub">Prix d\'exemple : les tarifs de l\'équipe n\'ont pas encore été importés.</p>' : ''}<div class="catbar"><span class="search-in">${C.icon('search')}<input type="search" id="catq" placeholder="P550, casque, fibre, Microsoft 365…" value="${esc(S.catQ || '')}" aria-label="Rechercher dans le catalogue" autocomplete="off"></span>
-  <div class="chips" role="group" aria-label="Familles">${CAT.familles.map(([k, l]) => `<button class="chip" data-catf="${esc(k)}" aria-pressed="${(S.catF || 'copieurs') === k && !S.catQ}">${esc(l)}</button>`).join('')}</div></div><div class="catlist" id="catlist">${catListe()}</div>
+const catalogue = f => { S.catAj = {}; S.catOuv = {}; if (f) { S.catF = f; S.catQ = ''; } C.modal(`<h2>Ajouter au devis</h2>${!C.estDemo() && CAT.source === 'exemple' ? '<p class="sub">Prix d\'exemple : les tarifs de l\'équipe n\'ont pas encore été importés.</p>' : ''}<div class="catbar"><span class="search-in">${C.icon('search')}<input type="search" id="catq" placeholder="P550, casque, fibre, Microsoft 365…" value="${esc(S.catQ || '')}" aria-label="Rechercher dans le catalogue" autocomplete="off"></span>
+  <div class="chips" role="group" aria-label="Familles">${CAT.familles.map(([k, l]) => `<button class="chip" data-catf="${esc(k)}" aria-pressed="${(S.catF || 'copieurs') === k && !S.catQ}">${esc(l)}</button>`).join('')}</div></div><div class="catlist${S.simCli ? ' cli' : ''}" id="catlist">${catListe()}</div>
   <div class="acts end"><button class="btn pri" data-close>Terminé</button></div>`, true); };
 
 // ---------- Rapport client (sans prix d'achat ni marge) ----------
@@ -570,19 +588,25 @@ document.addEventListener('click', e => {
   if (l && t.dataset.lo) { const o = t.dataset.lo, g = CAT.options[o].g; l.opts = l.opts.includes(o) ? l.opts.filter(x => x !== o) : [...l.opts.filter(x => !g || CAT.options[x].g !== g), o]; modifie(s); redessiner(`.ln[data-uid="${l.uid}"] [data-lo="${CSS.escape(o)}"]`); }
   if (l && t.hasAttribute('data-ldel')) { s.lignes = s.lignes.filter(x => x !== l); modifie(s); redessiner('#catalogue'); C.toast(P(l.ref).nom + ' retiré'); }
   if (t.id === 'catalogue') catalogue();
+  if (t.dataset.catouvre) catalogue(t.dataset.catouvre);
+  if (t.id === 'simcli') { S.simCli = !S.simCli; redessiner('#simcli'); }
+  if (t.hasAttribute('data-simbilan')) { const b = C.$('#view #bilan'); if (b) b.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  if (l && t.hasAttribute('data-lopen')) { const o = S.simOptOuv || (S.simOptOuv = {}); o[l.uid] = !o[l.uid]; redessiner(`.ln[data-uid="${l.uid}"] [data-lopen]`); }
   if (t.dataset.catplus) { const el = C.$('#catlist'), y = el.scrollTop; (S.catOuv || (S.catOuv = {}))[t.dataset.catplus] = t.dataset.tout ? 'tout' : 'ouvert'; el.innerHTML = catListe(); el.scrollTop = y; }
   if (t.dataset.catf) { S.catF = t.dataset.catf; S.catQ = ''; C.$('#catq').value = ''; document.querySelectorAll('[data-catf]').forEach(b => b.setAttribute('aria-pressed', b.dataset.catf === S.catF)); C.$('#catlist').innerHTML = catListe(); }
-  if (t.dataset.catadd) { const p = P(t.dataset.catadd), ex = s.lignes.find(x => x.ref === p.id && !p.opts); if (ex) ex.q++; else s.lignes.push(ligne(p.id)); s.retirees = []; S.catAj[p.id] = (S.catAj[p.id] || 0) + 1; C.$('#catlist').innerHTML = catListe(); const b = C.$(`[data-catadd="${CSS.escape(p.id)}"]`); if (b) b.focus(); modifie(s); redessinerFond(); }
+  if (t.dataset.catadd) { const p = P(t.dataset.catadd), ex = s.lignes.find(x => x.ref === p.id && !p.opts); if (ex) ex.q++; else { const nl = ligne(p.id); s.lignes.push(nl); if ((p.opts || []).some(o => CAT.options[o])) (S.simOptOuv || (S.simOptOuv = {}))[nl.uid] = true; } s.retirees = []; S.catAj[p.id] = (S.catAj[p.id] || 0) + 1; C.$('#catlist').innerHTML = catListe(); const b = C.$(`[data-catadd="${CSS.escape(p.id)}"]`); if (b) b.focus(); modifie(s); redessinerFond(); }
   if (t.dataset.finmode) { s.fin.mode = t.dataset.finmode; modifie(s); redessiner(`[data-finmode="${s.fin.mode}"]`); }
   if (t.dataset.duree) { s.fin.duree = +t.dataset.duree; modifie(s); redessiner(`[data-duree="${s.fin.duree}"]`); }
   if (t.dataset.adel) { const id = t.dataset.adel;
     if (id === AUTO.loyer) s.contrat.loyer = null; else if (id === AUTO.copies) { s.contrat.cpcNb = null; s.contrat.cpcCoul = null; } else if (id === AUTO.maint) s.contrat.maintenance = null;
     s.actuel = s.actuel.filter(a => a.id !== id); syncContrat(s); modifie(s); redessiner('#nl'); }
-  if (t.id === 'addact') { const v = nombre(C.$('#nv').value), lab = C.$('#nl').value.trim(); if (!lab || !(v >= 0)) { C.toast('Indique ce qui est facturé et le montant par mois'); return; } s.actuel.push({ id: 'm' + Date.now(), m: C.$('#nm').value, l: lab, v, src: null }); modifie(s); redessiner('#nl'); }
+  if (t.id === 'addact') { const v = nombre(C.$('#nv').value), lab = C.$('#nl').value.trim(), per = (C.$('#np') || {}).value || 'mois'; if (!lab || !(v >= 0)) { C.toast('Indique ce qui est facturé et le montant'); return; }
+    S.simPer = per; S.simMet = C.$('#nm').value; s.actuel.push({ id: 'm' + Date.now(), m: S.simMet, l: lab, v: r2(v / div(per)), src: null }); modifie(s); redessiner('#nl');
+    if (per !== 'mois') C.toast(`${e2(v)} ${PERIODES.find(p => p[0] === per)[1]}, soit ${e2(r2(v / div(per)))} par mois`); }
   if (t.id === 'simfile') importerDoc().catch(err => { S.simImport = null; C.toast(err.message); redessiner(); });
   if (t.dataset.docouvrir) { const d = s.docs.find(x => x.id === t.dataset.docouvrir); if (d && d.chemin) window.Supa.lienSigne(d.chemin).then(u => u ? window.Natif.ouvrirLien(u) : C.toast('Document introuvable')).catch(err => C.toast(err.message)); }
   if (t.id === 'simtarifs' && window.Copro.tarifs) window.Copro.tarifs.ouvrirImport();
-  if (t.id === 'rapportcli') rapport();
+  if (t.id === 'rapportcli' || t.hasAttribute('data-rapport')) rapport();
   if (t.id === 'simimprimer') window.Natif.imprimer().catch(err => C.toast(err.message));
   if (t.id === 'envoimail') courriel();
   if (t.id === 'creeraff') creerAffaire();
@@ -601,6 +625,7 @@ document.addEventListener('input', e => { const el = e.target; if (!el.closest |
     if (texte || el.value === '' || v >= 0) { s.contrat[k] = texte ? el.value : el.value === '' ? null : v; majContrat(s); modifie(s); } }
   if (el.id === 'catq') { S.catQ = el.value; document.querySelectorAll('[data-catf]').forEach(b => b.setAttribute('aria-pressed', !S.catQ && b.dataset.catf === (S.catF || 'copieurs'))); C.$('#catlist').innerHTML = catListe(); }
 });
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && ['nl', 'nv'].includes(e.target.id) && C.$('#view #bilan')) { e.preventDefault(); const b = C.$('#addact'); if (b) b.click(); } });
 document.addEventListener('change', e => { const el = e.target; if (!C.$('#view #bilan')) return; const s = sim();
   if (el.id === 'simcpt') { S.simCompte = el.value; S.simImport = null; C.render(); }
   if (el.dataset.fin === 'bailleur') { s.fin.bailleur = el.value; normaliserFin(s); modifie(s); redessiner('[data-fin="bailleur"]'); }
