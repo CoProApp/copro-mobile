@@ -66,3 +66,17 @@ button.doc.add:disabled{opacity:.55;cursor:default}
   .sb .sb-e b{font-size:17px}
   .sb b{font-size:15px}
 }
+
+/* Proposition rangée par catégorie du catalogue : un intertitre discret par catégorie. */
+.ln-cat{padding:14px var(--px,20px) 2px;border-top:1px solid var(--line);font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}
+.ln-cat+.ln{border-top:0;padding-top:8px}
+
+/* Rapport client : ce qui est proposé, par métier. */
+.rins-t{margin:16px 0 8px;font:600 14px/1.2 var(--disp)}
+.rins{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px 18px}
+.rins-m{break-inside:avoid}
+.rins-m h4{margin:0 0 4px;padding-bottom:3px;border-bottom:1.5px solid var(--brand);font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--brand)}
+.rins-m ul{margin:0;padding:0;list-style:none;font-size:12.5px}
+.rins-m li{padding:3px 0;border-bottom:1px solid var(--line)}
+.rins-m li:last-child{border-bottom:0}
+.rins-m li small{display:block;font-size:11px;color:var(--mute)}

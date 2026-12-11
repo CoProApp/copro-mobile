@@ -213,6 +213,18 @@ const ligneHTML = x => { const l = x.l, p = x.p, opts = (p.opts || []).filter(o 
     ${optionsHTML(l, p, opts)}</div>`; };
 // Famille du catalogue qui ouvre pour un métier (Copieurs, Téléphonie, Internet, Informatique).
 const familleDe = m => (CAT.familles.find(x => x[2] === m) || [])[0];
+// Lignes rangées comme le catalogue : catégorie (famille puis groupe, dans l'ordre du catalogue), puis produit.
+let rangs = null, rangsDe = null;
+const rang = p => { if (rangsDe !== CAT.produits) { rangsDe = CAT.produits; rangs = { g: new Map(), p: new Map() };
+    CAT.produits.forEach((x, i) => { const k = x.f + '|' + x.g; if (!rangs.g.has(k)) rangs.g.set(k, rangs.g.size); rangs.p.set(x.id, i); }); }
+  const k = p.f + '|' + p.g; return [rangs.g.has(k) ? rangs.g.get(k) : 1e6, rangs.p.has(p.id) ? rangs.p.get(p.id) : 1e9]; };
+const ranger = L => L.slice().sort((a, b) => { const x = rang(a.p), y = rang(b.p); return x[0] - y[0] || x[1] - y[1] || a.l.uid - b.l.uid; });
+// Lignes d'un métier : un intertitre par catégorie dès qu'il y en a plusieurs.
+const lignesMetier = L => { const plusieurs = new Set(L.map(x => x.p.f + '|' + x.p.g)).size > 1;
+  return L.map((x, i) => `${plusieurs && (!i || L[i - 1].p.f + '|' + L[i - 1].p.g !== x.p.f + '|' + x.p.g) ? `<div class="ln-cat">${esc(x.p.g || 'Autres')}</div>` : ''}${ligneHTML(x)}`).join(''); };
+// Rapport : ce qui est proposé, par métier puis catégorie.
+const proposeHTML = T => C.METIERS.map(m => { const L = ranger(T.L.filter(x => x.m === m)); if (!L.length) return '';
+  return `<div class="rins-m"><h4>${esc(m)}</h4><ul>${L.map(x => `<li>${x.l.q > 1 ? `<b>${x.l.q} ×</b> ` : ''}${esc(x.p.nom)}${x.l.opts.length ? `<small>${x.l.opts.map(o => esc((CAT.options[o] || {}).nom || '')).filter(Boolean).join(', ')}</small>` : ''}</li>`).join('')}</ul></div>`; }).join('');
 const sousTotal = (T, m) => { const o = T.parM[m]; return `${eur(o.prop)} par mois${o.unique ? ` + ${eur(o.unique)} à l'installation` : ''}`; };
 const finInfo = (s, T) => { if (s.fin.mode === 'achat') return `<div class="fi"><span>Matériel payé à la commande</span><b>${eur(T.base)}</b></div>`;
   if (!T.loc) return '<p class="empty">Aucun matériel à financer.</p>';
@@ -269,8 +281,8 @@ const vueActuel = (s, T) => { const imp = S.simImport;
 const vueOffre = (s, T) => { const b = CAT.location[s.fin.bailleur], sol = solde(s), r = s.actuel.find(x => x.reste), maj = b ? b.majoration || CAT.majoration : CAT.majoration;
   return `${s.retirees && s.retirees.length ? `<div class="alerte warn">${C.icon('alerte')}<span>${s.retirees.length > 1 ? `${s.retirees.length} produits ne sont plus` : 'Un produit n\'est plus'} au catalogue, retiré${s.retirees.length > 1 ? 's' : ''} de la proposition : ${esc(s.retirees.join(', '))}.</span></div>` : ''}
   <section class="card flush"><div class="bandh pad"><h2>Ta proposition</h2><button class="btn sm" id="catalogue">${C.icon('search')}Chercher un produit</button></div>
-    ${C.METIERS.map(m => { const L = T.L.filter(x => x.m === m), f = familleDe(m), a = T.comp.find(x => x.m === m), act = a ? a.act : 0; if (!f && !L.length) return '';
-      return `<div class="grp-m${L.length ? '' : ' vide'}" data-grp="${esc(m)}"><div class="grp-h"><span class="met ${C.mc(m)}">${esc(m)}</span><span class="gst">${L.length ? sousTotal(T, m) : act ? `${eur(act)} par mois aujourd'hui, gardé tel quel` : 'rien de proposé'}</span>${f ? `<button class="btn sm${L.length ? ' ghost' : ''}" data-catouvre="${esc(f)}" aria-label="${L.length ? 'Ajouter' : 'Proposer'} : ${esc(m)}">${C.icon('ajout')}${L.length ? 'Ajouter' : 'Proposer'}</button>` : ''}</div>${L.map(ligneHTML).join('')}</div>`; }).join('')}</section>
+    ${C.METIERS.map(m => { const L = ranger(T.L.filter(x => x.m === m)), f = familleDe(m), a = T.comp.find(x => x.m === m), act = a ? a.act : 0; if (!f && !L.length) return '';
+      return `<div class="grp-m${L.length ? '' : ' vide'}" data-grp="${esc(m)}"><div class="grp-h"><span class="met ${C.mc(m)}">${esc(m)}</span><span class="gst">${L.length ? sousTotal(T, m) : act ? `${eur(act)} par mois aujourd'hui, gardé tel quel` : 'rien de proposé'}</span>${f ? `<button class="btn sm${L.length ? ' ghost' : ''}" data-catouvre="${esc(f)}" aria-label="${L.length ? 'Ajouter' : 'Proposer'} : ${esc(m)}">${C.icon('ajout')}${L.length ? 'Ajouter' : 'Proposer'}</button>` : ''}</div>${lignesMetier(L)}</div>`; }).join('')}</section>
   ${T.mat > 0 || sol || T.cp.has ? `<div class="grid${(T.mat > 0 || sol) && T.cp.has ? ' g2' : ''}">` : ''}${T.mat > 0 || sol ? `<section class="card"><div class="bandh"><h2>Financement du matériel</h2><div class="seg" role="radiogroup" aria-label="Mode de financement">${[['loc', 'Location'], ['achat', 'Achat']].map(([k, l]) => `<button role="radio" aria-checked="${s.fin.mode === k}" data-finmode="${k}">${l}</button>`).join('')}</div></div>
       ${s.fin.mode === 'loc' && b ? `<label class="f">Bailleur<select data-fin="bailleur">${Object.entries(CAT.location).map(([k, v]) => `<option value="${esc(k)}" ${k === s.fin.bailleur ? 'selected' : ''}>${esc(v.nom)}</option>`).join('')}</select></label>
       <div class="f mt"><span>Durée</span><div class="chips">${(CAT.durees || []).map(d => `<button class="chip" data-duree="${d}" aria-pressed="${d === s.fin.duree}" ${b.durees[d] ? '' : `disabled data-tip="${esc(b.nom)} ne finance pas sur ${d} trimestres"`}>${d} trim.</button>`).join('')}</div></div>
@@ -377,7 +389,7 @@ const rapport = () => { const s = sim(), T = totaux(s), c = C.compte(simId());
       <tr class="rtot"><td>Total par mois</td><td>${e2(T.actuel)}</td><td>${e2(T.propose)}</td><td><b>${e2(T.propose - T.actuel)}</b></td></tr></tbody></table>
     <div class="rdb">${miniDB(T, true)}</div>
     <p>${T.loc && T.loc.ok ? `Matériel en location : <b>${e2(T.loc.trim)} HT par trimestre</b> sur ${s.fin.duree} trimestres${T.rach ? ', rachat du contrat en cours compris' : ''}. ` : ''}${T.unique ? `Frais de mise en service : <b>${eur(T.unique)} HT</b>${T.retour ? `, rentabilisés en ${T.retour} mois` : ''}.` : ''}</p>
-    <p><b>Ce que nous installons</b> : ${T.L.map(x => `${x.l.q > 1 ? x.l.q + ' × ' : ''}${esc(x.p.nom)}${x.l.opts.length ? ' (' + x.l.opts.map(o => esc(CAT.options[o].nom.toLowerCase())).join(', ') + ')' : ''}`).join(', ') || 'à définir'}.</p>
+    <h4 class="rins-t">Ce que nous proposons</h4>${T.L.length ? `<div class="rins">${proposeHTML(T)}</div>` : '<p>À définir.</p>'}
     <p class="rpied">Prix HT, valables 30 jours. Étude établie à partir des factures et contrats fournis.</p></div>
     <div class="acts"><button class="btn pri" id="simimprimer">${C.icon('print')}Imprimer ou PDF</button><button class="btn" id="envoimail">${C.icon('mail')}Envoyer par email</button><button class="btn" data-close>Fermer</button></div>`, true); };
 // E-mail : résumé court dans la messagerie de l'ordinateur ; le PDF se joint à la main (bouton Imprimer ou PDF).
