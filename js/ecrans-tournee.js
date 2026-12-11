@@ -5,7 +5,7 @@
 {
 const C = window.Copro, S = C.S, esc = C.esc, O = window.Outils;
 const St = () => window.Store;
-const VISITE = 45, RAYON = 9, VITESSE = 55, DEPART = 8 * 60 + 45, DELAI = 400;
+const ANCIEN_DEFAUT = 45, RAYON = 9, DEPART = 8 * 60 + 45, DELAI = 400;
 // Lien de la page Waze : 858 octets au plus (QR version 20, correction L), au-delà il se lit mal sur un écran.
 const QR_MAX = 858;
 const CP = /^[0-9][0-9AB][0-9]{3}$/;
@@ -22,6 +22,7 @@ const jour = (n = 0) => { const d = O.midi(); d.setDate(d.getDate() + n); return
 const dateDe = iso => O.lireDate(iso) || O.midi();
 const quand = iso => (iso === jour(0) ? "d'aujourd'hui" : iso === jour(1) ? 'de demain' : 'du ' + C.fjour(dateDe(iso)));
 const hm = m => { m = Math.round(m); return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}`; };
+const duree = m => { m = Math.round(m); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`; };
 const hhmm = m => { m = Math.min(Math.round(m), 23 * 60 + 59); return String(Math.floor(m / 60)).padStart(2, '0') + String(m % 60).padStart(2, '0'); };
 const km = (a, b) => window.Vue.distance(a, b);
 // Droits (règles RLS) : un compte se modifie par son commercial ou par l'administrateur.
@@ -112,38 +113,79 @@ const modifier = (date, fn, immediat) => {
   return Promise.resolve(null);
 };
 
-// ---------- Calcul ----------
-const arretsDe = t => t.arrets.map(a => {
-  const k = cleArret(a), c = a.compte_id ? C.compte(a.compte_id) : null;
-  const p = a.compte_id ? (c ? lieuCompte(c) : inconnu(k, 'Compte introuvable', 'Retiré de ton portefeuille ou supprimé')) : lieu(k, t, a.lieu);
-  return { id: k, p, duree: num(a.duree) > 0 ? num(a.duree) : VISITE, note: a.note ? String(a.note) : '', prevu: minutes(a.heure) };
-});
-// Heures d'arrivée et distances ; un arrêt sans position GPS ne compte pas dans les distances.
-// Par la route quand l'itinéraire IGN de cet ordre est connu (distance et durée de chaque tronçon),
-// sinon estimées : à vol d'oiseau × 1,3, à 55 km/h.
+// ---------- Calcul (js/trajets.js) ----------
+const Tr = window.Trajets;
+// Temps sur place choisi pour cet arrêt ; 45, l'ancienne valeur par défaut, compte comme « automatique ».
+const choisie = a => num(a.duree) > 0 && (a.duree_fixe === true || num(a.duree) !== ANCIEN_DEFAUT);
+// Rendez-vous de l'agenda ce jour-là sur ce compte (le premier), sinon null.
+const rdvDu = (compteId, date) => { const st = St(); if (!compteId || !st || !st.pret) return null;
+  const r = st.par('rdv', 'compte_id', String(compteId)).filter(x => !x.deleted_at && x.statut !== 'annule' && x.statut !== 'reporte' && O.lireDate(x.debut) && O.jourISO(O.lireDate(x.debut)) === date)
+    .sort((a, b) => temps(a.debut) - temps(b.debut))[0];
+  return r ? { h: O.minutesDuJour(r.debut), duree: num(r.duree_minutes) > 0 ? num(r.duree_minutes) : Tr.R.RDV, objet: r.objet || 'Rendez-vous' } : null; };
+// Arrêts : lieu, temps sur place (choisi, durée du rendez-vous, ou selon le compte), heure fixe (heure prévue ou
+// rendez-vous), plages d'ouverture du jour (sauf rendez-vous : l'heure est convenue).
+const arretsDe = t => { const jourS = dateDe(t.date).getDay();
+  return t.arrets.map(a => {
+    const k = cleArret(a), c = a.compte_id ? C.compte(a.compte_id) : null;
+    const p = a.compte_id ? (c ? lieuCompte(c) : inconnu(k, 'Compte introuvable', 'Retiré de ton portefeuille ou supprimé')) : lieu(k, t, a.lieu);
+    const ligne = c ? c._ligne || null : null, rdv = c ? rdvDu(c.id, t.date) : null, prevu = minutes(a.heure), fixe = prevu != null ? prevu : rdv ? rdv.h : null;
+    const auto = rdv ? rdv.duree : Tr.surPlace(ligne), o = fixe != null ? { plages: null, source: null } : Tr.ouverture(ligne, jourS);
+    return { id: k, p, duree: choisie(a) ? num(a.duree) : auto, auto, choisie: choisie(a), note: a.note ? String(a.note) : '', prevu, rdv, fixe, plages: o.plages, source: o.source };
+  }); };
+// Temps et distances entre tous les points : par la route quand l'itinéraire IGN les relie (avec sa marge),
+// sinon estimés (js/trajets.js). Un point sans position GPS est à 0.
+const contexte = (t, dep, fin, arrets, legs) => {
+  const pts = [dep, ...arrets.map(a => a.p), fin], n = pts.length, T = [], K = [];
+  for (let i = 0; i < n; i++) { T.push(new Float64Array(n)); K.push(new Float64Array(n)); }
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { if (i === j || !situe(pts[i]) || !situe(pts[j])) continue;
+    const l = (legs && legs.get(C.geo(pts[i]) + '>' + C.geo(pts[j]))) || jambeConnue(pts[i], pts[j]);
+    const x = l ? { km: l.km, min: l.min * Tr.R.MARGE_IGN } : Tr.estimer(Tr.vol(pts[i], pts[j])); T[i][j] = x.min; K[i][j] = x.km; }
+  return { h: t.h, T, K, arrets: arrets.map(a => ({ situe: situe(a.p), duree: a.duree, fixe: a.fixe, plages: a.plages })) };
+};
+const routeConnue = (dep, arrets, fin) => { const r = routeDe(dep, arrets.map(a => a.p), fin); return r && r.etat === 'ok' ? r.legs : null; };
+// Déroulé de la journée dans l'ordre actuel : arrivée, début de visite (après l'attente), pause déjeuner, alertes.
+// e.arr : heure de début de la visite (celle qu'on affiche et qu'on envoie au téléphone).
 const plan = t => {
-  const dep = lieu(t.dep, t), fin = lieu(t.arr, t), arrets = arretsDe(t);
-  const r = routeDe(dep, arrets.map(a => a.p), fin), legs = r && r.etat === 'ok' ? r.legs : null;
-  const jambe = (a, b) => { const l = legs && legs.get(C.geo(a) + '>' + C.geo(b)); if (l) return l; const d = km(a, b); return { km: d, min: d / VITESSE * 60 }; };
-  let m = t.h, prev = dep;
-  const etapes = arrets.map(a => { const j = situe(a.p) ? jambe(prev, a.p) : { km: 0, min: 0 }; m += j.min; const e = { ...a, d: j.km, arr: m }; m += a.duree; if (situe(a.p)) prev = a.p; return e; });
-  const ret = jambe(prev, fin);
-  return { dep, arrivee: fin, etapes, retour: ret.km, fin: m + ret.min, km: etapes.reduce((s, e) => s + e.d, 0) + ret.km, route: !!legs };
+  const dep = lieu(t.dep, t), fin = lieu(t.arr, t), arrets = arretsDe(t), legs = routeConnue(dep, arrets, fin);
+  const ctx = contexte(t, dep, fin, arrets, legs), d = Tr.derouler(ctx, arrets.map((_, i) => i + 1));
+  const etapes = d.etapes.map((x, k) => ({ ...arrets[k], d: x.km, route: x.route, arrivee: x.arrivee, arr: x.debut, fin: x.fin, attente: x.attente, alerte: x.alerte, retard: x.retard, plage: x.plage, pause: x.pause, mange: x.mange }));
+  let der = 0; arrets.forEach((a, i) => { if (situe(a.p)) der = i + 1; });
+  return { dep, arrivee: fin, etapes, retour: ctx.K[der][arrets.length + 1], fin: d.fin, km: d.km, route: !!legs, conduite: d.route, attente: d.attente, dej: d.dej, cout: d.cout, alertes: etapes.filter(x => x.alerte).length };
 };
-// Plus proche voisin depuis le départ, puis 2-opt. Le départ et l'arrivée ne bougent pas ; les arrêts sans position vont à la fin.
+// Ordre qui finit le plus tôt en respectant rendez-vous et horaires (js/trajets.js). Le départ et l'arrivée ne bougent pas ;
+// les arrêts sans position vont à la fin.
 const optimiser = t => {
-  const dep = lieu(t.dep, t), arr = lieu(t.arr, t), tous = arretsDe(t).map((x, i) => ({ ...x, a: t.arrets[i] }));
-  const ok = tous.filter(x => situe(x.p)), sans = tous.filter(x => !situe(x.p));
-  const long = r => { let s = 0, prev = dep; r.forEach(x => { s += km(prev, x.p); prev = x.p; }); return s + km(prev, arr); };
-  let r = [], rest = [...ok], cur = dep;
-  while (rest.length) { rest.sort((x, y) => km(cur, x.p) - km(cur, y.p)); const x = rest.shift(); r.push(x); cur = x.p; }
-  for (let mieux = true; mieux;) { mieux = false; for (let i = 0; i < r.length - 1; i++) for (let j = i + 1; j < r.length; j++) { const n = [...r.slice(0, i), ...r.slice(i, j + 1).reverse(), ...r.slice(j + 1)]; if (long(n) < long(r) - 0.01) { r = n; mieux = true; } } }
-  t.arrets = [...r, ...sans].map(x => x.a);
+  const dep = lieu(t.dep, t), fin = lieu(t.arr, t), arrets = arretsDe(t);
+  const o = Tr.optimiser(contexte(t, dep, fin, arrets, routeConnue(dep, arrets, fin)), arrets.map((_, i) => i + 1));
+  t.arrets = o.ordre.map(i => t.arrets[i - 1]);
 };
-// Une fois l'ordre optimisé, chaque ajout ou retrait le recalcule ; on garde la distance de l'ordre simple pour montrer le gain.
-const reordonner = t => { if (optiDe(t.date)) { marquerOpti(t.date, { avant: plan(t).km }); optimiser(t); } };
-const entreeCompte = id => ({ compte_id: String(id), heure: null, duree: VISITE, note: null });
-const entreeAdresse = p => ({ compte_id: null, lieu_id: p.id, lieu: embarque(p), heure: null, duree: VISITE, note: null });
+// Une fois l'ordre optimisé, chaque ajout ou retrait le recalcule ; on garde l'ordre d'avant pour montrer le gain.
+const cles = t => t.arrets.map(cleArret).join('|');
+const selon = (t, ordre) => { const m = new Map(t.arrets.map(a => [cleArret(a), a])), k = ordre.split('|'), r = k.map(x => m.get(x)).filter(Boolean);
+  t.arrets = [...r, ...t.arrets.filter(a => !k.includes(cleArret(a)))]; };
+const avantOpti = t => { const p = plan(t); return { avant: p.km, avantFin: p.fin, avantCout: p.cout, avantAlertes: p.alertes, avantReel: p.route, avantOrdre: cles(t) }; };
+// Lance l'optimisation de t (brouillon) et prépare sa vérification par la route (voir affiner).
+const optimiserVerifie = (t, annonce) => { const av = avantOpti(t); optimiser(t); marquerOpti(t.date, { ...av, tours: 3, vus: [av.avantOrdre, cles(t)], annonce }); };
+const reordonner = t => { if (optiDe(t.date)) optimiserVerifie(t, false); };
+// L'ordre optimisé a été choisi sur des temps en partie estimés. À chaque itinéraire IGN reçu pour l'ordre affiché, on
+// retient le meilleur ordre mesuré par la route, puis on recalcule avec les tronçons appris (3 itinéraires au plus).
+// À la fin reste le meilleur ordre mesuré, l'ordre de départ compris : l'optimisation n'empire jamais la journée.
+const affiner = () => {
+  const d = ecran().date, o = optiDe(d); if (!o || !o.tours) return;
+  const t = etat(d), p = plan(t); if (!p.route) return;
+  const ici = cles(t);
+  if (!o.meilleur || p.cout < o.meilleur.cout - 0.5) o.meilleur = { ordre: ici, fin: p.fin, km: p.km, cout: p.cout, alertes: p.alertes };
+  o.tours -= 1;
+  if (o.tours > 0) { const t2 = { ...t, arrets: [...t.arrets] }; optimiser(t2); const k2 = cles(t2);
+    if (!o.vus.includes(k2)) { o.vus.push(k2); modifier(d, x => selon(x, k2)); return; } }
+  o.tours = 0;
+  const garde = o.avantReel && o.avantCout <= o.meilleur.cout + 0.5 ? { ordre: o.avantOrdre, fin: o.avantFin, deja: true } : o.meilleur;
+  if (garde.ordre !== ici) modifier(d, x => selon(x, garde.ordre));
+  if (o.annonce) { const g = garde.deja ? '' : gainOpti(o, garde);
+    dire(garde.deja ? `L'ordre de départ était déjà le plus rapide par la route : retour vers ${hm(garde.fin)}` : `Ordre vérifié par la route${g ? ` : ${g}` : ''}, retour vers ${hm(garde.fin)}`); }
+};
+const entreeCompte = id => ({ compte_id: String(id), heure: null, duree: null, note: null });
+const entreeAdresse = p => ({ compte_id: null, lieu_id: p.id, lieu: embarque(p), heure: null, duree: null, note: null });
 const deplacer = (k, to) => { const d = ecran().date; modifier(d, t => { const a = t.arrets.find(x => cleArret(x) === k); if (!a) return; const r = t.arrets.filter(x => x !== a); r.splice(to, 0, a); t.arrets = r; }); marquerOpti(d, null); };
 const autour = t => {
   const pos = arretsDe(t).filter(a => situe(a.p)); if (!pos.length) return [];
@@ -154,10 +196,20 @@ const autour = t => {
 const finLigne = (t, p) => (t.arr === 'agence' ? "Retour à l'agence" : t.arr === 'domicile' ? 'Retour au domicile' : 'Arrivée : ' + nomLong(p.arrivee));
 const resume = (t, p) => { const n = p.etapes.length; if (!n) return 'Aucun arrêt pour le moment';
   const fin = t.arr === 'agence' ? `retour à l'agence vers ${hm(p.fin)}` : t.arr === 'domicile' ? `retour au domicile vers ${hm(p.fin)}` : `arrivée vers ${hm(p.fin)}`;
-  return `${n} visite${n > 1 ? 's' : ''}, ${Math.round(p.km)} km${p.route ? ' par la route' : ''}, ${fin}`; };
-const etiquettes = (e, jourD) => { const c = e.p.compte, o = c && c.ouv && c.ouv[jourD.getDay()];
-  return c && c.ouv && !o ? `<span class="pill red">${C.icon('alerte')}fermé ce jour-là</span>`
-    : o && (e.arr < o[0] || e.arr + e.duree > o[1]) ? `<span class="pill amb">${C.icon('alerte')}ouvert ${hm(o[0])}-${hm(o[1])}</span>` : ''; };
+  return `${n} visite${n > 1 ? 's' : ''}, ${Math.round(p.km)} km${p.route ? ' par la route' : ''} (${duree(p.conduite)} de volant), ${fin}`; };
+// Alerte d'un arrêt : fermé, retard sur un rendez-vous, après la fermeture, ou attente à la porte.
+const etiquettes = e => {
+  if (e.alerte === 'ferme') return `<span class="pill red">${C.icon('alerte')}fermé ce jour-là</span>`;
+  if (e.alerte === 'retard') return `<span class="pill red">${C.icon('alerte')}${duree(e.retard)} de retard sur le rendez-vous</span>`;
+  if (e.alerte === 'tard') return `<span class="pill amb">${C.icon('alerte')}${e.source === 'habituel' ? "ferme d'habitude" : 'ferme'} à ${hm(e.plage[1])}</span>`;
+  if (e.attente < 5) return '';
+  const pourquoi = e.fixe != null ? `rendez-vous à ${hm(e.fixe)}` : e.plage && Math.round(e.arr) === e.plage[0] ? `${e.source === 'habituel' ? "ouvre d'habitude" : 'ouvre'} à ${hm(e.plage[0])}` : '';
+  return `<span class="pill">${e.mange ? 'déjeuner, ' : ''}${duree(e.attente)} d'attente${pourquoi ? ` : ${pourquoi}` : ''}</span>`; };
+// Temps sur place : automatique (selon le compte, ou durée du rendez-vous) ou choisi.
+const DUREES = [10, 15, 20, 30, 45, 60, 90];
+const choixDuree = e => { const nom = esc(nomLong(e.p)), opts = [['', e.choisie ? `${e.auto} min (auto)` : `${e.auto} min sur place`], ...DUREES.filter(x => e.choisie || x !== e.auto).map(x => [String(x), `${x} min sur place`])];
+  return `<select class="tr-dur" data-trduree="${esc(e.id)}" aria-label="Temps sur place à ${nom}">${opts.map(([v, l]) => `<option value="${v}"${(e.choisie ? String(e.duree) : '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>`; };
+const pauseLi = m => `<li class="pause"><b class="h">${hm(m)}</b><span class="dot"></span><div class="t"><b>Pause déjeuner</b><small>${Tr.R.DEJ} min</small></div></li>`;
 
 // ---------- Position des comptes ----------
 // Compte sans position ajouté à une tournée : géocodé par l'API Adresse (production, en ligne, une fois par session).
@@ -240,6 +292,10 @@ const monde = (q, z) => { const n = TUILE * 2 ** z, la = Math.max(-85, Math.min(
   return [(+q.lon + 180) / 360 * n, (1 - Math.log(Math.tan(la) + 1 / Math.cos(la)) / Math.PI) / 2 * n]; };
 const mParPx = (lat, z) => 156543.03392 * Math.cos(lat * Math.PI / 180) / 2 ** z;
 
+// Tronçons IGN déjà reçus, toutes tournées confondues : l'optimisation s'en sert pour toute paire de lieux qu'ils relient
+// (dans un sens ou dans l'autre) au lieu de l'estimation.
+const troncons = new Map();
+const jambeConnue = (a, b) => troncons.get(C.geo(a) + '>' + C.geo(b)) || troncons.get(C.geo(b) + '>' + C.geo(a)) || null;
 const routes = new Map(); let attenteRoute = null;
 const pointsRoute = (dep, arrets, fin) => {
   const l = [dep, ...arrets, fin].filter(situe);
@@ -265,9 +321,11 @@ const demanderRoute = (dep, arrets, fin) => {
       .then(j => { const c = j && j.geometry && j.geometry.coordinates, por = j && j.portions;
         if (!Array.isArray(c) || c.length < 2 || !Array.isArray(por) || por.length !== l.length - 1) throw new Error('Itinéraire illisible');
         const legs = new Map(); por.forEach((x, i) => { if (isFinite(+x.distance) && isFinite(+x.duration)) legs.set(C.geo(l[i]) + '>' + C.geo(l[i + 1]), { km: +x.distance, min: +x.duration }); });
+        Tr.calibrer(por.map((x, i) => [Tr.vol(l[i], l[i + 1]), +x.duration]));
+        legs.forEach((v, k) => troncons.set(k, v)); while (troncons.size > 3000) troncons.delete(troncons.keys().next().value);
         routes.set(cle, { etat: 'ok', coords: c.filter(x => Array.isArray(x) && isFinite(x[0]) && isFinite(x[1])), legs }); })
       .catch(() => routes.set(cle, { etat: 'erreur', quand: Date.now() }))
-      .finally(() => { clearTimeout(m); if (location.hash === '#tournee') { redessiner(); C.rafraichir(); } });
+      .finally(() => { clearTimeout(m); if (location.hash === '#tournee') { affiner(); redessiner(); C.rafraichir(); } });
   }, 450) };
 };
 
@@ -523,7 +581,9 @@ const choisir = async (inp, v) => {
 // L'heure de départ décale les heures d'arrivée sans redessiner le champ qu'on est en train de taper.
 const majHeures = () => { const e = ecran(), t = etat(e.date), p = plan(t), jourD = dateDe(e.date), h = C.$('#tour-hdep'); if (!h) return;
   h.textContent = hm(t.h);
-  p.etapes.forEach(x => { const li = document.querySelector(`.vline li[data-id="${attr(x.id)}"]`); if (!li) return; li.querySelector('.h').textContent = hm(x.arr); li.querySelector('.al').innerHTML = etiquettes(x, jourD); });
+  // Les arrêts et la pause déjeuner sont redessinés (la pause peut changer de place) ; le champ de l'heure reste.
+  const ol = C.$('.vline'), add = ol && ol.querySelector('li.add');
+  if (add) { ol.querySelectorAll('li[data-id], li.pause').forEach(li => li.remove()); add.insertAdjacentHTML('beforebegin', lignesArrets(p, jourD)); }
   C.$('#tour-hfin').textContent = hm(p.fin); C.$('#tour-resume').textContent = resume(t, p); C.fig('fig-carte', drawMap); };
 
 // ---------- Fenêtres : domicile, adresse d'un compte ----------
@@ -549,18 +609,25 @@ const jours = e => { const a = jour(0), d = jour(1), autre = e.date !== a && e.d
   return `<div class="chips tr-jours" role="group" aria-label="Jour de la tournée"><button class="chip" data-trjour="${a}" aria-pressed="${e.date === a}">Aujourd'hui</button><button class="chip" data-trjour="${d}" aria-pressed="${e.date === d}">Demain</button><input type="date" id="tour-date" class="tr-date${autre ? ' on' : ''}" value="${esc(e.date)}" aria-label="Autre jour"></div>`; };
 const arret = (e, i, n, jourD) => { const p = e.p, c = p.compte, nom = esc(nomLong(p));
   return `<li data-id="${esc(e.id)}"><b class="h">${hm(e.arr)}</b><span class="dot">${i + 1}</span>
-    <div class="t">${c ? `<a href="#" data-compte="${esc(c.id)}"><b>${esc(p.nom)}</b></a>` : `<b>${esc(p.nom)}</b>`} <span class="al">${etiquettes(e, jourD)}</span><small>${esc([situe(p) ? `${Math.round(e.d)} km` : '', c ? c.horaires || p.adresse : p.adresse].filter(Boolean).join(', '))}</small>${manque(p)}${e.note || e.prevu != null ? `<small class="tr-note">${e.prevu != null ? `<b>Prévu à ${hm(e.prevu)}</b>${e.note ? ' · ' : ''}` : ''}${esc(e.note)}</small>` : ''}</div>
+    <div class="t">${c ? `<a href="#" data-compte="${esc(c.id)}"><b>${esc(p.nom)}</b></a>` : `<b>${esc(p.nom)}</b>`} <span class="al">${etiquettes(e)}</span><small class="tr-l">${situe(p) && e.d > 0.05 ? `<span>${Math.round(e.d)} km, ${duree(e.route)}</span>` : ''}${choixDuree(e)}<span>${esc(c ? c.horaires || p.adresse : p.adresse)}</span></small>${manque(p)}${e.note || e.fixe != null ? `<small class="tr-note">${e.rdv && e.prevu == null ? `<b>Rendez-vous à ${hm(e.rdv.h)}</b> : ${esc(e.rdv.objet)}${e.note ? ' · ' : ''}` : e.prevu != null ? `<b>Prévu à ${hm(e.prevu)}</b>${e.note ? ' · ' : ''}` : ''}${esc(e.note)}</small>` : ''}</div>
     <div class="st-a">${window.Natif.estMobile || C.tel() ? (p.genre === 'inconnu' ? '' : `<a class="btn sm pri wz-tel" href="${esc(C.waze(p))}" target="_blank" rel="noopener" aria-label="Waze vers ${nom}">${C.icon('nav')}Waze</a>`) : `<button class="btn sm ico" data-trqr="${esc(e.id)}" aria-label="QR code Waze vers ${nom}" data-tip="QR code Waze pour cet arrêt seul"${p.genre === 'inconnu' ? ' disabled' : ''}>${C.icon('qr')}</button>`}<button class="btn sm ico ghost" data-trretire="${esc(e.id)}" aria-label="Retirer ${nom} de la tournée" data-tip="Retirer de la tournée">${C.icon('x')}</button><button class="grip" data-trmove="${esc(e.id)}" aria-label="Déplacer ${nom}, arrêt ${i + 1} sur ${n}" aria-describedby="tour-aide" data-tip="Glisser pour changer l'ordre">${C.icon('grip')}</button></div></li>`; };
+const lignesArrets = (p, jourD) => p.etapes.map((x, i) => (x.pause != null ? pauseLi(x.pause) : '') + arret(x, i, p.etapes.length, jourD)).join('');
+// Gain de l'optimisation : le temps d'abord (c'est ce qui compte en prospection), sinon les kilomètres.
+const gainOpti = (o, p) => { if (!o) return ''; const r = [], a = (o.avantAlertes || 0) - (p.alertes || 0), min = o.avantFin != null ? Math.round(o.avantFin - p.fin) : 0, km = Math.round(o.avant - p.km);
+  if (a > 0) r.push(`${a} passage${a > 1 ? 's' : ''} hors horaires évité${a > 1 ? 's' : ''}`);
+  if (min >= 5) r.push(`${duree(min)} de gagnées`);
+  if (km >= 1) r.push(`${km} km de moins`);
+  return r.join(', '); };
 
 C.screens.tournee = { render() {
   const e = ecran(), t = etat(e.date), p = plan(t), jourD = dateDe(e.date), n = p.etapes.length, near = S.autour ? autour(t) : [];
-  const opti = optiDe(e.date), gain = opti ? Math.round(opti.avant - p.km) : 0, off = n ? '' : ' disabled', sans = p.etapes.filter(x => !situe(x.p) && x.p.genre !== 'inconnu').length;
+  const opti = optiDe(e.date), gain = gainOpti(opti, p), off = n ? '' : ' disabled', sans = p.etapes.filter(x => !situe(x.p) && x.p.genre !== 'inconnu').length;
   return `<div class="head"><div><h1>Tournée du ${esc(C.fjour(jourD))}</h1><p id="tour-resume">${esc(resume(t, p))}</p>${jours(e)}</div>
     <div class="acts"><button class="chip" id="autour" aria-pressed="${!!S.autour}"${off}>Prospects autour</button>${C.tel() ? '' : `<button class="btn" id="feuille"${off}>${C.icon('print')}Feuille de route</button>`}<button class="btn" id="opti"${opti || n < 2 ? ' disabled' : ''}>${opti ? `${C.icon('check')}Ordre optimisé` : "Optimiser l'ordre"}</button>${window.Natif.estMobile || C.tel() ? '' : `<button class="btn pri" id="qrtour"${off}>${C.icon('qr')}Envoyer au téléphone</button>`}</div></div>
-  <div class="tour"><section class="card" aria-labelledby="tour-titre"><div class="bandh"><h2 id="tour-titre">Ordre de passage</h2>${gain >= 1 ? `<span class="pill ok">${C.icon('check')}${gain} km de moins</span>` : ''}</div>
+  <div class="tour"><section class="card" aria-labelledby="tour-titre"><div class="bandh"><h2 id="tour-titre">Ordre de passage</h2>${gain ? `<span class="pill ok">${C.icon('check')}${gain}</span>` : ''}</div>
       <ol class="vline">
       <li class="ag"><b class="h" id="tour-hdep">${hm(t.h)}</b><span class="dot"></span><div class="t extr"><label for="tour-dep">Départ</label>${combo('tour-dep', 'Lieu de départ', p.dep.nom)}<input type="time" id="tour-heure" class="heure" value="${O.hhmm(t.h)}" step="300" aria-label="Heure de départ">${manque(p.dep)}</div></li>
-      ${p.etapes.map((x, i) => arret(x, i, n, jourD)).join('')}
+      ${lignesArrets(p, jourD)}
       <li class="add"><span class="h"></span><span class="dot">${C.icon('ajout')}</span><div class="t">${combo('tour-add', 'Ajouter un arrêt', '', 'Ajouter un compte ou une adresse')}</div></li>
       <li class="ag"><b class="h" id="tour-hfin">${hm(p.fin)}</b><span class="dot"></span><div class="t extr"><label for="tour-arr">Arrivée</label>${combo('tour-arr', "Lieu d'arrivée", p.arrivee.nom)}<small>${Math.round(p.retour)} km</small>${manque(p.arrivee)}</div></li></ol>
       <p class="sr" id="tour-aide">Flèches haut et bas pour changer l'ordre de passage.</p>
@@ -611,7 +678,7 @@ const feuille = () => {
     <div class="fr-qrs">${maps.map((m, i) => qr(m.url, 'M', `Google Maps${maps.length > 1 ? ' ' + (i + 1) : ''}`, maps.length > 1 ? (m.de > n ? 'dernier trajet' : `arrêts ${m.de} à ${m.a}`) : 'tout le trajet')).join('')}${waze.map((w, i) => qr(w.url, 'L', `Waze${waze.length > 1 ? ' ' + (i + 1) : ''}`, waze.length > 1 ? `arrêts ${w.de} à ${w.a}` : 'arrêt par arrêt')).join('')}</div>
     <table class="fr"><thead><tr><th>Heure</th><th>Arrêt</th><th>Téléphone</th><th>Ouverture</th></tr></thead><tbody>
     <tr><td>${hm(t.h)}</td><td><b>Départ : ${esc(nomLong(p.dep))}</b></td><td></td><td></td></tr>
-    ${p.etapes.map((x, i) => { const c = x.p.compte; return `<tr><td>${hm(x.arr)}</td><td><b>${i + 1}. ${esc(x.p.nom)}</b><br>${esc(x.p.adresse || x.p.ville)}</td><td>${esc(c ? c.tel : '')}</td><td>${esc(c ? c.horaires : '')}</td></tr>`; }).join('')}
+    ${p.etapes.map((x, i) => { const c = x.p.compte; return `${x.pause != null ? `<tr><td>${hm(x.pause)}</td><td><i>Pause déjeuner (${Tr.R.DEJ} min)</i></td><td></td><td></td></tr>` : ''}<tr><td>${hm(x.arr)}</td><td><b>${i + 1}. ${esc(x.p.nom)}</b><br>${esc(x.p.adresse || x.p.ville)}</td><td>${esc(c ? c.tel : '')}</td><td>${esc(c ? c.horaires : '')}</td></tr>`; }).join('')}
     <tr><td>${hm(p.fin)}</td><td><b>${esc(finLigne(t, p))}</b></td><td></td><td></td></tr></tbody></table></div>
     ${fiches && C.terrain.feuilleCompte ? [...new Map(p.etapes.filter(x => x.p.compte).map(x => [x.p.compte.id, x.p.compte])).values()].map(c => C.terrain.feuilleCompte(c, dateDe(t.date), " fr-fiche")).join("") : ""}
     ${fiches ? `<label class="check"><input type="checkbox" id="avecfiches" checked> Joindre une fiche de prospection pré-remplie par compte visité (${fiches}) : ce que l'on sait déjà est imprimé, le reste en blanc</label>` : ''}
@@ -626,7 +693,9 @@ document.addEventListener('click', e => {
   const b = e.target.closest && e.target.closest('button'); if (!b) return;
   if (b.dataset.trjour) changerJour(b.dataset.trjour);
   if (b.id === 'qrtour') envoiTel();
-  if (b.id === 'opti') { const d = ecran().date, avant = plan(etat(d)).km; modifier(d, t => optimiser(t)); marquerOpti(d, { avant }); rendre('#qrtour'); dire(`Ordre optimisé : ${Math.round(plan(etat(d)).km)} km au lieu de ${Math.round(avant)} km`); }
+  if (b.id === 'opti') { const d = ecran().date; modifier(d, t => optimiserVerifie(t, true)); rendre('#qrtour');
+    const o = optiDe(d), p1 = plan(etat(d)), g = gainOpti(o, p1);
+    dire(o.vus[0] === o.vus[1] ? `L'ordre actuel est déjà le plus rapide : retour vers ${hm(p1.fin)}` : `Ordre optimisé${g ? ` : ${g}` : ''}, retour vers ${hm(p1.fin)}${p1.route ? '' : ' (estimé, vérification par la route en cours)'}`); }
   if (b.id === 'autour') { S.autour = !S.autour; rendre('#autour'); }
   if (b.dataset.tradd) { const id = b.dataset.tradd, d = ecran().date, c = C.compte(id); if (!c) return;
     const ids = [...document.querySelectorAll('[data-tradd]')].map(x => x.dataset.tradd), i = ids.indexOf(id), suite = ids[i + 1] || ids[i - 1];
@@ -678,7 +747,12 @@ document.addEventListener('mousemove', e => { if (!cb || !e.target.closest) retu
 document.addEventListener('input', e => { const el = e.target;
   if (el.matches && el.matches('.cb-in[id^="tour-"]')) ouvrir(el);
   if (el.id === 'tour-heure') { const m = minutes(el.value); if (m != null) { modifier(ecran().date, t => { t.h = m; }); majHeures(); } } });
-document.addEventListener('change', e => { if (e.target.id === 'tour-date') changerJour(e.target.value); });
+document.addEventListener('change', e => { if (e.target.id === 'tour-date') changerJour(e.target.value);
+  // Temps sur place d'un arrêt : vide = automatique.
+  const s = e.target.closest && e.target.closest('[data-trduree]'); if (!s) return;
+  const id = s.dataset.trduree, v = num(s.value), d = ecran().date;
+  modifier(d, t => { const a = t.arrets.find(x => cleArret(x) === id); if (!a) return; if (v > 0) { a.duree = v; a.duree_fixe = true; } else { a.duree = null; delete a.duree_fixe; } reordonner(t); });
+  rendre(`[data-trduree="${attr(id)}"]`); });
 // Fermeture de la fenêtre : les brouillons partent tout de suite.
 window.addEventListener('pagehide', () => { brouillons.forEach((b, k) => { const i = k.indexOf('|'); sauver(k.slice(i + 1), k.slice(0, i)).catch(() => null); }); });
 
@@ -734,10 +808,10 @@ const remplir = async (date, o = {}) => {
     if (arr) t.arr = arr;
     if (num(o.heure) != null) t.h = num(o.heure);
     (Array.isArray(o.arrets) ? o.arrets : []).forEach(a => {
-      const e = a.compte_id ? entreeCompte(a.compte_id) : { compte_id: null, lieu_id: 'ia-' + O.uuid().slice(0, 8), lieu: a.lieu, heure: null, duree: VISITE, note: null };
-      if (a.heure) e.heure = String(a.heure); if (num(a.duree) > 0) e.duree = num(a.duree); if (a.note) e.note = String(a.note).slice(0, 1000);
+      const e = a.compte_id ? entreeCompte(a.compte_id) : { compte_id: null, lieu_id: 'ia-' + O.uuid().slice(0, 8), lieu: a.lieu, heure: null, duree: null, note: null };
+      if (a.heure) e.heure = String(a.heure); if (num(a.duree) > 0) { e.duree = num(a.duree); e.duree_fixe = true; } if (a.note) e.note = String(a.note).slice(0, 1000);
       const i = a.compte_id ? t.arrets.findIndex(x => String(x.compte_id) === String(a.compte_id)) : -1;
-      if (i >= 0) t.arrets[i] = { ...t.arrets[i], heure: e.heure, duree: e.duree, note: e.note || t.arrets[i].note || null }; else t.arrets.push(e);
+      if (i >= 0) { t.arrets[i] = { ...t.arrets[i], heure: e.heure, duree: e.duree, note: e.note || t.arrets[i].note || null }; if (e.duree_fixe) t.arrets[i].duree_fixe = true; else delete t.arrets[i].duree_fixe; } else t.arrets.push(e);
     });
   }, true);
   marquerOpti(date, null);

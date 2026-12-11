@@ -34,3 +34,14 @@
 /* Note d'un arrêt (préparée par l'assistant ou saisie) : sous le nom, sur toute la largeur. */
 .vline .t .tr-note{display:block;flex-basis:100%;margin-top:4px;font-size:13.5px;line-height:1.4;color:var(--ink2);white-space:pre-line}
 .vline .t .tr-note b{color:var(--ink);font-weight:600}
+
+/* Arrêt : trajet depuis l'arrêt précédent, temps sur place (réglable), horaires ou adresse. */
+.vline small.tr-l{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px}
+.vline small.tr-l>span:empty{display:none}
+.tr-dur{flex:none;width:auto;max-width:100%;min-height:28px;padding:2px 6px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink2);font:inherit;font-size:13px;cursor:pointer}
+.tr-dur:hover{border-color:var(--brand-line)}
+/* Pause déjeuner : une étape sans numéro sur la route. */
+.vline li.pause{grid-template-areas:"h d t t";padding:6px 0}
+.vline li.pause .h{font-size:15px;color:var(--ink2)}
+.vline li.pause .dot{width:14px;height:14px;margin-top:7px;background:var(--surface);border:3px solid var(--ink2);box-shadow:none}
+.vline li.pause .t b{font-weight:600;color:var(--ink2)}
