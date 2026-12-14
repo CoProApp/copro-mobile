@@ -16,6 +16,7 @@
 //  location { clé: { nom, note, majoration, tranches, durees { trimestres: [coef par tranche] }, tranchesL } }.
 // pa : prix d'achat HT (on ajoute sa marge). pv : prix de vente HT fixé par le tarif. paliers : prix selon la quantité.
 // per : 'u' une fois (matériel ou frais), 'mois', 'trim', 'an'. fin : peut entrer dans le financement (location).
+// maint : forfait de maintenance des copieurs (contrat distinct de la location).
 // Options : g = groupe exclusif (un seul choix dans le groupe) ; optPrix = prix propre à un modèle
 // (pa et pv à 0 ou vides : option incluse).
 // Calculs : CAT.calc(ligne), CAT.loyer(financement, montant), CAT.copies(lignes, volumes, coûts copie), CAT.parMois.
@@ -39,6 +40,7 @@ const EX_PRODUITS = [
   { id: 'eb725', f: 'copieurs', g: 'Traceurs et projection', nom: 'Vidéoprojecteur interactif', d: 'Écriture au stylet, pour les écoles', pa: 1490, per: 'u', fin: 1, opts: ['supportvp', 'installvp', 'tactile'] },
   { id: 'livr', f: 'copieurs', g: 'Services copieurs', nom: 'Livraison et installation', d: 'Paramétrage jusqu\'à 5 postes', pa: 140, per: 'u', fin: 1 },
   { id: 'reprise', f: 'copieurs', g: 'Services copieurs', nom: 'Reprise du copieur concurrent', d: 'Enlèvement et retour au bailleur', pa: 120, per: 'u', fin: 1 },
+  { id: 'maintcop', f: 'copieurs', g: 'Services copieurs', nom: 'Maintenance copieur', d: 'Par copieur et par mois', pv: 25, per: 'mois', maint: 1 },
   { id: 'postesup', f: 'copieurs', g: 'Services copieurs', nom: 'Poste supplémentaire paramétré', d: 'Au-delà de 5 postes', pa: 22, per: 'u', fin: 1 },
   // Téléphonie : Yeastar et 3CX au prix d'achat public, postes, casques, Centrex et trunk au tarif de revente.
   { id: 'p520', f: 'telephonie', g: 'Standards Yeastar', nom: 'Yeastar P520', d: 'Jusqu\'à 20 utilisateurs', pa: 620, per: 'u', fin: 1, opts: ['p520e', 'p520u'], internet: 1, max: 20 },
@@ -202,6 +204,8 @@ const construire = (t, { maintenant = new Date() } = {}) => {
     if (r.famille === 'fibre' || a.acces_internet) p.acces = 1;
     if (num(a.max_utilisateurs)) p.max = num(a.max_utilisateurs);
     if (a.poste) p.poste = 1;
+    // Forfait de maintenance des copieurs : proposé à part, jamais financé avec le matériel.
+    if (a.maintenance_copieur) { p.maint = 1; p.fin = 0; }
     return p;
   });
   const regles = (t.catalogue_regles || []).filter(r => vivant(r) && ['requiert', 'incompatible', 'recommande'].includes(r.regle)

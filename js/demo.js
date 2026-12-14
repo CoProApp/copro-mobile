@@ -155,12 +155,15 @@ function lignes() {
   t.simulations.push(par('cr', { id: ID(11, 1), compte_id: U('valjoli'), opportunite_id: null, titre: 'Étude Val-Joli', statut: 'brouillon', grille_id: null, totaux: {},
     situation_actuelle: {
       docs: [{ id: 'd1', nom: 'Facture opérateur novembre 2026.pdf', type: 'Facture', pages: 4, lignes: 3 }, { id: 'd2', nom: 'Contrat de location du copieur.pdf', type: 'Contrat', pages: 6, lignes: 3 }],
+      // Loyer, pages et maintenance viennent des deux contrats copieur (location et maintenance, distincts) :
+      // le simulateur en fait les lignes « Aujourd'hui ».
       actuel: [
-        { id: 'a1', m: 'Copieurs', l: 'Loyer du copieur A3 couleur', v: 189, src: 'd2', reste: 5 }, { id: 'a2', m: 'Copieurs', l: 'Copies noir : 4 000 × 0,0065 €', v: 26, src: 'd2' },
-        { id: 'a3', m: 'Copieurs', l: 'Copies couleur : 900 × 0,065 €', v: 58.5, src: 'd2' }, { id: 'a4', m: 'Téléphonie', l: '3 lignes analogiques', v: 114, src: 'd1' },
+        { id: 'a4', m: 'Téléphonie', l: '3 lignes analogiques', v: 114, src: 'd1' },
         { id: 'a5', m: 'Téléphonie', l: 'Communications et options', v: 21.4, src: 'd1' }, { id: 'a6', m: 'Internet', l: 'Box ADSL', v: 49, src: 'd1' }],
+      contrat: { bailleur: 'Bailleur Exemple', fin: jour({ m: 9 }), taxe: 'ht', loyer: 567, perLoyer: 'trimestre', terme: 'a_echoir', src: 'd2',
+        fournisseur: 'Bureautique Exemple', finMaint: jour({ m: 9 }), taxeM: 'ht', maintenance: null, perMaint: 'trimestre', cpcNb: 0.0065, cpcCoul: 0.065, srcM: 'd2' },
       volumes: { nb: 4000, coul: 900 } },
-    offre: {
+    offre: { type: 'rachat',
       lignes: [{ ref: 'imc2510', q: 1, opts: ['socle1', 'agrint'] }, { ref: 'livr' }, { ref: 'reprise' }, { ref: 'centrex', q: 3 }, { ref: 'fas_centrex', q: 3 },
         { ref: 't34w', q: 3, mv: 30 }, { ref: 'porta', q: 3 }, { ref: 'inst3' }, { ref: 'ftth1' }, { ref: 'fas_ftth' }],
       fin: { mode: 'loc', bailleur: 'A', duree: 20, rachat: true }, cpc: { nb: 0.0042, coul: 0.042 } } }));

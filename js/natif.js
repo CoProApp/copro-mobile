@@ -68,6 +68,18 @@ const choisirFichier = ({ filtres = [], titre } = {}) => {
     inp.click();
   });
 };
+// Plusieurs fichiers d'un coup (factures et contrats du simulateur) : tableau de chemins, vide si rien n'est choisi.
+const choisirFichiers = async ({ filtres = [], titre } = {}) => {
+  if (estTauri) { const r = await T.dialog.open({ multiple: true, directory: false, title: titre, filters: filtres.map(f => ({ name: f.nom, extensions: f.extensions })) }); return !r ? [] : Array.isArray(r) ? r : [r]; }
+  return new Promise(resolve => {
+    const inp = document.createElement('input');
+    inp.type = 'file'; inp.multiple = true;
+    inp.accept = filtres.flatMap(f => f.extensions.filter(x => !(estMobile && /^hei[cf]$/i.test(x))).map(x => '.' + x)).join(',');
+    inp.addEventListener('change', () => resolve([...(inp.files || [])].map(f => { const ch = 'navigateur:' + (++nFichier); fichiersNavigateur.set(ch, f); return ch; })));
+    inp.addEventListener('cancel', () => resolve([]));
+    inp.click();
+  });
+};
 const nomFichier = chemin => { const f = fichiersNavigateur.get(chemin); return f ? f.name : String(chemin || '').split(/[\\/]/).pop(); };
 const lireFichier = async chemin => {
   if (estTauri) return T.fs.readFile(chemin);
@@ -142,5 +154,5 @@ const maj = {
   }
 };
 
-window.Natif = { estTauri, estMobile, invoke, config, secret, lienAutorise, ouvrirLien, choisirFichier, nomFichier, lireFichier, enregistrerFichier, ouvrirFichier, notificationsPossibles, notifier, sql, imprimer, maj };
+window.Natif = { estTauri, estMobile, invoke, config, secret, lienAutorise, ouvrirLien, choisirFichier, choisirFichiers, nomFichier, lireFichier, enregistrerFichier, ouvrirFichier, notificationsPossibles, notifier, sql, imprimer, maj };
 }

@@ -37,7 +37,9 @@ const papierPrep = (c, a, r, obj) => { const k = c.contacts[0];
   <div class="pb">Contrats en place</div>${c.contrats.length ? `<ul>${c.contrats.map(x => `<li><b>${esc(x.type)}</b> : ${esc(x.prestataire)}, ${esc(x.detail)}${x.fin ? `, fin le ${C.fdate(C.rel(x.fin))}` : ''}</li>`).join('')}</ul>` : '<p class="pp">Aucun contrat connu.</p>'}
   <div class="pb">À demander</div><ol>${a.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ol>
   <div class="pb">Objections</div><table class="rtab"><tbody>${obj.map(([o, rep]) => `<tr><td><b>« ${esc(o)} »</b></td><td>${esc(rep)}</td></tr>`).join('')}</tbody></table></div>`; };
-const papierProp = (c, s, T) => {
+// Proposition : le document d'offre du simulateur (le même que celui remis depuis le simulateur).
+const papierProp = (c, s, T) => C.simulateur && C.simulateur.papierOffre ? C.simulateur.papierOffre(c, s, T) : papierPropSimple(c, s, T);
+const papierPropSimple = (c, s, T) => {
   const loc = s.fin.mode === 'loc', fin = T.L.filter(x => x.per === 'u' && x.p.fin && loc), abo = T.L.filter(x => x.per !== 'u'), mes = T.L.filter(x => x.per === 'u' && !(x.p.fin && loc));
   const nom = x => `${x.l.q > 1 ? x.l.q + ' × ' : ''}${esc(x.p.nom)}${x.l.opts.length ? ' (' + x.l.opts.map(o => esc(window.CAT.options[o].nom.toLowerCase())).join(', ') + ')' : ''}`;
   return `<div class="paper rapport">${C.entete('Proposition commerciale', C.fdate(new Date()), true)}
