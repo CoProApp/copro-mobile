@@ -354,13 +354,40 @@ T.reponsesConnues = c => {
   return { ...a, ...preremplir(c) };
 };
 T.feuilleCompte = (c, le, cls = '') => feuille(T.reponsesConnues(c), false, le, cls);
-const imprimer = (mode = S.printMode || 'connu') => {
-  S.printMode = mode; const vierge = mode === 'vierge';
-  C.modal(`<h2>Imprimer la fiche</h2><p class="sub">${vierge ? 'Fiche vierge, à remplir à la main' : esc(S.A.raison || 'Structure') + ' : les réponses connues sont imprimées, les autres cases restent vides'}</p>
-    <div class="chips" role="group" aria-label="Contenu de la fiche"><button class="chip" data-print="connu" aria-pressed="${!vierge}">Pré-remplie</button><button class="chip" data-print="vierge" aria-pressed="${vierge}">Vierge</button></div>
-    ${feuille(S.A, vierge)}
-    <div class="acts"><button class="btn pri" id="lancerimpression">${C.icon('print')}Imprimer ou PDF</button><button class="btn" data-close>Fermer</button></div>`);
+// Fiche vierge à remplir à la main en clientèle : générique (ni structure, ni commercial, ni réponse pré-remplis),
+// logo de la société (Administration), toutes les questions du questionnaire de l'équipe, sur une seule page A4.
+// La feuille fait 190 mm de large à l'écran comme à l'impression : sa hauteur mesurée ici est celle du papier ;
+// au-delà d'une page, elle est réduite (zoom) pour tenir.
+const champVierge = q => q.o ? `<span class="f1o">${q.o.map(o => `<span>☐ ${esc(o)}</span>`).join('')}</span>`
+  : q.ty === 'date' ? '<span class="f1d">____ / ____ / ________</span>'
+  : q.ty === 'long' ? '<span class="f1l"></span><span class="f1l"></span>'
+  : `<span class="f1l"></span>${q.ty === 'eur' ? '<span class="f1u">€</span>' : ''}`;
+const questionVierge = q => `<div class="f1q${q.ty === 'long' ? ' w' : ''}${q.o && q.o.join('').length > 34 ? ' c' : ''}"><span class="f1k">${esc(q.l)}</span>${champVierge(q)}</div>`;
+const feuilleVierge = () => { const [tete, ...reste] = sections();
+  return `<div class="paper fiche1">${C.entete('Fiche de prospection', '', true)}
+  <div class="f1m"><div class="f1q"><span class="f1k">Date de la visite</span><span class="f1d">____ / ____ / ________</span></div><div class="f1q"><span class="f1k">Commercial</span><span class="f1l"></span></div></div>
+  ${tete ? `<div class="f1s f1top"><div class="f1t">${esc(tete.titre)}</div><div class="f1g">${tete.qs.map(questionVierge).join('')}</div></div>` : ''}
+  <div class="f1c">${reste.map(s => `<div class="f1s"><div class="f1t">${esc(s.titre)}</div>${s.qs.map(questionVierge).join('')}</div>`).join('')}</div></div>`; };
+const PAGE_MM = 274, PX_MM = 96 / 25.4;
+// Mesure immédiate (la feuille vient d'être insérée, la mise en page est synchrone).
+const ajusterFiche = () => { const f = C.$('#sheet .fiche1'); if (!f) return;
+  // Sans la marge intérieure de l'écran : sur le papier, la feuille n'en a pas.
+  f.style.zoom = ''; const cs = getComputedStyle(f), h = f.scrollHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom), max = PAGE_MM * PX_MM, z = h > max ? Math.floor(max / h * 100) / 100 : 1;
+  if (z < 1) f.style.zoom = String(z);
+  const n = C.$('#f1zoom'); if (n) n.textContent = z < 0.8 ? `Questionnaire long : la fiche est réduite à ${Math.round(z * 100)} % pour tenir sur une page.` : ''; };
+const logoActuel = () => (C.pilotage && C.pilotage.logo ? C.pilotage.logo() : null);
+const imprimer = () => {
+  const sansLogo = !logoActuel() && !C.estDemo(), admin = C.isAdmin();
+  C.modal(`<h2>Fiche de prospection</h2><p class="sub">Fiche vierge d'une page, à remplir à la main chez le client.</p>
+    ${sansLogo ? `<div class="alerte info">${C.icon('info')}<span>${admin ? "Aucun logo réglé : ajoute celui de ta société, il s'imprime en haut de la fiche et des documents remis aux clients." : "Aucun logo réglé : ton administrateur l'ajoute dans Administration, il s'imprimera en haut de la fiche."}</span>${admin ? `<button class="btn sm" id="fichelogo">${C.icon('import')}Choisir le logo</button><input type="file" id="fichelogofile" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden>` : ''}</div>` : ''}
+    ${feuilleVierge()}
+    <p class="sub" id="f1zoom"></p>
+    <div class="acts"><button class="btn pri" id="lancerimpression">${C.icon('print')}Imprimer ou PDF</button><button class="btn" data-close>Fermer</button></div>`, true);
+  ajusterFiche();
 };
+document.addEventListener('change', e => { const el = e.target; if (el.id !== 'fichelogofile') return; const fi = el.files && el.files[0]; el.value = ''; if (!fi || !C.pilotage) return;
+  C.pilotage.preparerLogo(fi).then(C.pilotage.definirLogo).then(() => { C.toast('Logo enregistré : il figure sur la fiche et les documents remis au client'); if (C.$('#sheet .fiche1')) imprimer(); })
+    .catch(err => C.toast(err && err.message ? err.message : "Le logo n'a pas pu être enregistré")); });
 
 // ---------- Événements ----------
 document.addEventListener('click', e => {
@@ -375,7 +402,7 @@ document.addEventListener('click', e => {
   if (t.id === 'next') { allerA(S.sec + 1, t); C.$('#qform').scrollIntoView({ block: 'nearest' }); }
   if (t.id === 'finir' || t.id === 'finir2') compteRendu();
   if (t.id === 'imprimerfiche') imprimer();
-  if (t.dataset.print) { imprimer(t.dataset.print); C.$(`[data-print="${t.dataset.print}"]`).focus(); }
+  if (t.id === 'fichelogo') { const i = C.$('#fichelogofile'); if (i) i.click(); }
   // Impression de la feuille ouverte (les règles @media print de ecrans.css n'impriment que la feuille).
   if (t.id === 'lancerimpression') { if (C.$('#modal .paper')) window.Natif.imprimer().catch(err => C.toast(err && err.message ? err.message : 'Impression impossible')); else C.toast('Rien à imprimer ici'); }
   if (t.id === 'voirpistes') C.$('#pistes').scrollIntoView({ behavior: 'smooth', block: 'start' });

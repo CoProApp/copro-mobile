@@ -3,7 +3,7 @@
 // Identifiants stables : de300000-0000-4000-8000-TTTTTTNNNNNN (T = table, N = rang).
 {
 const O = window.Outils;
-const VERSION = '2026-12-09.4';
+const VERSION = '2026-12-14.2';
 const ID = (t, n) => `de300000-0000-4000-8000-${String(t).padStart(6, '0')}${String(n).padStart(6, '0')}`;
 // Position de la carte de la maquette (x sur 1000, y sur 640) -> coordonnées GPS fictives.
 const lat = y => +(48.42 - y / 640 * 0.36).toFixed(5);
@@ -18,7 +18,9 @@ const EQUIPE = [
   { s: 'cr', nom: 'Camille Roussel', role: 'commercial', secteur: 'VOS2', statut: 'actif', mfa: true },
   { s: 'jm', nom: 'Julien Mathis', role: 'commercial', secteur: 'VOS1', statut: 'actif', mfa: true },
   { s: 'sl', nom: 'Sophie Laurent', role: 'admin', secteur: 'Tous', statut: 'actif', mfa: true },
-  { s: 'tn', nom: 'Thomas Noël', role: 'commercial', secteur: 'VOS3', statut: 'en_attente', mfa: false }
+  { s: 'tn', nom: 'Thomas Noël', role: 'commercial', secteur: 'VOS3', statut: 'en_attente', mfa: false },
+  // Directeur : voit les comptes et les actions de toute l'équipe, et peut les modifier.
+  { s: 'ml', nom: 'Marc Lefèvre', role: 'directeur', secteur: 'Tous', statut: 'actif', mfa: true, visibilite: 'equipe', modifie: true }
 ];
 EQUIPE.forEach((u, i) => { u.id = ID(1, i + 1); u.email = O.norm(u.nom).replace(' ', '.') + '@copro.example'; });
 
@@ -126,10 +128,14 @@ function lignes() {
   const maint = O.maintenantISO(), base = { created_at: maint, updated_at: maint };
   const par = (s, extra) => ({ ...base, created_by: U(s), deleted_at: null, ...extra });
   const t = { profils: [], parametres: [], comptes: [], contacts: [], contrats: [], interactions: [], rdv: [], relances: [], marches: [], opportunites: [], tournees: [], simulations: [], analyses_ia: [] };
-  t.profils = EQUIPE.map(u => ({ ...base, id: u.id, email: u.email, nom_complet: u.nom, role: u.role, statut: u.statut, secteur: u.secteur, quota_ia_mensuel_usd: null, valide_par: null, valide_le: null }));
+  t.profils = EQUIPE.map(u => ({ ...base, id: u.id, email: u.email, nom_complet: u.nom, role: u.role, statut: u.statut, secteur: u.secteur, quota_ia_mensuel_usd: null, valide_par: null, valide_le: null,
+    visibilite: u.visibilite || 'portefeuille', voit: [], modifie_visibles: !!u.modifie }));
   t.parametres = [
     { ...base, deleted_at: null, cle: 'agence', valeur: { nom: 'Agence', adresse: "Zone d'activités du Pré-Fleuri", cp: '', ville: '', lat: lat(360), lon: lon(470) }, description: "Point de départ des tournées" },
-    { ...base, deleted_at: null, cle: 'page_tournee_url', valeur: 'https://coproapp.github.io/copro-tournee/', description: 'Page publique de la tournée pour Waze' }
+    { ...base, deleted_at: null, cle: 'page_tournee_url', valeur: 'https://coproapp.github.io/copro-tournee/', description: 'Page publique de la tournée pour Waze' },
+    // Démonstration : valeurs inventées (la pénalité réelle et la présentation se règlent dans Administration).
+    { ...base, deleted_at: null, cle: 'rachat', valeur: { penalite_pct: 5 }, description: 'Rachat de contrat : pénalité par défaut' },
+    { ...base, deleted_at: null, cle: 'societe', valeur: { nom: 'Ta société', presentation: "Nous accompagnons les mairies et les organismes publics dans leurs équipements de communication et d'impression : téléphonie, internet et fibre, informatique et cybersécurité, copieurs et impression, maintenance.\n\nUn interlocuteur unique, une agence proche de chez vous, et un objectif : réduire vos coûts sans rien perdre en qualité de service.", telephone: '03 00 00 00 00', email: 'contact@exemple.fr', site: 'www.exemple.fr' }, description: 'Société des documents remis au client' }
   ];
   let nc = 0, nk = 0, ni = 0;
   COMPTES.forEach(c => {

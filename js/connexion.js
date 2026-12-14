@@ -165,8 +165,8 @@ function selonProfil(p) {
   if (p.statut === 'suspendu') return suspendre();
   if (S.logged) return;
   C.ouvrir(p.id);
-  // Administrateur : la double authentification lui est proposée dès la connexion.
-  if (p.role === 'admin' && Supa().niveau() !== 'aal2') setTimeout(() => { if (S.logged) mfa(); }, 400);
+  // Administrateur, ou vue au-delà de son portefeuille : la double authentification est proposée dès la connexion.
+  if (C.mfaExigee(p) && Supa().niveau() !== 'aal2') setTimeout(() => { if (S.logged) mfa(); }, 400);
 }
 async function suspendre() {
   if (enCours) return; enCours = true;
@@ -230,7 +230,7 @@ async function mfa() {
     const note = e.reprise
       ? `<p class="sub"><b>Même QR code que tout à l'heure</b> : si tu l'as déjà scanné, entre simplement le code affiché par ton application.</p>`
       : `<p class="sub">Si ton application contient déjà une entrée « Co'Pro » qui ne marche pas, supprime-la avant de scanner.</p>`;
-    formulaireMfa(e.id, `<p class="sub">Les droits d'administrateur demandent un second facteur. À faire une fois sur ton téléphone :</p>
+    formulaireMfa(e.id, `<p class="sub">Les droits d'administrateur et la vue des comptes de l'équipe demandent un second facteur. À faire une fois sur ton téléphone :</p>
       <ol><li>Ouvre ton application d'authentification (celle de ton choix).</li><li>Scanne ce QR code, ou saisis la clé à la main.</li><li>Entre le code à 6 chiffres qu'elle affiche.</li></ol>${note}
       <div class="mfa-qr"><div class="q">${window.QR.svg(e.totp.uri, 180)}</div><div><small class="sub">Clé à saisir</small><code>${esc(groupes(e.totp.secret))}</code></div></div>`);
   } catch (err) { C.modal(`<h2>Double authentification</h2><p class="err" role="alert">${esc(err.message)}</p><div class="acts"><button class="btn" data-close>Fermer</button></div>`); }
@@ -338,7 +338,8 @@ document.addEventListener('submit', async e => {
       if (c.length !== 6) return montrer('Le code fait 6 chiffres.');
       try { await Supa().mfa.valider(f.dataset.facteur, c); } catch (x) { return montrer(x.message); }
       Natif.secret.effacer(CLE_ENROLEMENT).catch(() => {});
-      C.close(); C.toast("Double authentification validée : droits d'administrateur actifs");
+      const pr = (St().etat() || {}).profil;
+      C.close(); C.toast(pr && pr.role !== 'admin' ? "Double authentification validée : comptes de l'équipe visibles" : "Double authentification validée : droits d'administrateur actifs");
       St().synchroniser();
     }
   } catch (err) {

@@ -97,6 +97,15 @@ C.etat = () => etat || (St() && St().pret ? St().etat() : {});
 C.me = () => D.equipe.find(u => u.id === S.as) || { id: S.as, nom: (C.etat().utilisateur || {}).email || 'Moi', role: 'Commercial', secteur: 'non défini', statut: 'actif', mfa: null, email: '' };
 // Droits d'administrateur : rôle admin, profil actif et double authentification validée dans la session (aal2).
 C.isAdmin = () => !!C.etat().admin;
+// Visibilité réglée par l'administrateur (rôle Directeur, collègues choisis…), effective avec la double
+// authentification validée. Le serveur applique les mêmes règles : ici, elles ne servent qu'à l'affichage.
+const moiStr = () => String(S.as || '');
+C.voitTout = () => !!C.etat().voitTout;
+C.voitEquipe = () => C.voitTout() || (C.etat().owners || []).length > 1;
+C.voit = owner => C.voitTout() || String(owner || '') === moiStr() || (C.etat().owners || []).includes(String(owner || ''));
+C.peutModifierOwner = owner => !!C.etat().modifTout || String(owner || '') === moiStr() || (C.etat().ownersModif || []).includes(String(owner || ''));
+// Double authentification exigée : administrateur, ou visibilité plus large que son portefeuille.
+C.mfaExigee = p => !!p && (p.role === 'admin' || (p.visibilite || 'portefeuille') !== 'portefeuille');
 // Téléphone (écran de 700 px au plus) : certains écrans changent de présentation ; on redessine au passage de la limite.
 const ecranTel = matchMedia('(max-width:700px)');
 C.tel = () => ecranTel.matches;
@@ -105,7 +114,9 @@ if (ecranTel.addEventListener) ecranTel.addEventListener('change', auPassageTel)
 // Identifiants courts de la maquette (« valjoli ») : reconnus en démonstration seulement.
 C.id = slug => (C.estDemo() && window.Demo ? window.Demo.id(slug) : null);
 C.compte = id => { if (id == null) return undefined; const s = String(id), a = C.id(s); return D.comptes.find(c => c.id === s) || (a ? D.comptes.find(c => c.id === a) : undefined); };
-C.mesComptes = () => D.comptes.filter(c => C.isAdmin() || c.owner === S.as);
+C.mesComptes = () => D.comptes.filter(c => C.voit(c.owner));
+// Comptes du quotidien (Ma journée, rappels des relances) : les siens ; l'administrateur garde l'équipe, comme avant.
+C.mesPropres = () => (C.isAdmin() ? C.mesComptes() : D.comptes.filter(c => String(c.owner || '') === moiStr()));
 // Compte par défaut d'un écran qui en demande un : celui demandé s'il existe, sinon le premier des miens.
 C.compteDefaut = slug => (slug != null && C.compte(slug)) || C.mesComptes()[0] || null;
 C.defaut = slug => (C.compteDefaut(slug) || {}).id || null;
@@ -215,7 +226,7 @@ const refusHTML = () => { const l = C.etat().refusees || [];
 
 // ---------- Barre du haut et coquille ----------
 const menuHTML = me => {
-  const demo = C.estDemo(), e = C.etat(), aal1 = !demo && e.profil && e.profil.role === 'admin' && e.aal !== 'aal2';
+  const demo = C.estDemo(), e = C.etat(), aal1 = !demo && C.mfaExigee(e.profil) && e.aal !== 'aal2';
   return `<div class="menu" id="menu"><div><b>${esc(me.nom)}</b><br><small class="sub">${esc(me.role)}, secteur ${esc(me.secteur)}</small>${!demo && me.email ? `<br><small class="sub">${esc(me.email)}</small>` : ''}</div>
     ${demo ? `<div class="demo"><label class="f">Voir la démo en tant que<select id="as">${D.equipe.filter(u => u.statut === 'actif').map(u => `<option value="${esc(u.id)}" ${u.id === S.as ? 'selected' : ''}>${esc(u.nom)} (${esc(u.role.toLowerCase())})</option>`).join('')}</select></label>
       <button class="btn" id="demoraz">${C.icon('refresh')}Remettre la démo à zéro</button></div>` : ''}
@@ -258,10 +269,12 @@ C.shell = () => {
   C.topbar();
 };
 
-// Administrateur sans double authentification dans cette session : droits de commercial, bandeau pour la valider.
+// Administrateur, ou visibilité plus large que son portefeuille, sans double authentification dans cette session :
+// droits de commercial sur son seul portefeuille, bandeau pour la valider.
 const bandeau = () => { const e = C.etat();
-  if (C.estDemo() || !e.profil || e.profil.role !== 'admin' || e.aal === 'aal2') return '';
-  return `<div class="bandeau" role="status">${C.icon('cadenas')}<span class="t">Valide ta double authentification pour retrouver les droits d'administrateur.</span><button class="btn sm pri" id="mfavalider">Valider</button></div>`; };
+  if (C.estDemo() || !C.mfaExigee(e.profil) || e.aal === 'aal2') return '';
+  const pour = e.profil.role === 'admin' ? "retrouver les droits d'administrateur" : "voir les comptes de l'équipe";
+  return `<div class="bandeau" role="status">${C.icon('cadenas')}<span class="t">Valide ta double authentification pour ${pour}.</span><button class="btn sm pri" id="mfavalider">Valider</button></div>`; };
 const VIDE = { fiche: ['Fiche de prospection', 'La fiche se remplit pour un de tes comptes.'], phoning: ['Phoning', "Tes sessions d'appels, pour enchaîner les prospects sans rappeler les mêmes."], simulateur: ['Simulateur', "Le simulateur chiffre une offre pour un de tes comptes."] };
 const ecranVide = id => `<div class="head"><div><h1>${VIDE[id][0]}</h1><p>${VIDE[id][1]}</p></div></div><section class="card"><p class="empty">Aucun compte pour le moment : importe ton fichier Excel ou attends la fin de la première synchronisation.</p><div class="acts"><button class="btn" data-go="import">${C.icon('import')}Importer un Excel</button></div></section>`;
 

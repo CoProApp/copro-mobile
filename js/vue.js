@@ -12,7 +12,7 @@ const STATUTS = { suspect: 'Suspect', prospect: 'Prospect', client: 'Client' };
 const METIERS = { copieurs: 'Copieurs', telephonie: 'Téléphonie', mobile: 'Téléphonie', internet: 'Internet', informatique: 'Informatique', autre: 'Autre' };
 const ETAPES = { decouverte: 'Découverte', etude_audit: 'Étude / audit', proposition: 'Proposition', negociation: 'Négociation', gagne: 'Gagné' };
 const INTERACTIONS = { appel: 'Appel', email: 'Email', rdv: 'RDV', visite: 'Visite', salon: 'Salon', courrier: 'Courrier', note: 'Note' };
-const ROLES = { admin: 'Admin', commercial: 'Commercial' };
+const ROLES = { admin: 'Admin', directeur: 'Directeur', commercial: 'Commercial' };
 const STATUTS_PROFIL = { actif: 'actif', en_attente: 'en attente', suspendu: 'bloqué' };
 const SOURCES_MARCHE = { boamp: 'BOAMP', decp: 'DECP', profil_acheteur: "Profil d'acheteur", autre: 'Autre' };
 const JOURS = { dim: 0, lun: 1, mar: 2, mer: 3, jeu: 4, ven: 5, sam: 6 };
@@ -108,10 +108,10 @@ function construire({ utilisateurId } = {}) {
   const X = demo && window.Demo && window.Demo.extras ? window.Demo.extras() : null;
   const param = cle => { const l = St.ligne('parametres', cle); return l && !l.deleted_at ? l.valeur : null; };
 
-  // Équipe. Double authentification : true (activée), false (à activer), 'requise' (administrateur dont l'état
+  // Équipe. Double authentification : true (activée), false (à activer), 'requise' (administrateur ou vue d'équipe dont l'état
   // n'est pas lisible d'ici : le serveur l'exige pour ses droits), null (non requise pour un commercial).
   const profils = L('profils');
-  const mfaDe = p => X ? !!X.mfa[p.id] : p.role !== 'admin' ? null
+  const mfaDe = p => X ? !!X.mfa[p.id] : !(window.Copro.mfaExigee && window.Copro.mfaExigee(p)) ? null
     : String(p.id) === moi && window.Supa ? window.Supa.niveau() === 'aal2' : 'requise';
   D.equipe = profils.map(p => ({ id: String(p.id), nom: p.nom_complet || p.email || 'Sans nom', role: ROLES[p.role] || 'Commercial', secteur: p.secteur || 'non défini',
     statut: STATUTS_PROFIL[p.statut] || 'en attente', mfa: mfaDe(p), email: p.email || '', _ligne: p }));
@@ -155,10 +155,13 @@ function construire({ utilisateurId } = {}) {
   // Par le nom : « COMMUNE DE VITTEL », « Mairie de Vittel » et « Vittel » se rejoignent.
   const cleNom = s => O.norm(s).replace(/^(mairie|commune|ville) (de la |de l |du |des |de |d )?/, '');
   D.comptes.forEach(c => { if (c.siret) parSiret.set(c.siret, c.id); parNom.set(cleNom(c.nom), c.id); });
+  // Sinon, le compte choisi dans ma réponse à l'appel d'offres (écran Marchés publics).
+  const parReponse = new Map(L('marches_reponses').filter(r => r.compte_id && (!moi || String(r.owner) === moi) && comptes.has(String(r.compte_id)))
+    .map(r => [String(r.marche_id), String(r.compte_id)]));
   const maintenant = Date.now();
   D.marches = L('marches').filter(m => m.date_limite && temps(m.date_limite) >= maintenant).sort((a, b) => temps(a.date_limite) - temps(b.date_limite)).map(m => {
     const det = m.details && typeof m.details === 'object' ? m.details : {};
-    const lie = (m.acheteur_siret && parSiret.get(m.acheteur_siret)) || (m.acheteur_nom && parNom.get(cleNom(m.acheteur_nom))) || null;
+    const lie = (m.acheteur_siret && parSiret.get(m.acheteur_siret)) || (m.acheteur_nom && parNom.get(cleNom(m.acheteur_nom))) || parReponse.get(String(m.id)) || null;
     return { id: String(m.id), titre: m.titre, acheteur: m.acheteur_nom || 'Acheteur inconnu', type: m.type_procedure || 'Procédure non précisée',
       limite: { j: Math.max(0, O.joursEntre(m.date_limite)) }, estim: det.estimation || (m.montant_estime != null ? eur(m.montant_estime) + ' HT' : 'montant non communiqué'),
       metier: METIERS[m.metier] || 'Autre', source: SOURCES_MARCHE[m.source] || 'Autre', lie, url: m.url || null, _ligne: m };

@@ -27,7 +27,7 @@ const div = per => (PERIODES.find(p => p[0] === per) || PERIODES[0])[2];
 const perMot = per => ({ mois: 'mois', trimestre: 'trimestre', semestre: 'semestre', annee: 'an' })[per] || 'mois';
 // Tout est compté hors taxes ; un montant saisi TTC (facture) est ramené au HT avec une TVA à 20 %.
 const TVA = 0.2, enHT = (v, taxe) => taxe === 'ttc' ? v / (1 + TVA) : v;
-const LOC0 = { bailleur: '', fin: '', taxe: 'ht', loyer: null, perLoyer: 'trimestre', terme: 'a_echoir', src: null };
+const LOC0 = { bailleur: '', debut: '', duree: null, fin: '', taxe: 'ht', loyer: null, perLoyer: 'trimestre', terme: 'a_echoir', hausse: null, arrondi: 'centime', src: null };
 const MAINT0 = { fournisseur: '', finMaint: '', taxeM: 'ht', maintenance: null, perMaint: 'trimestre', cpcNb: null, cpcCoul: null, srcM: null };
 const CONTRAT0 = { ...LOC0, ...MAINT0 };
 const AUTO = { loyer: 'k-loyer', copies: 'k-copies', maint: 'k-maint' };
@@ -35,7 +35,7 @@ const moisRestants = fin => { const j = fin ? O.joursEntre(fin) : null; return j
 // Les deux contrats deviennent des lignes de « Aujourd'hui », par mois et HT.
 const syncContrat = s => {
   const k = s.contrat, voulu = {}, hL = v => enHT(v, k.taxe), hM = v => enHT(v, k.taxeM);
-  if (k.loyer > 0) { const reste = moisRestants(k.fin); voulu[AUTO.loyer] = { m: 'Copieurs', l: 'Loyer du copieur' + (k.bailleur ? ` (${k.bailleur})` : ''), v: r2(hL(k.loyer) / div(k.perLoyer)), src: k.src || null, ...(reste ? { reste } : {}) }; }
+  if (k.loyer > 0) { const fl = finLoc(k), reste = moisRestants(fl ? O.jourISO(fl) : null); voulu[AUTO.loyer] = { m: 'Copieurs', l: 'Loyer du copieur' + (k.bailleur ? ` (${k.bailleur})` : ''), v: r2(hL(k.loyer) / div(k.perLoyer)), src: k.src || null, ...(reste ? { reste } : {}) }; }
   if (k.cpcNb > 0 || k.cpcCoul > 0) voulu[AUTO.copies] = { m: 'Copieurs', l: 'Pages imprimées (contrat de maintenance)', v: r2(hM((k.cpcNb > 0 ? s.volumes.nb * k.cpcNb : 0) + (k.cpcCoul > 0 ? s.volumes.coul * k.cpcCoul : 0))), src: k.srcM || null };
   if (k.maintenance > 0) voulu[AUTO.maint] = { m: 'Copieurs', l: 'Forfait de maintenance' + (k.fournisseur ? ` (${k.fournisseur})` : ''), v: r2(hM(k.maintenance) / div(k.perMaint)), src: k.srcM || null };
   Object.values(AUTO).forEach(id => {
@@ -47,33 +47,101 @@ const syncContrat = s => {
 const lireContrat = k => ({ ...CONTRAT0, ...(k || {}), ...(k && k.src && !('srcM' in k) ? { srcM: k.src } : {}) });
 
 // ---------- Rachat du contrat de location ----------
-// Nous payons au bailleur le solde du contrat de location et l'intégrons à notre proposition. Le solde :
-// échéances restant dues à la date du rachat × loyer HT (actualisées si le contrat le prévoit), plus l'indemnité de
-// résiliation (en % des loyers restants), les frais de résiliation et la valeur résiduelle. Le montant écrit par le
-// bailleur, s'il est connu, remplace l'estimation. La maintenance n'en fait jamais partie.
-const RACHAT0 = { date: '', pct: 0, frais: 0, vr: 0, taux: 0, montant: null, n: null };
+// Nous soldons le contrat de location du client et l'intégrons à notre proposition, comme les feuilles « Calcul
+// rachat » et « Calcul solde » de l'équipe : pour chaque poste, prix HT par période × quantité restante × (1 + pénalité,
+// ou − abattement), puis frais de résiliation et valeur résiduelle. Quantité restante, au choix :
+//   échéances : loyers encore dus à la date du rachat, comptés sur l'échéancier (terme à échoir ou échu) ;
+//   prorata : mois restants jusqu'à la fin (DATEDIF « m » d'Excel) ÷ mois par période, fraction comprise.
+// Le solde écrit du bailleur, s'il est connu, remplace l'estimation de la location. La maintenance est un contrat
+// distinct : son engagement restant (forfait, copies facturées au minimum) ne s'ajoute que si on le coche, comme les
+// autres postes à solder (abonnements, services). Pénalité par défaut : paramètre « rachat » (Administration).
+// Rachat en 2x (type « rachat2x ») : nous prenons en charge les loyers jusqu'à l'arrêt du contrat (sans pénalité), puis
+// soldons les échéances restantes à cette date, financées par un second contrat.
+const RACHAT0 = { date: '', pct: null, frais: 0, vr: 0, taux: 0, montant: null, n: null, decompte: 'echeances', maint: false, prixM: null, pctM: 0, autres: [], date2: '', montant2: null };
 const midi = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const ajoutMois = (d, m) => { const x = new Date(d.getFullYear(), d.getMonth() + m, 1), j = Math.min(d.getDate(), new Date(x.getFullYear(), x.getMonth() + 1, 0).getDate()); x.setDate(j); return x; };
+// Veille et lendemain au calendrier (pas à 24 h près : le passage à l'heure d'été décalerait le jour).
+const veille = d => new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1), lendemain = d => new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+// Mois entiers de a à b, comme DATEDIF(a ; b ; "m") d'Excel (0 si b précède a).
+const datedifM = (a, b) => !a || !b || b < a ? 0 : Math.max(0, (b.getFullYear() - a.getFullYear()) * 12 + b.getMonth() - a.getMonth() - (b.getDate() < a.getDate() ? 1 : 0));
+// Restant affiché à deux décimales au plus (2,67 trimestres).
+const r2a = v => +(+v).toFixed(2);
 const dateRachat = s => { const d = O.lireDate(s.rachat.date); return d ? midi(d) : ajoutMois(midi(new Date()), 1); };
+// Fin du contrat : la date saisie, sinon début + durée en mois (veille de DATE.MOIS(début ; durée), dernier jour couvert).
+const finLoc = k => { const f = O.lireDate(k.fin); if (f) return midi(f); const d = O.lireDate(k.debut), n = Math.round(+k.duree); return d && n > 0 ? veille(ajoutMois(midi(d), n)) : null; };
+const debutLoc = k => { const d = O.lireDate(k.debut); if (d) return midi(d); const f = O.lireDate(k.fin), n = Math.round(+k.duree); return f && n > 0 ? ajoutMois(lendemain(midi(f)), -n) : null; };
 // Échéances encore dues à la date D. Les périodes se comptent à rebours depuis la fin du contrat : la dernière
 // période se termine le jour de fin. Terme à échoir : chaque loyer est dû au premier jour de sa période (celui de la
 // période en cours est déjà payé). Terme échu : au dernier jour (la période en cours reste due).
-const echeancesDues = (k, D) => { const f = O.lireDate(k.fin); if (!f) return null;
-  const P = div(k.perLoyer), apres = new Date(f.getFullYear(), f.getMonth(), f.getDate() + 1), L = [];
+const echeancesDues = (k, D) => { const f = finLoc(k); if (!f) return null;
+  const P = div(k.perLoyer), apres = lendemain(f), L = [];
   for (let i = 1; i <= 600; i++) {
-    // Veille calculée par le calendrier (pas en retirant 24 h : le passage à l'heure d'été décalerait le jour).
-    const debut = ajoutMois(apres, -i * P), finP = ajoutMois(apres, -(i - 1) * P), du = k.terme === 'echu' ? new Date(finP.getFullYear(), finP.getMonth(), finP.getDate() - 1) : debut;
+    const debut = ajoutMois(apres, -i * P), finP = ajoutMois(apres, -(i - 1) * P), du = k.terme === 'echu' ? veille(finP) : debut;
     if (midi(du) < D) break; L.push(midi(du));
   }
   return L.reverse(); };
-const rachatCalc = s => { const k = s.contrat, R = s.rachat; if (!(k.loyer > 0)) return null;
-  const L = enHT(+k.loyer, k.taxe), D = dateRachat(s), dues = echeancesDues(k, D), manuel = R.n != null && R.n !== '' && isFinite(+R.n);
-  const n = manuel ? Math.max(0, Math.round(+R.n)) : dues ? dues.length : null;
-  if (n == null) return { L, D, n: null, dues: null };
-  const P = div(k.perLoyer), dates = !manuel && dues ? dues : Array.from({ length: n }, (_, i) => ajoutMois(D, i * P)), loyers = n * L, taux = +R.taux || 0;
-  const actu = taux > 0 ? dates.reduce((t, d) => t + L / Math.pow(1 + taux / 100, Math.max(0, (d - D) / (365.25 * 864e5))), 0) : loyers;
-  const indem = loyers * (+R.pct || 0) / 100, frais = +R.frais || 0, vr = +R.vr || 0, estime = actu + indem + frais + vr, bailleur = +R.montant > 0 ? +R.montant : null;
-  return { L, D, P, n, manuel, auto: dues ? dues.length : null, dues, dates, du: dates[0] || null, au: dates[dates.length - 1] || null, loyers, taux, actu, indem, frais, vr, estime, bailleur, total: bailleur != null ? bailleur : estime }; };
+// Premier jour de la période d'une échéance (terme échu : l'échéance tombe le dernier jour).
+const debutPeriode = (k, d) => k.terme === 'echu' ? ajoutMois(lendemain(d), -div(k.perLoyer)) : d;
+// Loyers progressifs : le loyer saisi est celui facturé aujourd'hui ; il augmente de « hausse » % à chaque anniversaire du contrat.
+const progressif = k => +k.hausse > 0 && !!debutLoc(k);
+// Année du contrat où tombe la date d (0 la première).
+const anneeLoc = (k, d) => Math.floor(datedifM(debutLoc(k), d) / 12);
+// Loyer d'une échéance, comme l'échéancier du bailleur : loyer de la 1re année × (1 + hausse)^année, arrondi au centime ou
+// à l'euro. Le loyer de la 1re année se retrouve à partir de celui d'aujourd'hui ; l'année en cours garde le loyer saisi.
+const loyerA = (k, L, d, ref) => { if (!progressif(k)) return L; const a = anneeLoc(k, d), b = anneeLoc(k, ref); if (a === b) return L;
+  const ar = v => k.arrondi === 'euro' ? Math.round(v) : Math.round(v * 100) / 100, q = 1 + k.hausse / 100;
+  return ar(ar(L / Math.pow(q, b)) * Math.pow(q, a)); };
+const pctDefaut = () => { const v = param('rachat'), n = v ? Number(v.penalite_pct) : NaN; return Number.isFinite(n) ? n : 0; };
+const pctDe = R => R.pct == null || R.pct === '' || !isFinite(+R.pct) ? pctDefaut() : +R.pct;
+// Solde de la location à la date X : loyers restants, actualisation, pénalité (ou abattement), frais, valeur résiduelle.
+const soldeLoc = (k, R, X, nManuel) => {
+  const L = enHT(+k.loyer, k.taxe), P = div(k.perLoyer), f = finLoc(k), prorata = R.decompte === 'prorata', auj = midi(new Date()), pct = pctDe(R);
+  const dues = f ? echeancesDues(k, X) : null, mois = f ? datedifM(X, lendemain(f)) : null, manuel = nManuel != null;
+  const auto = prorata ? (mois == null ? null : mois / P) : dues ? dues.length : null;
+  const n = manuel ? (prorata ? Math.max(0, nManuel) : Math.max(0, Math.round(nManuel))) : auto;
+  if (n == null) return { L, P, D: X, n: null, auto, dues: null, dates: [], prorata, pct, manuel };
+  // Flux de loyers : un par échéance, ou un par mois au prorata (le dernier mois au besoin partiel).
+  const flux = [];
+  if (prorata) { const m = manuel ? n * P : mois; for (let i = 0; i < Math.ceil(m - 1e-9); i++) { const d = ajoutMois(X, i); flux.push({ d, v: loyerA(k, L, d, auj) / P * Math.min(1, m - i) }); } }
+  else (!manuel && dues ? dues : Array.from({ length: n }, (_, i) => ajoutMois(X, i * P))).forEach(d => flux.push({ d, v: loyerA(k, L, debutPeriode(k, d), auj) }));
+  const loyers = prorata && !progressif(k) ? L * n : flux.reduce((t, x) => t + x.v, 0), taux = +R.taux || 0;
+  const actu = taux > 0 ? flux.reduce((t, x) => t + x.v / Math.pow(1 + taux / 100, Math.max(0, (x.d - X) / (365.25 * 864e5))), 0) : loyers;
+  const indem = loyers * pct / 100, frais = +R.frais || 0, vr = +R.vr || 0, dates = prorata ? [] : flux.map(x => x.d);
+  return { L, P, D: X, n, mois, manuel, auto, dues, prorata, dates, montants: prorata ? [] : flux.map(x => x.v), du: dates[0] || null, au: dates[dates.length - 1] || null,
+    progressif: progressif(k), loyers, taux, actu, pct, indem, frais, vr, estime: actu + indem + frais + vr };
+};
+// Engagement de maintenance restant (contrat distinct, ajouté seulement s'il est coché) : forfait + pages facturées, par période.
+const maintRachat = (s, D, R = s.rachat) => { const k = s.contrat, PM = div(k.perMaint), f = O.lireDate(k.finMaint);
+  const pages = (k.cpcNb > 0 ? (+s.volumes.nb || 0) * k.cpcNb : 0) + (k.cpcCoul > 0 ? (+s.volumes.coul || 0) * k.cpcCoul : 0);
+  const auto = r2(enHT(k.maintenance > 0 ? +k.maintenance : 0, k.taxeM) + enHT(pages, k.taxeM) * PM);
+  const prix = R.prixM != null && R.prixM !== '' && isFinite(+R.prixM) ? +R.prixM : auto, pct = +R.pctM || 0;
+  // Compté comme la location (même terme), sur la fin et la périodicité du contrat de maintenance.
+  const qte = !f ? null : R.decompte === 'prorata' ? datedifM(D, lendemain(midi(f))) / PM : (echeancesDues({ fin: k.finMaint, perLoyer: k.perMaint, terme: k.terme }, D) || []).length;
+  return { prix, auto, PM, qte, pct, total: qte == null ? 0 : prix * qte * (1 + pct / 100) }; };
+const autresRachat = s => (Array.isArray(s.rachat.autres) ? s.rachat.autres : []).map(x => ({ ...x, total: (+x.prix || 0) * (+x.qte || 0) * (1 + (+x.pct || 0) / 100) }));
+// Types « rachat » (en une fois) et « rachat2x » (en deux fois : échéancier seulement, sans solde écrit en une fois).
+const estRachat = s => s.type === 'rachat' || s.type === 'rachat2x';
+const rachatsDe = s => s.type === 'rachat2x' ? { ...s.rachat, decompte: 'echeances', n: null, montant: null, taux: 0 } : s.rachat;
+const rachatCalc = s => { const k = s.contrat, R = rachatsDe(s); if (!(k.loyer > 0)) return null;
+  const D = dateRachat(s), manuel = R.n != null && R.n !== '' && isFinite(+R.n), a = soldeLoc(k, R, D, manuel ? +R.n : null);
+  if (a.n == null) return a;
+  const m = R.maint ? maintRachat(s, D, R) : null, autres = autresRachat(s), ext = (m ? m.total : 0) + autres.reduce((t, x) => t + x.total, 0);
+  const bailleur = +R.montant > 0 ? +R.montant : null, loc = bailleur != null ? bailleur : a.estime;
+  const r = { ...a, maint: m, autres, ext, estimeLoc: a.estime, estime: a.estime + ext, bailleur, loc, total: loc + ext };
+  r.finance = r.total;
+  if (s.type === 'rachat2x') { r.deux = deuxFois(s, r, R); if (r.deux.ok) r.finance = r.deux.total1; }
+  return r; };
+// Rachat en deux fois : étape 1, nous prenons en charge les loyers dus avant la seconde étape (sans pénalité) et les
+// autres postes ; étape 2, le solde de la location à cette date (pénalité, frais, valeur résiduelle), par un second contrat.
+const deuxFois = (s, r, R = rachatsDe(s)) => { const k = s.contrat, D = r.D, tout = echeancesDues(k, D) || [];
+  if (!finLoc(k)) return { ok: false, msg: 'Indique la fin du contrat de location : le rachat en deux fois suit son échéancier.' };
+  if (tout.length < 2) return { ok: false, msg: 'Il faut au moins deux échéances restantes pour racheter en deux fois.' };
+  const lu = O.lireDate(R.date2), D2 = lu ? midi(lu) : tout[Math.floor(tout.length / 2)];
+  if (D2 <= D) return { ok: false, D2, msg: 'La seconde étape doit venir après la date du rachat.' };
+  if (D2 > finLoc(k)) return { ok: false, D2, msg: 'La seconde étape doit tomber avant la fin du contrat de location.' };
+  const auj = midi(new Date()), cov = tout.filter(d => d < D2), montants = cov.map(d => loyerA(k, r.L, debutPeriode(k, d), auj)), couverts = montants.reduce((t, v) => t + v, 0);
+  const e2 = soldeLoc(k, R, D2, null), b2 = +R.montant2 > 0 ? +R.montant2 : null, total2 = b2 != null ? b2 : e2.estime, total1 = couverts + r.ext;
+  return { ok: true, D2, auto: !lu, cov, montants, couverts, etape2: e2, bailleur2: b2, total1, total2, gain: r.total - total1 - total2 }; };
 
 // ---------- Types d'offre ----------
 // Chaque type n'affiche que ses étapes : un nouvel équipement n'a ni factures à lire ni comparatif.
@@ -81,12 +149,12 @@ const TYPES_OFFRE = {
   creation: { nom: 'Nouvel équipement', ico: 'ajout', d: "Le client s'équipe : rien à remplacer, ni factures à lire ni comparatif.", e1: null },
   remplacement: { nom: 'Remplacement', ico: 'refresh', d: 'Il paie déjà un équipement ou des abonnements : on lit ses factures et on compare.', e1: "Aujourd'hui" },
   rachat: { nom: 'Rachat de contrat', ico: 'euro', d: 'On solde son contrat de location en cours et on intègre le rachat à notre offre.', e1: 'Contrat à racheter' },
-  reprise: { nom: 'Reprise de matériel', ico: 'merge', d: 'Son matériel lui appartient : on le reprend et sa valeur vient en déduction.', e1: 'Matériel repris' }
+  rachat2x: { nom: 'Rachat en 2x', ico: 'cal', d: 'On prend ses loyers en charge, puis on arrête son contrat à une seconde date : le rachat s’étale sur deux contrats.', e1: 'Contrat à racheter' }
 };
 const etapes = s => [...(TYPES_OFFRE[s.type] && TYPES_OFFRE[s.type].e1 ? ['actuel'] : []), 'offre', 'fin'];
-const repriseTotal = s => s.type === 'reprise' ? r2((s.reprise || []).reduce((t, x) => t + (+x.v || 0) * Math.max(1, +x.q || 1), 0)) : 0;
-// Simulation enregistrée avant les types : on le déduit de ce qu'elle contient (rien : le choix est demandé).
-const typeDeduit = (s, o) => { if (TYPES_OFFRE[o.type]) return o.type;
+// Simulation enregistrée avant les types : on le déduit de ce qu'elle contient (rien : le choix est demandé). Le type
+// « reprise » n'existe plus : déduit de même. Un rachat « en deux fois » (réglage de la carte du rachat) devient « rachat2x ».
+const typeDeduit = (s, o) => { if (o.type === 'rachat' && o.rachat && o.rachat.mode === 'deux') return 'rachat2x'; if (TYPES_OFFRE[o.type]) return o.type;
   if (s.contrat.loyer > 0 && (!o.fin || o.fin.rachat !== false)) { const r = rachatCalc(s); if (r && r.n > 0) return 'rachat'; }
   return s.docs.length || s.actuel.length ? 'remplacement' : s.lignes.length ? 'creation' : null; };
 
@@ -107,14 +175,14 @@ const init = (id, row) => {
   const plus = d && d.plus;
   const s = { tab: 'actuel', rowId: r ? String(r.id) : O.uuid(), statut: (r && r.statut) || 'brouillon', oppId: (r && r.opportunite_id) || null,
     docs: (sa.docs || []).map(x => ({ ...x })), actuel: (sa.actuel || []).map(x => ({ ...x })), volumes: { nb: 0, coul: 0, ...(sa.volumes || {}) },
-    contrat: lireContrat(sa.contrat), rachat: { ...RACHAT0, ...(o.rachat || {}) }, reprise: (Array.isArray(sa.reprise) ? sa.reprise : []).map(x => ({ ...x })), lignes: [], type: null,
+    contrat: lireContrat(sa.contrat), rachat: { ...RACHAT0, ...(o.rachat || {}) }, lignes: [], type: null,
     fin: { mode: 'loc', bailleur: '', duree: 20, mandat: c ? C.public(c) : false, rachat: true, ...(o.fin || {}) }, cpc: { nb: 0.0042, coul: 0.042, ...(o.cpc || {}) },
     plusLu: !!(plus && (sa.docs || []).some(x => x.id === plus.doc.id)), vu: r ? canon({ situation_actuelle: r.situation_actuelle || null, offre: r.offre || null }) : null, catV: CAT.version, sale: false };
   const lu = Array.isArray(o.lignes) ? o.lignes.filter(l => l && l.ref) : [];
-  s.lignes = lu.filter(l => P(l.ref)).map(l => ligne(l.ref, l.q || 1, { ...(l.mv != null ? { mv: l.mv } : {}), ...(l.mu === '%' || l.mu === '€' ? { mu: l.mu } : {}), opts: (l.opts || []).filter(x => CAT.options[x]) }));
+  s.lignes = lu.filter(l => P(l.ref)).map(l => ligne(l.ref, l.q || 1, { ...(l.mv != null ? { mv: l.mv } : {}), ...(l.mu === '%' || l.mu === '€' ? { mu: l.mu } : {}), opts: (l.opts || []).filter(x => CAT.options[x]), ...(Array.isArray(l.optsAuto) && l.optsAuto.length ? { optsAuto: l.optsAuto.filter(x => (l.opts || []).includes(x)) } : {}) }));
   s.retirees = lu.filter(l => !P(l.ref)).map(l => l.nom || l.ref);
   normaliserFin(s); syncContrat(s);
-  s.type = typeDeduit(s, o); s.tab = etapes(s)[0];
+  s.type = typeDeduit(s, o); delete s.rachat.mode; s.tab = etapes(s)[0];
   return s;
 };
 // Le catalogue a changé (import des tarifs) : on retire ce qui n'existe plus.
@@ -136,8 +204,8 @@ C.simPour = id => { if (!S.sims[id]) S.sims[id] = init(id); const s = ajuster(S.
 
 // ---------- Enregistrement automatique ----------
 const contenu = s => ({
-  situation_actuelle: { docs: s.docs.map(d => ({ ...d })), actuel: s.actuel.map(a => ({ ...a })), volumes: { ...s.volumes }, contrat: { ...s.contrat }, reprise: s.reprise.map(x => ({ ...x })) },
-  offre: { type: s.type, lignes: s.lignes.map(l => ({ ref: l.ref, q: l.q, mu: l.mu, mv: l.mv, opts: l.opts.slice(), nom: (P(l.ref) || {}).nom || l.nom || l.ref })),
+  situation_actuelle: { docs: s.docs.map(d => ({ ...d })), actuel: s.actuel.map(a => ({ ...a })), volumes: { ...s.volumes }, contrat: { ...s.contrat } },
+  offre: { type: s.type, lignes: s.lignes.map(l => ({ ref: l.ref, q: l.q, mu: l.mu, mv: l.mv, opts: l.opts.slice(), ...(l.optsAuto && l.optsAuto.length ? { optsAuto: l.optsAuto.slice() } : {}), nom: (P(l.ref) || {}).nom || l.nom || l.ref })),
     fin: { ...s.fin, bailleurNom: (CAT.location[s.fin.bailleur] || {}).nom || '' }, cpc: { ...s.cpc }, rachat: { ...s.rachat } }
 });
 const totauxLigne = T => ({ actuel_mois: r2(T.actuel), propose_mois: r2(T.propose), economie_mois: r2(T.eco), unique: r2(T.unique),
@@ -178,25 +246,27 @@ if (window.Store) window.Store.on('change', e => {
 });
 
 // ---------- Calculs ----------
-// Solde de la location à racheter (0 sans contrat ou sans échéance restante).
-const solde = s => { const r = rachatCalc(s); return r && r.n != null && r.total > 0 ? r2(r.total) : 0; };
+// À racheter : dans une offre de rachat, ce qui entre dans le financement (en deux fois : la première étape) ;
+// ailleurs, le solde en une fois (0 sans contrat ou sans échéance restante).
+const solde = s => { const r = rachatCalc(s); if (!r || r.n == null) return 0; const v = estRachat(s) ? r.finance : r.total; return v > 0 ? r2(v) : 0; };
+// « 2 échéances », ou au prorata « 2,67 trimestres (8 mois) ».
+const qteTxt = (q, per, prorata, mois) => prorata ? `${(+q.toFixed(2)).toLocaleString('fr-FR')} ${perMot(per)}${q >= 2 && per !== 'mois' ? 's' : ''}${mois != null && per !== 'mois' ? ` (${mois} mois)` : ''}` : `${q} échéance${pl(q)}`;
+const restantTxt = (rc, per) => qteTxt(rc.n, per, rc.prorata, rc.manuel ? null : rc.mois);
 // Montant par mois d'une ligne : son prix ramené au mois et ses options payées chaque mois.
 const recM = x => CAT.parMois(x.total, x.per) + x.rec.reduce((t, r) => t + CAT.parMois(r.pv, r.per), 0);
 const totaux = (s = sim()) => {
   const L = s.lignes.map(l => ({ l, ...CAT.calc(l) }));
-  const fin = L.filter(x => x.per === 'u' && x.p.fin), mat = fin.reduce((t, x) => t + x.total, 0), rach = s.type === 'rachat' ? solde(s) : 0, rep = repriseTotal(s);
-  // Matériel à payer (rachat compris), dont on déduit la reprise ; ce qu'elle a en trop revient au client.
-  const brut = mat + rach, deduit = Math.min(rep, brut), surplus = r2(rep - deduit), base = r2(brut - deduit);
+  const fin = L.filter(x => x.per === 'u' && x.p.fin), mat = fin.reduce((t, x) => t + x.total, 0), rach = estRachat(s) ? solde(s) : 0;
+  // Matériel à payer, rachat compris.
+  const brut = mat + rach, base = r2(brut);
   const loc = s.fin.mode === 'loc' && base > 0 ? CAT.loyer(s.fin, base) : null, cp = CAT.copies(s.lignes, s.volumes, s.cpc);
   const parM = {}; C.METIERS.forEach(m => { parM[m] = { prop: 0, n: 0, unique: 0, touche: false }; });
   L.forEach(x => { const o = parM[x.m]; o.n++; o.prop += recM(x); if (x.per === 'u' && (!x.p.fin || s.fin.mode === 'achat')) o.unique += x.total; if (x.fas) o.unique += x.fas.pv; });
-  // Loyer et reprise se répartissent entre métiers selon leur part du matériel à payer.
+  // Le loyer se répartit entre métiers selon leur part du matériel à payer.
   const part = m => brut ? (fin.filter(x => x.m === m).reduce((t, x) => t + x.total, 0) + (m === 'Copieurs' ? rach : 0)) / brut : 0;
   C.METIERS.forEach(m => { const k = part(m); if (!k) return; parM[m].touche = true;
     if (loc && loc.ok) parM[m].prop += loc.mois * k;
-    if (s.fin.mode === 'achat') parM[m].unique += (m === 'Copieurs' ? rach : 0) - deduit * k; });
-  if (surplus) { const pm = {}; s.reprise.forEach(x => { pm[x.m || 'Copieurs'] = (pm[x.m || 'Copieurs'] || 0) + (+x.v || 0) * Math.max(1, +x.q || 1); });
-    const m = Object.keys(pm).sort((a, b) => pm[b] - pm[a])[0] || 'Copieurs'; parM[m].unique -= surplus; parM[m].touche = true; }
+    if (s.fin.mode === 'achat') parM[m].unique += m === 'Copieurs' ? rach : 0; });
   parM.Copieurs.prop += cp.total;
   const maint = cp.total + L.filter(x => x.p.maint).reduce((t, x) => t + recM(x), 0);
   // Un nouvel équipement ne remplace rien : pas de dépense actuelle, donc pas de comparatif.
@@ -207,11 +277,11 @@ const totaux = (s = sim()) => {
   const actuel = comp.reduce((t, x) => t + x.act, 0), propose = comp.reduce((t, x) => t + x.prop, 0), unique = C.METIERS.reduce((t, m) => t + parM[m].unique, 0), eco = actuel - propose;
   const offre = C.METIERS.reduce((t, m) => t + (change(m) ? parM[m].prop : 0), 0);
   const fas = L.filter(x => x.fas && x.fas.pa != null), U = L.filter(x => x.per === 'u');
-  // Marge sur la vente, reprise déduite (la revente du matériel repris vient en plus).
-  const margeU = U.reduce((t, x) => t + x.marge, 0) + fas.reduce((t, x) => t + x.fas.pv - x.fas.pa, 0) - rep, achatU = U.reduce((t, x) => t + x.achat, 0) + fas.reduce((t, x) => t + x.fas.pa, 0);
+  // Marge sur la vente (matériel, frais d'accès).
+  const margeU = U.reduce((t, x) => t + x.marge, 0) + fas.reduce((t, x) => t + x.fas.pv - x.fas.pa, 0), achatU = U.reduce((t, x) => t + x.achat, 0) + fas.reduce((t, x) => t + x.fas.pa, 0);
   const margeR = L.reduce((t, x) => t + CAT.parMois(x.marge, x.per) + x.rec.reduce((u, r) => u + CAT.parMois(r.pv - r.pa, r.per), 0), 0);
   const duree = loc ? s.fin.duree * 3 : 60;
-  const T = { L, mat, rach, rep, deduit, surplus, brut, base, loc, cp, maint, parM, comp, actuel, propose, offre, unique, eco, eco5: eco * 60 - unique, margeU, achatU, pct: achatU ? margeU / achatU * 100 : 0, margeR, duree, retour: eco > 0 && unique > 0 ? Math.ceil(unique / eco) : eco > 0 ? 0 : null };
+  const T = { L, mat, rach, brut, base, loc, cp, maint, parM, comp, actuel, propose, offre, unique, eco, eco5: eco * 60 - unique, margeU, achatU, pct: achatU ? margeU / achatU * 100 : 0, margeR, duree, retour: eco > 0 && unique > 0 ? Math.ceil(unique / eco) : eco > 0 ? 0 : null };
   T.alertes = alertes(s, T); return T;
 };
 // Règles du catalogue (requiert, incompatible, recommandé) : un produit ou une option présent dans la proposition.
@@ -238,15 +308,16 @@ const alertes = (s, T) => { const a = [], cp = T.cp;
   else if (cp.has && (s.volumes.nb < cp.engNb || s.volumes.coul < cp.engCoul)) a.push(['info', `Engagement minimum : ${nf(cp.engNb * 3)} copies noir et ${nf(cp.engCoul * 3)} couleur par trimestre, facturées même si non faites`]);
   const mp = produitMaint(); if (cp.has && mp && !T.L.some(x => x.p.maint)) a.push(['info', `Pense au forfait « ${mp.nom} » : coche-le dans « Contrat de maintenance », un contrat distinct de la location.`]);
   const rc = rachatCalc(s), sol = solde(s);
-  if (s.type === 'remplacement' && sol) a.push(['info', `Contrat de location en cours : ${rc.n} échéance${pl(rc.n)} restante${pl(rc.n)}, ${eur(sol)} HT à solder. Pour l'intégrer à ton offre, choisis le type « Rachat de contrat ».`]);
-  if (s.type === 'rachat') {
+  if (s.type === 'remplacement' && sol) a.push(['info', `Contrat de location en cours : ${restantTxt(rc, s.contrat.perLoyer)} restant, ${eur(sol)} HT à solder. Pour l'intégrer à ton offre, choisis le type « Rachat de contrat » ou « Rachat en 2x ».`]);
+  if (estRachat(s)) {
     if (!(s.contrat.loyer > 0)) a.push(['bad', 'Rachat : renseigne le loyer du contrat de location en cours (étape 1).']);
-    else if (!rc || rc.n == null) a.push(['bad', "Rachat : indique la fin du contrat de location ou le nombre d'échéances restantes (étape 1)."]);
+    else if (!rc || rc.n == null) a.push(['bad', "Rachat : indique la fin du contrat de location (ou son début et sa durée), ou le nombre d'échéances restantes (étape 1)."]);
+    else if (rc.deux && !rc.deux.ok) a.push(['bad', 'Rachat en deux fois : ' + rc.deux.msg.charAt(0).toLowerCase() + rc.deux.msg.slice(1)]);
+    else if (rc.deux) { const d = rc.deux, l2 = CAT.loyer(s.fin, d.total2);
+      a.push(['info', `Rachat en deux fois : ${eur(d.total1)} HT pris en charge dans cette offre, puis ${eur(d.total2)} HT à solder le ${fdate(d.D2)} par un second contrat${l2 && l2.ok ? ` (environ ${eur(l2.trim)} HT par trimestre sur ${s.fin.duree} trimestres)` : ''}.`]); }
     else if (sol && rc.bailleur == null) a.push(['info', 'Rachat estimé : demande au bailleur le solde exact, par écrit, pour la date du rachat.']);
+    if (+s.contrat.hausse > 0 && !debutLoc(s.contrat)) a.push(['warn', 'Loyers progressifs : indique le début du contrat de location (ou sa durée) pour appliquer la hausse annuelle.']);
   }
-  if (s.type === 'reprise' && !T.rep) a.push(['info', 'Reprise : ajoute le matériel repris et sa valeur (étape 1).']);
-  if (T.surplus > 0) a.push(['warn', `La reprise dépasse le matériel à payer : ${eur(T.surplus)} HT restent à verser au client.`]);
-  if (T.rep) a.push(['info', `Reprise de ${eur(T.rep)} HT déduite de ta marge ; la revente du matériel repris vient en plus.`]);
   if (s.type !== 'creation' && s.actuel.some(x => /analogique/i.test(x.l))) a.push(['info', 'Lignes cuivre : leur fermeture est programmée, bon argument pour migrer maintenant']);
   return a; };
 const titre = (s, T) => { const c = C.compte(simId()), n = court(c.nom);
@@ -270,11 +341,11 @@ const bilanHTML = (s, T) => { const cmp = T.actuel > 0 && T.L.length > 0;
   <div class="mdbs">${miniDB(T)}</div>`
     : `<div class="kl">Ton offre</div><div class="big">${eur(T.offre)}<small> HT par mois</small></div><p class="ttc">soit ${eur(T.offre * (1 + TVA))} TTC par mois</p>${!T.L.length ? '<p class="sub">Ajoute des produits dans « Ta proposition ».</p>' : ''}`;
   const dl = [T.loc ? ['Loyer', T.loc.ok ? `${eur(T.loc.trim)} par trimestre` : '<span class="pill red">à revoir</span>'] : null,
-    T.rach ? ['Rachat inclus', eur(T.rach)] : null, T.rep ? ['Reprise déduite', '−' + eur(T.deduit || T.rep)] : null,
+    T.rach ? [s.type === 'rachat2x' ? 'Rachat, 1re étape' : 'Rachat inclus', eur(T.rach)] : null,
     T.maint ? ['Maintenance', `${eur(T.maint)} par mois`] : null, ["À l'installation", eur(T.unique)],
     cmp ? ['Rentabilisé en', T.retour === null ? '–' : T.retour === 0 ? 'tout de suite' : T.retour + ' mois'] : null].filter(Boolean);
   return `${tete}<dl class="bl">${dl.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
-  <div class="mrg int"><div class="mh"><span>Ta marge${T.rep ? ', reprise déduite' : ''}</span><b>${eur(T.margeU)}, ${Math.round(T.pct)} %</b></div><div class="tgt" data-tip="Ton objectif : ${esc(CAT.margeCible)} % sur le prix d'achat" tabindex="0"><i class="${T.pct < CAT.margeCible ? 'lo' : ''}" style="width:${Math.max(0, Math.min(100, T.pct / ((CAT.margeCible || 25) * 2) * 100))}%"></i><em style="left:50%"></em></div><small class="sub">+ ${e2(T.margeR)} par mois sur les abonnements</small></div>
+  <div class="mrg int"><div class="mh"><span>Ta marge</span><b>${eur(T.margeU)}, ${Math.round(T.pct)} %</b></div><div class="tgt" data-tip="Ton objectif : ${esc(CAT.margeCible)} % sur le prix d'achat" tabindex="0"><i class="${T.pct < CAT.margeCible ? 'lo' : ''}" style="width:${Math.max(0, Math.min(100, T.pct / ((CAT.margeCible || 25) * 2) * 100))}%"></i><em style="left:50%"></em></div><small class="sub">+ ${e2(T.margeR)} par mois sur les abonnements</small></div>
   ${T.alertes.length ? `<button class="alink int" data-simtab="offre" data-goal="alertes">${C.icon('alerte')}${T.alertes.length} point${pl(T.alertes.length)} de vigilance</button>` : ''}
   <button class="btn sm bilan-r" data-offre ${T.L.length ? '' : 'disabled'}>${C.icon('doc')}Voir l'offre</button>`; };
 // Bandeau du résultat en bas de l'écran, quand le bilan n'est pas à côté (écran étroit, téléphone) : un appui mène au bilan.
@@ -286,12 +357,66 @@ const barreHTML = (s, T) => { const a = T.alertes.filter(x => x[0] !== 'info').l
 const sousPV = x => x.paU != null ? `${Math.round(x.taux)} % de marge` : x.p.paliers ? `${e2(x.pvU)} l'unité` : '';
 const perTxt = p => p.per === 'mois' ? 'par mois' : p.per === 'trim' ? 'par trimestre' : p.per === 'an' ? 'par an' : '';
 const PER_OPT = { mois: 'mois', trim: 'trimestre', an: 'an' };
-const prixOpt = (p, o) => { const x = CAT.prixOption(p, o); if (!x) return ''; if (x.inclus) return 'inclus';
-  return `${e2(x.pa != null ? x.pa : x.pv || 0)}${x.per ? ' par ' + PER_OPT[x.per] : ''}`; };
-// Options d'une ligne : celles choisies, les autres repliées derrière un bouton (un copieur en a souvent une dizaine).
-const optionsHTML = (l, p, opts) => { if (!opts.length) return ''; const ouv = !!(S.simOptOuv || {})[l.uid], vis = ouv ? opts : opts.filter(o => l.opts.includes(o)), cache = opts.length - vis.length;
-  return `<div class="ln-o">${vis.map(o => { const op = CAT.options[o], on = l.opts.includes(o); return `<button class="ochip" data-lo="${esc(o)}" aria-pressed="${on}">${C.icon(on ? 'check' : 'ajout')}${esc(op.nom)}<small class="int">${prixOpt(p, o)}</small></button>`; }).join('')}`
-    + `${cache || ouv ? `<button class="olink" data-lopen aria-expanded="${ouv}">${ouv ? 'Replier les options' : vis.length ? `+ ${cache} autre${cache > 1 ? 's' : ''} option${cache > 1 ? 's' : ''}` : `${C.icon('ajout')}${cache} option${cache > 1 ? 's' : ''} possible${cache > 1 ? 's' : ''}`}</button>` : ''}</div>`; };
+// ---------- Configurateur de matériel (fenêtre) ----------
+// Sur la ligne : une vignette, le résumé des options et le bouton « Configurer ». Dans la fenêtre : la machine (photo du
+// catalogue, sinon son dessin, qui suit les options), les options compatibles rangées par nature, les groupes à choix
+// unique, les règles (option imposée ou grisée, avec la raison), le prix de vente en direct ; achat et marge internes.
+const Cfg = () => window.Config;
+const visuel = (p, opts, neuf = []) => `${p.image && !C.estDemo() ? `<img class="cfg-ph" data-cfgimg="${esc(p.image.chemin)}" data-remplace alt="${esc(p.nom)}" hidden>` : ''}${Cfg().dessin(p, opts, { neuf })}`;
+const optionsHTML = (l, p, opts) => { if (!opts.length) return '';
+  return `<div class="ln-o ln-cfg"><span class="cfg-v" aria-hidden="true">${visuel(p, l.opts)}</span><span class="cfg-r">${esc(Cfg().resume(p, l.opts))}</span><button class="btn sm" data-lcfg aria-label="Configurer ${esc(p.nom)}">${C.icon('filtre')}Configurer</button></div>`; };
+const cfgLigne = () => { const c = S.cfg; return c ? sim().lignes.find(x => x.uid === c.uid) || null : null; };
+// Ligne de travail : celle de la proposition avec les options en cours de choix, appliquées par « Valider ».
+const cfgTravail = () => { const l = cfgLigne(); return l && { ...l, opts: S.cfg.opts, optsAuto: S.cfg.optsAuto }; };
+// Prix de vente d'une option seule sur ce modèle (marge de la ligne comprise) ; récurrente : par période.
+const prixCfg = (l, p, id) => { const x = CAT.prixOption(p, id); if (!x) return ''; if (x.inclus) return 'inclus';
+  const avec = CAT.calc({ ...l, opts: [id] }), sans = CAT.calc({ ...l, opts: [] });
+  if (x.per) { const r = avec.rec[0]; return r ? `+ ${e2(r.pv / Math.max(1, l.q))}<small>par ${PER_OPT[x.per]}</small>` : ''; }
+  const d = avec.pvU - sans.pvU; return d > 0.004 ? `+ ${e2(d)}` : 'inclus'; };
+const hote = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
+const optCfg = (it, l, p, radio) => { const off = it.auto || (!it.on && !!it.bloque), note = it.auto ? it.raison : !it.on && it.bloque ? it.bloque : it.conseil;
+  return `<label class="cfg-o${it.on ? ' on' : ''}${off ? ' off' : ''}">
+    <input type="${radio ? 'radio' : 'checkbox'}" ${radio ? `name="cfg-${esc(it.g)}"` : ''} data-cfgo="${esc(it.id)}" aria-label="${esc(it.nom)}"${note ? ` aria-describedby="cfgn-${esc(it.id)}"` : ''} ${it.on ? 'checked' : ''} ${off ? 'disabled' : ''}>
+    ${it.image && !C.estDemo() ? `<img class="cfg-oi" data-cfgimg="${esc(it.image.chemin)}" alt="" hidden>` : ''}
+    <span class="cfg-t"><b>${esc(it.nom)}</b>${it.d ? `<small>${esc(it.d)}</small>` : ''}${note ? `<small id="cfgn-${esc(it.id)}" class="${it.auto ? 'req' : !it.on && it.bloque ? 'blq' : 'cns'}">${C.icon(it.auto ? 'cadenas' : 'info')}${esc(note)}</small>` : ''}</span>
+    <span class="cfg-p">${prixCfg(l, p, it.id)}</span></label>`; };
+const sectionCfg = (sec, l, p) => { const vus = new Set(); let h = '';
+  sec.items.forEach(it => { if (!it.g) { h += optCfg(it, l, p, false); return; } if (vus.has(it.g)) return; vus.add(it.g);
+    const gr = sec.items.filter(x => x.g === it.g), impose = gr.some(x => x.auto), rien = !gr.some(x => x.on);
+    h += `<div class="cfg-grp" role="radiogroup" aria-label="${esc(sec.nom)} : un seul choix"><span class="cfg-gl">Un seul choix</span>
+      <label class="cfg-o${rien ? ' on' : ''}${impose ? ' off' : ''}"><input type="radio" name="cfg-${esc(it.g)}" data-cfgaucun="${esc(it.g)}" aria-label="Aucun" ${rien ? 'checked' : ''} ${impose ? 'disabled' : ''}><span class="cfg-t"><b>Aucun</b></span><span class="cfg-p"></span></label>
+      ${gr.map(x => optCfg(x, l, p, true)).join('')}</div>`; });
+  return `<section class="cfg-s"><h3>${esc(sec.nom)}</h3>${h}</section>`; };
+// Photos du catalogue : un administrateur ajoute celle du modèle ou d'une option (page source du constructeur gardée).
+const photoAdmin = (p, e) => `<details class="cfg-adm"><summary>${C.icon('upload')}Photos du catalogue</summary><div class="cfg-adm-c">
+  <label class="f">Photo de<select id="cfgpcible"><option value="${esc(p.id)}">${esc(p.nom)} (le modèle)</option>${e.items.map(it => `<option value="${esc(it.id)}">${esc(it.nom)}</option>`).join('')}</select></label>
+  <label class="f">Page source<input type="url" id="cfgpsrc" placeholder="https://… (site du constructeur)" autocomplete="off"></label>
+  <button class="btn sm" id="cfgpadd">${C.icon('upload')}Choisir la photo</button><input type="file" id="cfgpfile" accept="image/jpeg,image/png,image/webp" hidden>
+  <small class="sub">Vue de face sur fond blanc. Rangée dans l'espace privé du catalogue, visible des seuls utilisateurs connectés.</small></div></details>`;
+const cfgHTML = () => { const l = cfgTravail(); if (!l) return ''; const p = P(l.ref), e = Cfg().etat(p, l), x = CAT.calc(l), adm = C.isAdmin() && !C.estDemo() && CAT.source === 'base';
+  const rec = x.rec.map(r => `${e2(r.pv)} par ${PER_OPT[r.per]}`).join(', ');
+  return `<div class="cfg${S.simCli ? ' cli' : ''}" id="cfg">
+  <h2>Configurer : ${esc(p.nom)}</h2><p class="sub">${esc(p.d || '')}${l.q > 1 ? `${p.d ? ', ' : ''}${l.q} machines` : ''}</p>
+  <div class="cfg-g">
+    <figure class="cfg-vis"><div class="cfg-im">${visuel(p, e.opts, S.cfg.neuf)}</div><figcaption id="cfgres">${esc(Cfg().resume(p, e.opts))}</figcaption>
+      ${p.image && p.image.source ? `<small class="sub">Photo : ${esc(hote(p.image.source))}</small>` : ''}${adm ? photoAdmin(p, e) : ''}</figure>
+    <div class="cfg-opts">${e.sections.map(sec => sectionCfg(sec, l, p)).join('') || '<p class="empty">Aucune option pour ce modèle.</p>'}</div>
+  </div>
+  <div class="cfg-pied"><div class="cfg-prix"><small>Prix de vente HT${l.q > 1 ? ', par machine' : ''}</small><b id="cfgprix">${e2(x.pvU)}</b>
+      <small>${[l.q > 1 ? `soit ${e2(x.total)} pour ${l.q}` : '', rec ? '+ ' + rec : ''].filter(Boolean).join(', ')}</small>${x.paU != null ? `<small class="int">achat ${e2(x.paU)}, marge ${Math.round(x.taux)} %</small>` : ''}</div>
+    <div class="acts"><button class="btn" data-close>Annuler</button><button class="btn pri" id="cfgok">${C.icon('check')}Valider</button></div></div></div>`; };
+const configurer = l => { const p = P(l.ref), n = Cfg().normaliser(p, l); S.cfg = { uid: l.uid, opts: n.opts, optsAuto: n.optsAuto, neuf: [] };
+  C.modal(cfgHTML(), true); C.$('#sheet').classList.add('cfg-sheet'); Cfg().remplirImages(C.$('#cfg')); };
+// Redessin après un choix : défilements et focus clavier gardés.
+const cfgMaj = focus => { const z = C.$('#cfg'); if (!z) return; const o = z.querySelector('.cfg-opts'), y = o ? o.scrollTop : 0, sy = C.$('#sheet').scrollTop;
+  z.outerHTML = cfgHTML(); const n = C.$('#cfg'); if (!n) return; const o2 = n.querySelector('.cfg-opts'); if (o2) o2.scrollTop = y; C.$('#sheet').scrollTop = sy;
+  if (focus) { const f = n.querySelector(focus); if (f) f.focus({ preventScroll: true }); } Cfg().remplirImages(n); };
+const cfgChoix = r => { const avant = S.cfg.opts; S.cfg.neuf = r.opts.filter(o => !avant.includes(o)); S.cfg.opts = r.opts; S.cfg.optsAuto = r.optsAuto; };
+// Un choix dans la fenêtre (option cochée ou décochée, « Aucun » d'un groupe), puis redessin.
+const cfgChoisir = (id, groupe) => { const l = cfgTravail(); if (!l) return; const p = P(l.ref);
+  cfgChoix(id ? Cfg().basculer(p, l, id) : Cfg().aucun(p, l, groupe)); cfgMaj(id ? `[data-cfgo="${CSS.escape(id)}"]` : `[data-cfgaucun="${CSS.escape(groupe)}"]`); };
+// « Valider » : la ligne prend la configuration (options imposées par une règle gardées à part).
+const cfgAppliquer = () => { const c = cfgLigne(), uid = S.cfg && S.cfg.uid; if (c) { c.opts = S.cfg.opts.slice(); c.optsAuto = S.cfg.optsAuto.slice(); if (!c.optsAuto.length) delete c.optsAuto; modifie(sim()); } S.cfg = null; return uid; };
 const ligneHTML = x => { const l = x.l, p = x.p, opts = (p.opts || []).filter(o => CAT.options[o]);
   return `<div class="ln" data-uid="${l.uid}"><div class="ln-n"><b>${esc(p.nom)}</b><small>${esc(p.d)}${p.per !== 'u' ? (p.d ? ', ' : '') + perTxt(p) : ''}${x.fas ? `, frais d'accès ${e2(x.fas.pv)}` : ''}</small></div>
     <div class="qty" role="group" aria-label="Quantité de ${esc(p.nom)}"><button data-lq="-1" aria-label="Retirer un">−</button><input type="number" min="1" value="${l.q}" data-lqi aria-label="Quantité de ${esc(p.nom)}"><button data-lq="1" aria-label="Ajouter un">+</button></div>
@@ -312,14 +437,13 @@ const ranger = L => L.slice().sort((a, b) => { const x = rang(a.p), y = rang(b.p
 const lignesMetier = L => { const plusieurs = new Set(L.map(x => x.p.f + '|' + x.p.g)).size > 1;
   return L.map((x, i) => `${plusieurs && (!i || L[i - 1].p.f + '|' + L[i - 1].p.g !== x.p.f + '|' + x.p.g) ? `<div class="ln-cat">${esc(x.p.g || 'Autres')}</div>` : ''}${ligneHTML(x)}`).join(''); };
 const sousTotal = (T, m) => { const o = T.parM[m]; return `${eur(o.prop)} par mois${o.unique ? ` + ${eur(o.unique)} à l'installation` : ''}`; };
-// Financement : matériel, rachat ajouté, reprise déduite, puis le loyer ou le prix à la commande.
-const finInfo = (s, T) => { const l = [T.mat ? ['Matériel', T.mat] : null, T.rach ? ['Rachat du contrat en cours', T.rach] : null, T.deduit ? ['Reprise du matériel', -T.deduit] : null].filter(Boolean);
+// Financement : matériel, rachat ajouté, puis le loyer ou le prix à la commande.
+const finInfo = (s, T) => { const l = [T.mat ? ['Matériel', T.mat] : null, T.rach ? [s.type === 'rachat2x' ? 'Rachat, 1re étape (loyers pris en charge)' : 'Rachat du contrat en cours', T.rach] : null].filter(Boolean);
   const det = l.length > 1 ? l.map(([a, v]) => `<div class="fi"><span>${a}</span><b>${v < 0 ? '−' : ''}${eur(Math.abs(v))}</b></div>`).join('') : '';
-  const reste = T.surplus ? `<div class="fi"><span>Reprise restant à verser au client</span><b>${eur(T.surplus)}</b></div>` : '';
-  if (s.fin.mode === 'achat') return `${det}<div class="fi tot"><span>Payé à la commande</span><b>${eur(T.base)} HT</b></div>${reste}`;
-  if (!T.loc) return det + (T.brut > 0 ? '' : '<p class="empty">Aucun matériel à financer.</p>') + reste;
+  if (s.fin.mode === 'achat') return `${det}<div class="fi tot"><span>Payé à la commande</span><b>${eur(T.base)} HT</b></div>`;
+  if (!T.loc) return det + (T.brut > 0 ? '' : '<p class="empty">Aucun matériel à financer.</p>');
   if (!T.loc.ok) return `${det}<div class="alerte bad">${C.icon('alerte')}<span>${esc(T.loc.msg)}</span></div>`;
-  return `${det}<div class="fi"><span>Montant financé</span><b>${eur(T.base)}</b></div><div class="fi"><span>Tranche ${T.loc.a == null ? 'à partir de ' + nf(T.loc.de) : nf(T.loc.de) + ' à ' + nf(T.loc.a)} €, coefficient</span><b>${T.loc.coef.toLocaleString('fr-FR')} %</b></div><div class="fi tot"><span>Loyer${s.fin.mandat ? `, +${pctF((T.loc.majoration - 1) * 100)} % mandat` : ''}</span><b>${e2(T.loc.trim)} HT par trimestre</b></div><p class="sub">soit ${e2(T.loc.trim * (1 + TVA))} TTC par trimestre</p>${reste}`; };
+  return `${det}<div class="fi"><span>Montant financé</span><b>${eur(T.base)}</b></div><div class="fi"><span>Tranche ${T.loc.a == null ? 'à partir de ' + nf(T.loc.de) : nf(T.loc.de) + ' à ' + nf(T.loc.a)} €, coefficient</span><b>${T.loc.coef.toLocaleString('fr-FR')} %</b></div><div class="fi tot"><span>Loyer${s.fin.mandat ? `, +${pctF((T.loc.majoration - 1) * 100)} % mandat` : ''}</span><b>${e2(T.loc.trim)} HT par trimestre</b></div><p class="sub">soit ${e2(T.loc.trim * (1 + TVA))} TTC par trimestre</p>`; };
 // Maintenance proposée : pages au coût copie et forfaits de maintenance, un contrat à part.
 const copInfo = (s, T) => { const r = [], cp = T.cp;
   if (cp.has) r.push([`${nf(cp.fNb)} pages noir + ${nf(cp.fCoul)} couleur par mois${cp.forfait ? ' (forfait SAV minimum)' : ''}`, cp.total]);
@@ -344,31 +468,37 @@ const actuelHTML = s => C.METIERS.map(m => { const l = s.actuel.filter(a => a.m 
   || '<p class="empty pad">Importe une facture, remplis le contrat en cours ou saisis les montants ci-dessous.</p>';
 const perOpts = sel => PERIODES.map(([k, l]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${l}</option>`).join('');
 const txOpts = (sel, long) => [['ht', long ? 'HT (le plus souvent sur un contrat)' : 'HT'], ['ttc', long ? 'TTC (TVA 20 % comprise)' : 'TTC']].map(([k, l]) => `<option value="${k}" ${k === (sel || 'ht') ? 'selected' : ''}>${l}</option>`).join('');
-const fdate = d => d ? d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+// « 1er janvier 2028 » : le premier du mois s'écrit avec « er ».
+const fdate = d => d ? d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }).replace(/^1 /, '1er ') : '';
 const notesTTC = (taxe, quoi) => taxe === 'ttc' ? ` Montants ${quoi} saisis TTC, comptés HT (TVA à 20 %).` : '';
 const resumeContrat = s => { const k = s.contrat, rc = rachatCalc(s); let t;
   if (!(k.loyer > 0)) t = "Le loyer devient un montant par mois dans « Ce que le client paie aujourd'hui ».";
-  else if (!rc || rc.n == null) t = 'Indique la date de fin du contrat de location pour compter les échéances restantes.';
-  else if (!rc.n) t = `Plus aucune échéance due au ${fdate(rc.D)} : rien à solder.`;
-  else t = `${rc.n} échéance${pl(rc.n)} de ${e2(rc.L)} HT encore due${pl(rc.n)} au ${fdate(rc.D)}, soit ${eur(rc.total)} HT ${s.type === 'rachat' ? 'à racheter (détail ci-dessous)' : 'à solder'}.`;
+  else if (!rc || rc.n == null) t = 'Indique la fin du contrat de location, ou son début et sa durée, pour compter ce qui reste dû.';
+  else if (!rc.n) t = `Plus rien de dû au ${fdate(rc.D)} : rien à solder.`;
+  else t = `Au ${fdate(rc.D)}, il reste ${restantTxt(rc, k.perLoyer)} de ${e2(rc.L)} HT : ${eur(rc.loyers)} HT de loyers${rc.progressif ? ', hausse annuelle comprise' : ''}${estRachat(s) ? ' (rachat détaillé ci-dessous).' : `, ${eur(rc.total)} HT à solder.`}`;
   return t + notesTTC(k.taxe, 'du contrat de location'); };
 const resumeMaint = s => { const k = s.contrat, f = O.lireDate(k.finMaint), a = k.maintenance > 0 || k.cpcNb > 0 || k.cpcCoul > 0;
   const t = !a ? 'Coût des pages (avec les volumes) et forfait deviennent des montants par mois dans « Ce que le client paie aujourd\'hui ».'
-    : `${f ? `Fin le ${fdate(f)}. ` : ''}Ce contrat ne fait jamais partie du rachat : il se résilie à part, auprès du prestataire, en respectant son préavis.`;
+    : `${f ? `Fin le ${fdate(f)}. ` : ''}Contrat distinct de la location : il se résilie à part, auprès du prestataire, en respectant son préavis${estRachat(s) ? ". Son engagement restant peut s'ajouter au rachat (case dans « Calcul du rachat »)" : ''}.`;
   return t + notesTTC(k.taxeM, 'du contrat de maintenance'); };
 // Remplacement alors qu'il reste des échéances : proposer de basculer en rachat.
 const basculeHTML = s => s.type === 'remplacement' && solde(s) ? `<div class="alerte info mt">${C.icon('info')}<span>Il reste ${eur(solde(s))} HT à payer sur ce contrat : pour le solder dans ton offre, passe en rachat de contrat.</span><button class="btn sm" data-settype="rachat">Passer en rachat</button></div>` : '';
 const termeOpts = sel => [['a_echoir', "D'avance, en début de période (terme à échoir)"], ['echu', 'En fin de période (terme échu)']].map(([k, l]) => `<option value="${k}" ${k === (sel || 'a_echoir') ? 'selected' : ''}>${l}</option>`).join('');
 const vk = x => x == null ? '' : x;
+const finAide = k => k.fin ? 'dernier jour couvert par le contrat' : finLoc(k) ? `calculée : ${fdate(finLoc(k))}` : 'ou début + durée';
 const contratLocHTML = s => { const k = s.contrat, tx = k.taxe === 'ttc' ? 'TTC' : 'HT', bailleurs = [...new Set(Object.values(CAT.location).map(b => b.nom))];
   return `<section class="card" id="simcontrat"><div class="bandh"><h2>Contrat de location en cours</h2><span class="sub">le bailleur qui finance le matériel</span></div>
   <div class="simk">
     <label class="f">Bailleur<input type="text" data-k="bailleur" value="${esc(k.bailleur)}" list="simbail" autocomplete="off" placeholder="Organisme de location"></label>
-    <label class="f">Fin du contrat de location<input type="date" data-k="fin" value="${esc(k.fin)}"></label>
+    <label class="f">Début du contrat<input type="date" data-k="debut" value="${esc(k.debut || '')}"></label>
+    <label class="f">Durée<span class="unit"><input type="number" step="1" min="0" data-k="duree" value="${vk(k.duree)}"><i>mois</i></span></label>
+    <label class="f">Fin du contrat<input type="date" data-k="fin" value="${esc(k.fin)}"><small class="sub" id="simkfin">${esc(finAide(k))}</small></label>
     <label class="f">Montants du contrat<select data-k="taxe">${txOpts(k.taxe, true)}</select></label>
-    <label class="f">Loyer ${tx}<span class="unit"><input type="number" step="any" min="0" data-k="loyer" value="${vk(k.loyer)}"><i>€</i></span></label>
+    <label class="f">Loyer ${tx} actuel<span class="unit"><input type="number" step="any" min="0" data-k="loyer" value="${vk(k.loyer)}"><i>€</i></span></label>
     <label class="f">Loyer payé<select data-k="perLoyer">${perOpts(k.perLoyer)}</select></label>
     <label class="f">Loyers réglés<select data-k="terme">${termeOpts(k.terme)}</select></label>
+    <label class="f">Hausse annuelle<span class="unit"><input type="number" step="any" min="0" data-k="hausse" value="${vk(k.hausse)}" placeholder="0"><i>%</i></span><small class="sub">loyers progressifs</small></label>
+    <label class="f" id="simkarr" ${+k.hausse > 0 ? '' : 'hidden'}>Loyers arrondis<select data-k="arrondi"><option value="centime" ${k.arrondi === 'euro' ? '' : 'selected'}>Au centime</option><option value="euro" ${k.arrondi === 'euro' ? 'selected' : ''}>À l'euro</option></select><small class="sub">comme l'échéancier du bailleur</small></label>
   </div><datalist id="simbail">${bailleurs.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
   <p class="sub mt" id="simkres">${esc(resumeContrat(s))}</p><div id="simkbasc">${basculeHTML(s)}</div></section>`; };
 const maintHTML = s => { const k = s.contrat, txM = k.taxeM === 'ttc' ? 'TTC' : 'HT';
@@ -387,66 +517,144 @@ const maintHTML = s => { const k = s.contrat, txM = k.taxeM === 'ttc' ? 'TTC' : 
   <p class="sub mt" id="simmres">${esc(resumeMaint(s))}</p></section>`; };
 
 // ---------- Rachat : saisie, détail et aide ----------
+// Tableau du solde, comme la feuille « Calcul solde » : poste, prix HT par période, restant, pénalité ou abattement, total.
+const coefTxt = p => p ? `${p > 0 ? '+' : '−'}${pctF(Math.abs(p))} %<small>× ${(1 + p / 100).toLocaleString('fr-FR', { maximumFractionDigits: 4 })}</small>` : '<span class="sub">aucune</span>';
+const soldeTab = (lignes, pied) => `<div class="scroll"><table class="rach solde"><thead><tr><th>Poste</th><th class="num">Prix HT</th><th class="num">Restant</th><th class="num">Pénalité ou abattement</th><th class="num">Total HT</th></tr></thead><tbody>
+  ${lignes.map(([a, b, c, d, v]) => `<tr><td>${a}</td><td class="num">${b}</td><td class="num">${c}</td><td class="num">${d}</td><td class="num">${v < 0 ? '−' : ''}${e2(Math.abs(v))}</td></tr>`).join('')}
+  ${pied.map(([l, v, cls]) => `<tr class="${cls || 'tot'}"><td colspan="4">${l}</td><td class="num">${v}</td></tr>`).join('')}</tbody></table></div>`;
+// Lignes de la location : loyers restants (pénalité comprise), actualisation, frais, valeur résiduelle.
+const lignesLoc = (k, a, titre) => [
+  [`${titre}${a.progressif ? `<small>loyers progressifs : +${pctF(+k.hausse)} % à chaque anniversaire${a.montants.length > 1 ? `, de ${e2(a.montants[0])} à ${e2(a.montants[a.montants.length - 1])}` : ''}</small>` : ''}`, `${e2(a.L)}<small>par ${perMot(k.perLoyer)}</small>`, qteTxt(a.n, k.perLoyer, a.prorata, a.manuel ? null : a.mois) + (a.manuel ? '<small>corrigé</small>' : ''), coefTxt(a.pct), a.loyers + a.indem],
+  a.taux > 0 ? [`Actualisation à ${pctF(a.taux)} % par an`, '', '', '', a.actu - a.loyers] : null,
+  a.frais ? ['Frais de résiliation', '', '', '', a.frais] : null, a.vr ? ["Valeur résiduelle (option d'achat)", '', '', '', a.vr] : null].filter(Boolean);
+// Postes ajoutés : engagement de maintenance (contrat distinct), autres abonnements ou services.
+const lignesExt = (s, rc) => { const k = s.contrat, m = rc.maint, L = [];
+  if (m) L.push([`Engagement de maintenance restant<small>contrat distinct${k.fournisseur ? ', ' + esc(k.fournisseur) : ''}</small>`, `${e2(m.prix)}<small>par ${perMot(k.perMaint)}</small>`, m.qte == null ? '<small>fin du contrat de maintenance à indiquer</small>' : qteTxt(m.qte, k.perMaint, rc.prorata, null), coefTxt(m.pct), m.total]);
+  rc.autres.forEach(x => L.push([esc(x.l || 'Autre poste'), e2(+x.prix || 0), (+x.qte || 0).toLocaleString('fr-FR'), coefTxt(+x.pct || 0), x.total]));
+  return L; };
+const datesHTML = (k, a, titre) => a.dates.length ? `<details class="rach-dates"><summary>${titre}</summary><ol>${a.dates.map((d, i) => `<li>${fdate(d)}${a.progressif ? ` : ${e2(a.montants[i])}` : ''}</li>`).join('')}</ol></details>` : '';
 const rachatDetail = s => { const k = s.contrat, rc = rachatCalc(s), R = s.rachat;
   if (!(k.loyer > 0)) return '<p class="empty">Renseigne le loyer du contrat de location ci-dessus.</p>';
-  if (rc.n == null) return '<p class="empty">Indique la fin du contrat de location ci-dessus, ou le nombre d\'échéances restantes.</p>';
-  const quand = rc.n > 1 ? `du ${fdate(rc.du)} au ${fdate(rc.au)}` : rc.n ? `le ${fdate(rc.du)}` : '';
-  const L = [[`${rc.n} échéance${pl(rc.n)} de ${e2(rc.L)} HT, par ${perMot(k.perLoyer)}${quand ? ', ' + quand : ''}${rc.manuel ? ' (nombre corrigé)' : ''}`, rc.loyers],
-    rc.taux > 0 ? [`Actualisation à ${pctF(rc.taux)} % par an`, rc.actu - rc.loyers] : null,
-    rc.indem ? [`Indemnité de résiliation : ${pctF(+R.pct)} % des loyers restants`, rc.indem] : null,
-    rc.frais ? ['Frais de résiliation', rc.frais] : null, rc.vr ? ["Valeur résiduelle (option d'achat)", rc.vr] : null].filter(Boolean);
-  const ecart = rc.bailleur != null ? rc.bailleur - rc.estime : 0;
-  return `<table class="rach"><tbody>${L.map(([l, v]) => `<tr><td>${esc(l)}</td><td class="num">${v < 0 ? '−' : ''}${e2(Math.abs(v))}</td></tr>`).join('')}
-    <tr class="tot${rc.bailleur != null ? ' barre' : ''}"><td>Rachat estimé au ${fdate(rc.D)}</td><td class="num">${e2(rc.estime)} HT</td></tr>
-    ${rc.bailleur != null ? `<tr class="tot"><td>Solde écrit du bailleur, retenu${Math.abs(ecart) >= 0.01 ? ` (${ecart > 0 ? '+' : '−'}${e2(Math.abs(ecart))} par rapport à l'estimation)` : ''}</td><td class="num">${e2(rc.bailleur)} HT</td></tr>` : ''}
-    <tr class="ttc"><td>Soit, TVA à 20 % comprise</td><td class="num">${e2(rc.total * (1 + TVA))} TTC</td></tr></tbody></table>
-    ${rc.dates.length ? `<details class="rach-dates"><summary>${rc.manuel ? `Les ${rc.n} échéances, une par ${perMot(k.perLoyer)} à partir du rachat` : `Voir les ${rc.n} date${pl(rc.n)} d'échéance`}</summary><ol>${rc.dates.map(d => `<li>${fdate(d)}</li>`).join('')}</ol></details>` : ''}
+  if (rc.n == null) return "<p class=\"empty\">Indique la fin du contrat de location ci-dessus (ou son début et sa durée), ou le nombre d'échéances restantes.</p>";
+  const d = rc.deux;
+  if (d && d.ok) return detailDeux(s, rc, d);
+  const ecart = rc.bailleur != null ? rc.bailleur - rc.estimeLoc : 0;
+  return `${d ? `<div class="alerte bad">${C.icon('alerte')}<span>${esc(d.msg)}</span></div>` : ''}
+    ${soldeTab([...lignesLoc(k, rc, 'Loyers restants'), ...lignesExt(s, rc)], [
+      [`Rachat estimé au ${fdate(rc.D)}`, `${e2(rc.estime)} HT`, rc.bailleur != null ? 'tot barre' : 'tot'],
+      ...(rc.bailleur != null ? [[`Solde écrit du bailleur pour la location, retenu${Math.abs(ecart) >= 0.01 ? ` (${ecart > 0 ? '+' : '−'}${e2(Math.abs(ecart))} par rapport à l'estimation)` : ''}${rc.ext ? ` + ${e2(rc.ext)} d'autres postes` : ''}`, `${e2(rc.total)} HT`]] : []),
+      ['Soit, TVA à 20 % comprise', `${e2(rc.total * (1 + TVA))} TTC`, 'ttc']])}
+    ${datesHTML(k, rc, rc.manuel ? `Les ${rc.n} échéances, une par ${perMot(k.perLoyer)} à partir du rachat` : `Voir les ${rc.n} date${pl(rc.n)} d'échéance`)}
     <p class="sub mt">${rc.total > 0 ? `Le rachat ${s.fin.mode === 'achat' ? 'est payé à la commande, avec le matériel' : 'entre dans le montant financé par la nouvelle location'} : ${eur(rc.total)} HT.` : 'Rien à racheter à cette date.'}</p>`; };
+// Prix HT par période d'un groupe d'échéances : le loyer, ou de tel à tel loyer quand il augmente chaque année.
+const prixLoyers = (k, L, montants) => { const a = montants[0], b = montants[montants.length - 1];
+  return montants.length && Math.abs(b - a) >= 0.005 ? `${e2(a)}<small>à ${e2(b)}, par ${perMot(k.perLoyer)}</small>` : `${e2(montants.length ? a : L)}<small>par ${perMot(k.perLoyer)}</small>`; };
+// Rachat en 2x, comme le tableau : 1re étape, nous payons ses loyers (le contrat continue, sans pénalité) ; 2e étape, nous
+// arrêtons le contrat et soldons les échéances restantes (pénalité, frais et valeur résiduelle sur des lignes à part).
+const lignesArret = (k, e) => [
+  [`Loyers restants, ${e.n > 1 ? `du ${fdate(e.du)} au ${fdate(e.au)}` : `le ${fdate(e.du)}`}${e.progressif ? `<small>loyers progressifs : +${pctF(+k.hausse)} % à chaque anniversaire</small>` : ''}`, prixLoyers(k, e.L, e.montants), `${e.n} échéance${pl(e.n)}`, '<span class="sub">aucune</span>', e.loyers],
+  e.pct ? [`${e.pct > 0 ? 'Pénalité de sortie anticipée' : 'Abattement du bailleur'}<small>sur les loyers restants</small>`, '', '', coefTxt(e.pct), e.indem] : null,
+  e.frais ? ['Frais de résiliation', '', '', '', e.frais] : null, e.vr ? ["Valeur résiduelle (option d'achat)", '', '', '', e.vr] : null].filter(Boolean);
+// Échéancier du rachat en 2x : chaque échéance du contrat actuel (déjà payée, prise en charge par nous, soldée à l'arrêt),
+// et en regard le contrat 1 (dès la 1re étape) et le contrat 2 (dès l'arrêt), un loyer par trimestre sur la durée de la location.
+const echeancier2x = (s, rc, d) => { const k = s.contrat, auj = midi(new Date()), deb = debutLoc(k), D = rc.D, D2 = d.D2, lignes = new Map();
+  const ligne = x => { const c = O.jourISO(x); if (!lignes.has(c)) lignes.set(c, { d: x }); return lignes.get(c); };
+  (echeancesDues(k, deb || D) || []).forEach((x, i) => { const l = ligne(x); l.n = deb ? i + 1 : null; l.v = loyerA(k, rc.L, debutPeriode(k, x), auj); l.st = x < D ? 'paye' : x < D2 ? 'nous' : 'arret'; });
+  const nC = s.fin.mode === 'loc' ? Math.max(0, Math.round(+s.fin.duree) || 0) : 0;
+  for (let i = 0; i < nC; i++) { ligne(ajoutMois(D, 3 * i)).c1 = i + 1; ligne(ajoutMois(D2, 3 * i)).c2 = i + 1; }
+  const L = [...lignes.values()].sort((a, b) => a.d - b.d), fin1 = nC ? ajoutMois(D, 3 * (nC - 1)) : null;
+  // Repères du tableau : début de la prise en charge, arrêt du contrat, fin du contrat 1 (étude pour le renouvellement du parc).
+  const i1 = L.findIndex(l => l.st === 'nous'), i2 = L.findIndex(l => l.st === 'arret'), i3 = fin1 ? L.findIndex(l => l.d > fin1) : -1;
+  if (i1 >= 0) L[i1].note = 'nous'; if (i2 >= 0) L[i2].note = 'arret'; if (i3 >= 0) L[i3].note = 'parc';
+  return { lignes: L, nC, fin1 }; };
+const ST_2X = { paye: 'déjà payé', nous: 'pris en charge par nous', arret: "soldé à l'arrêt" };
+const echeancierHTML = (s, rc, d) => { const x = echeancier2x(s, rc, d), c = x.nC > 0, n1 = d.cov.length, e = d.etape2;
+  const note = l => l.note === 'nous' ? `Du ${fdate(d.cov[0])} : on laisse courir le contrat, nous payons ses ${n1} loyers (${e2(d.couverts)} HT)`
+    : l.note === 'arret' ? `Le ${fdate(d.D2)} : arrêt du contrat par nos soins, ${e.n} échéance${pl(e.n)} soldée${pl(e.n)} (${e2(e.loyers)} HT de loyers)`
+    : `Fin du contrat 1 le ${fdate(x.fin1)} : étude pour le renouvellement du parc`;
+  return `<details class="rach-dates"><summary>Voir l'échéancier : contrat actuel${c ? ', contrat 1 et contrat 2' : ''}</summary><div class="scroll"><table class="rach solde ech"><thead><tr><th>Date</th><th class="num">N°</th><th class="num">Loyer HT</th><th>Contrat actuel</th>${c ? `<th class="num">Contrat 1</th><th class="num">Contrat 2</th>` : ''}</tr></thead><tbody>
+  ${x.lignes.map(l => `${l.note ? `<tr class="ech-n ech-${l.note}"><td colspan="${c ? 6 : 4}">${note(l)}</td></tr>` : ''}<tr class="${l.st ? 'st-' + l.st : 'st-hors'}"><td>${fdate(l.d)}</td><td class="num">${l.n || ''}</td><td class="num">${l.v != null ? e2(l.v) : ''}</td><td>${l.st ? ST_2X[l.st] : ''}</td>${c ? `<td class="num">${l.c1 || ''}</td><td class="num">${l.c2 || ''}</td>` : ''}</tr>`).join('')}</tbody></table></div>
+  <p class="sub">${c ? `Contrats 1 et 2 : ${x.nC} loyers trimestriels chacun (durée de la location choisie dans « Financement »).` : 'Choisis la location dans « Financement » pour voir les échéances des contrats 1 et 2.'}${finLoc(s.contrat) ? ` Fin prévue du contrat actuel : ${fdate(finLoc(s.contrat))}.` : ''}</p></details>`; };
+// Écart entre le rachat en une fois et en deux fois : la pénalité évitée sur les loyers pris en charge (aucun sans pénalité).
+const ecartHTML = g => Math.abs(g) < 0.005 ? '<div><small>Écart</small><b>aucun</b><small>pas de pénalité sur les loyers pris en charge</small></div>'
+  : `<div><small>Écart</small><b class="${g > 0 ? 'ok' : ''}">${g > 0 ? '−' : '+'}${e2(Math.abs(g))}</b><small>${g > 0 ? 'pénalité évitée sur les loyers pris en charge' : "de plus qu'en une fois"}</small></div>`;
+const detailDeux = (s, rc, d) => { const k = s.contrat, e = d.etape2, l2 = CAT.loyer(s.fin, d.total2), n1 = d.cov.length;
+  const quand = n1 > 1 ? `du ${fdate(d.cov[0])} au ${fdate(d.cov[n1 - 1])}` : `le ${fdate(d.cov[0])}`;
+  return `<h3 class="rach-h">1re étape, dès le ${fdate(rc.D)} : nous payons ses loyers, le contrat continue</h3>
+    ${soldeTab([[`Loyers pris en charge, ${quand}${rc.progressif ? `<small>loyers progressifs : +${pctF(+k.hausse)} % à chaque anniversaire</small>` : ''}`, prixLoyers(k, rc.L, d.montants), `${n1} échéance${pl(n1)}`, '<span class="sub">aucune</span>', d.couverts], ...lignesExt(s, rc)],
+      [['Intégré à cette offre (contrat 1)', `${e2(d.total1)} HT`]])}
+    <h3 class="rach-h">2e étape, le ${fdate(d.D2)} : arrêt du contrat par nos soins${d.auto ? ' <small class="sub">(date proposée : à mi-parcours)</small>' : ''}</h3>
+    ${soldeTab(lignesArret(k, e), [[`Solde estimé au ${fdate(d.D2)}`, `${e2(e.estime)} HT`, d.bailleur2 != null ? 'tot barre' : 'tot'],
+      ...(d.bailleur2 != null ? [['Solde écrit du bailleur pour cette date, retenu', `${e2(d.total2)} HT`]] : [])])}
+    <p class="sub mt">Financé par le contrat 2${l2 && l2.ok ? ` : environ ${e2(l2.trim)} HT par trimestre sur ${s.fin.duree} trimestres` : ''}.</p>
+    <div class="rach-cmp"><div><small>En une fois, le ${fdate(rc.D)}</small><b>${e2(rc.total)} HT</b></div><div><small>En deux fois</small><b>${e2(d.total1 + d.total2)} HT</b></div>
+      ${ecartHTML(d.gain)}</div>
+    ${echeancierHTML(s, rc, d)}`; };
 const AIDE_RACHAT = `<details class="aide"><summary>${'{{i}}'}Comment le rachat est calculé</summary><dl>
-  <dt>Ce que l'on rachète</dt><dd>Seulement le contrat de location : le bailleur qui finance le matériel. Le contrat de maintenance est distinct ; il n'entre jamais dans le rachat et se résilie à part, auprès du prestataire, en respectant son préavis.</dd>
-  <dt>Échéances restantes</dt><dd>Les loyers encore dus à la date du rachat. Elles se comptent à rebours depuis la fin du contrat : la dernière période se termine le jour de fin. Une échéance qui tombe le jour même du rachat est due. Si le décompte ne correspond pas à l'échéancier du bailleur, corrige le nombre.</dd>
+  <dt>Le principe</dt><dd>Pour chaque poste : prix HT par période × ce qui reste dû × (1 + pénalité, ou − abattement). On ajoute les frais de résiliation et la valeur résiduelle. C'est le calcul de la feuille « Calcul solde ».</dd>
+  <dt>Échéances restantes</dt><dd>Les loyers encore dus à la date du rachat, comptés sur l'échéancier : à rebours depuis la fin du contrat, la dernière période se termine le jour de fin. Une échéance qui tombe le jour même du rachat est due. C'est le décompte le plus juste quand l'échéancier est connu ; corrige le nombre s'il ne correspond pas.</dd>
+  <dt>Prorata des mois restants</dt><dd>Comme la feuille « Calcul rachat » : mois entiers restants jusqu'à la fin du contrat (DATEDIF d'Excel), divisés par les mois d'une période (2,67 trimestres pour 8 mois). Pratique sans échéancier.</dd>
+  <dt>Début et durée</dt><dd>Sans date de fin, elle se calcule : début + durée en mois (60 mois depuis le 1er avril 2024 : fin le 31 mars 2029).</dd>
   <dt>Terme à échoir ou échu</dt><dd>À échoir : chaque loyer se paie au début de sa période, celui de la période en cours est donc déjà réglé. Échu : il se paie à la fin, la période en cours reste due. Le contrat ou l'échéancier le précise.</dd>
-  <dt>Indemnité de résiliation</dt><dd>Pourcentage des loyers restants que certains bailleurs facturent en cas de sortie anticipée (conditions générales, article « résiliation »).</dd>
-  <dt>Frais de résiliation</dt><dd>Frais fixes de dossier ou de sortie demandés par le bailleur.</dd>
-  <dt>Valeur résiduelle</dt><dd>Prix de l'option d'achat ou valeur finale prévue au contrat, à payer pour solder le matériel.</dd>
+  <dt>Pénalité ou abattement</dt><dd>Majoration que le bailleur applique aux loyers restants en cas de sortie anticipée (+5 % : × 1,05), ou réduction qu'il accorde (−3 % : × 0,97). La valeur par défaut se règle dans Administration.</dd>
+  <dt>Loyers progressifs</dt><dd>Certains contrats augmentent le loyer à chaque anniversaire (par exemple +3 % par an). Saisis le loyer facturé aujourd'hui et la hausse : chaque échéance future est recalculée.</dd>
+  <dt>Maintenance et autres postes</dt><dd>Le contrat de maintenance est distinct de la location : il se résilie à part, auprès du prestataire. S'il reste un engagement (forfait, copies facturées au minimum), coche-le pour l'ajouter au rachat, comme une valeur de rachat complète. Même chose pour un abonnement ou un service à solder (lignes, accès internet, assistance).</dd>
+  <dt>Rachat en 2x</dt><dd>Quand le solde est trop lourd pour une seule offre, choisis le type « Rachat en 2x » : nous prenons d'abord ses loyers en charge, puis nous arrêtons le contrat à une seconde date, avec un second contrat.</dd>
   <dt>Actualisation</dt><dd>Certains bailleurs escomptent les loyers futurs à un taux annuel : chaque loyer est ramené à sa valeur à la date du rachat. Laisse vide si le contrat ne le prévoit pas.</dd>
-  <dt>Solde écrit du bailleur</dt><dd>Le montant qui fait foi est celui que le bailleur donne par écrit pour une date de rachat précise. Demande-le avant de signer : saisi ici, il remplace l'estimation.</dd>
+  <dt>Solde écrit du bailleur</dt><dd>Le montant qui fait foi est celui que le bailleur donne par écrit pour une date précise. Demande-le avant de signer : saisi ici, il remplace l'estimation de la location.</dd>
   <dt>Montants</dt><dd>Tout est compté hors taxes ; la TVA à 20 % est indiquée pour information.</dd></dl></details>`;
-const rachatHTML = s => { const R = s.rachat, rc = rachatCalc(s), z = x => x == null || x === '' || x === 0 ? '' : x;
-  return `<section class="card" id="simrachat"><div class="bandh"><h2>Calcul du rachat</h2><span class="sub">location seulement, la maintenance se résilie à part</span></div>
-  <div class="simk">
-    <label class="f">Date du rachat<input type="date" data-r="date" value="${esc(R.date || '')}"><small class="sub">${R.date ? 'date prévue de la reprise du contrat' : `vide : le ${fdate(dateRachat(s))}`}</small></label>
-    <label class="f">Échéances restantes<input type="number" min="0" step="1" data-r="n" value="${z(R.n)}" placeholder="${rc && rc.auto != null ? rc.auto : ''}"><small class="sub">${rc && rc.auto != null ? `calculées : ${rc.auto}, à corriger si besoin` : 'à saisir sans date de fin'}</small></label>
-    <label class="f">Indemnité de résiliation<span class="unit"><input type="number" min="0" step="any" data-r="pct" value="${z(R.pct)}" placeholder="0"><i>%</i></span><small class="sub">des loyers restants</small></label>
-    <label class="f">Frais de résiliation HT<span class="unit"><input type="number" min="0" step="any" data-r="frais" value="${z(R.frais)}" placeholder="0"><i>€</i></span></label>
-    <label class="f">Valeur résiduelle HT<span class="unit"><input type="number" min="0" step="any" data-r="vr" value="${z(R.vr)}" placeholder="0"><i>€</i></span><small class="sub">option d'achat en fin de contrat</small></label>
+const AIDE_2X = `<details class="aide"><summary>${'{{i}}'}Comment le rachat en 2x est calculé</summary><dl>
+  <dt>Le principe</dt><dd>On ne solde pas tout de suite le contrat du client : on le laisse courir. À la 1re étape, notre contrat 1 démarre avec le nouveau matériel et nous payons à sa place les loyers de son contrat actuel. À la 2e étape, nous arrêtons ce contrat : les échéances restantes sont soldées et financées par un contrat 2.</dd>
+  <dt>1re étape</dt><dd>Loyers pris en charge : la somme des échéances dues de la 1re étape (comprise) à la 2e (non comprise), sans pénalité puisque le contrat continue. La maintenance et les autres postes cochés s'y ajoutent. Ce montant est intégré à cette offre.</dd>
+  <dt>2e étape</dt><dd>Loyers restants : la somme des échéances de la date d'arrêt (comprise) à la fin du contrat. La pénalité de sortie anticipée, les frais de résiliation et la valeur résiduelle s'ajoutent sur des lignes à part ; mets la pénalité à 0 si le bailleur n'en prend pas. Le solde écrit du bailleur pour cette date remplace l'estimation.</dd>
+  <dt>Date d'arrêt</dt><dd>Vide, elle est proposée à mi-parcours des échéances restantes. Elle doit tomber après la 1re étape et avant la fin du contrat.</dd>
+  <dt>Loyers progressifs</dt><dd>Avec une hausse annuelle, chaque loyer est recalculé à partir du loyer facturé aujourd'hui. Si l'échéancier du bailleur donne des loyers ronds (1 000 €, puis 1 030 €, 1 061 €), choisis « à l'euro » dans « Loyers arrondis » : les sommes tombent juste.</dd>
+  <dt>Échéancier</dt><dd>Chaque échéance du contrat actuel (déjà payée, prise en charge par nous, soldée à l'arrêt), avec en regard les échéances du contrat 1 (dès la 1re étape) et du contrat 2 (dès l'arrêt) : un loyer par trimestre sur la durée choisie dans « Financement ». À la fin du contrat 1, prévois l'étude pour le renouvellement du parc.</dd>
+  <dt>Montants</dt><dd>Tout est compté hors taxes ; la TVA à 20 % est indiquée pour information.</dd></dl></details>`;
+const RESTANTS = { mois: 'Mois restants', trimestre: 'Trimestres restants', semestre: 'Semestres restants', annee: 'Années restantes' };
+const autreHTML = x => `<div class="al rach-a"><input type="text" value="${esc(x.l || '')}" data-ral="${esc(x.id)}" aria-label="Poste à solder" placeholder="Abonnement, service…"><span class="unit"><input type="number" step="any" min="0" value="${vk(x.prix)}" data-rap="${esc(x.id)}" aria-label="Prix HT par période" placeholder="Prix HT"><i>€</i></span><span class="unit q"><input type="number" step="any" min="0" value="${vk(x.qte)}" data-raq="${esc(x.id)}" aria-label="Périodes restantes" placeholder="Rest."><i>×</i></span><span class="unit q"><input type="number" step="any" min="-100" value="${vk(x.pct)}" data-rapc="${esc(x.id)}" aria-label="Pénalité ou abattement" placeholder="0"><i>%</i></span><button class="btn sm ico ghost" data-radel="${esc(x.id)}" aria-label="Retirer ${esc(x.l || 'ce poste')}">${C.icon('trash')}</button></div>`;
+// Carte du rachat : en une fois (solde à la date du rachat) ou en 2x (loyers pris en charge, puis arrêt du contrat).
+const rachatHTML = s => { const R = s.rachat, k = s.contrat, rc = rachatCalc(s), z = x => x == null || x === '' || x === 0 ? '' : x, deux = s.type === 'rachat2x', pro = !deux && R.decompte === 'prorata', m = R.maint ? maintRachat(s, dateRachat(s), rachatsDe(s)) : null;
+  const pct = `<label class="f">${deux ? "Pénalité à l'arrêt" : 'Pénalité ou abattement'}<span class="unit"><input type="number" min="-100" step="any" data-r="pct" value="${R.pct == null ? '' : R.pct}" placeholder="${pctF(pctDefaut())}"><i>%</i></span><small class="sub">${R.pct == null ? 'réglage par défaut' : 'des loyers restants'} ; ${deux ? "0 si le bailleur n'en prend pas" : 'abattement en négatif'}</small></label>`;
+  const fraisVR = `<label class="f">Frais de résiliation HT<span class="unit"><input type="number" min="0" step="any" data-r="frais" value="${z(R.frais)}" placeholder="0"><i>€</i></span></label>
+    <label class="f">Valeur résiduelle HT<span class="unit"><input type="number" min="0" step="any" data-r="vr" value="${z(R.vr)}" placeholder="0"><i>€</i></span><small class="sub">option d'achat en fin de contrat</small></label>`;
+  const champs = deux ? `<label class="f">1re étape, dès le<input type="date" data-r="date" value="${esc(R.date || '')}"><small class="sub">${aideDate(s)}</small></label>
+    <label class="f">2e étape, arrêt le<input type="date" data-r="date2" value="${esc(R.date2 || '')}"><small class="sub" id="rach2">${aideDate2(s, rc)}</small></label>
+    ${pct}${fraisVR}
+    <label class="f">Solde écrit du bailleur à l'arrêt HT<span class="unit"><input type="number" min="0" step="any" data-r="montant2" value="${z(R.montant2)}"><i>€</i></span><small class="sub">remplace l'estimation de la 2e étape</small></label>`
+    : `<label class="f">Date du rachat<input type="date" data-r="date" value="${esc(R.date || '')}"><small class="sub">${aideDate(s)}</small></label>
+    <label class="f">Décompte<select data-r="decompte"><option value="echeances" ${pro ? '' : 'selected'}>Échéances restantes</option><option value="prorata" ${pro ? 'selected' : ''}>Prorata des mois restants</option></select></label>
+    <label class="f">${pro ? RESTANTS[k.perLoyer] || 'Périodes restantes' : 'Échéances restantes'}<input type="number" min="0" step="${pro ? 'any' : '1'}" data-r="n" value="${z(R.n)}" placeholder="${rc && rc.auto != null ? r2a(rc.auto) : ''}"><small class="sub">${rc && rc.auto != null ? `calculé${pro ? 's' : 'es'} : ${r2a(rc.auto).toLocaleString('fr-FR')}, à corriger si besoin` : 'à saisir sans date de fin'}</small></label>
+    ${pct}${fraisVR}
     <label class="f">Actualisation<span class="unit"><input type="number" min="0" step="any" data-r="taux" value="${z(R.taux)}" placeholder="0"><i>% par an</i></span><small class="sub">si le contrat la prévoit</small></label>
-    <label class="f">Solde écrit du bailleur HT<span class="unit"><input type="number" min="0" step="any" data-r="montant" value="${z(R.montant)}"><i>€</i></span><small class="sub">remplace l'estimation</small></label>
+    <label class="f">Solde écrit du bailleur HT<span class="unit"><input type="number" min="0" step="any" data-r="montant" value="${z(R.montant)}"><i>€</i></span><small class="sub">remplace l'estimation</small></label>`;
+  return `<section class="card" id="simrachat"><div class="bandh"><h2>${deux ? 'Rachat en 2x' : 'Calcul du rachat'}</h2><span class="sub">${deux ? 'loyers pris en charge, puis arrêt du contrat' : 'solde du contrat à la date du rachat'}</span></div>
+  <div class="simk">
+    ${champs}
+  </div>
+  <div class="rach-plus">
+    <label class="check rach-m"><input type="checkbox" data-rmaint ${R.maint ? 'checked' : ''}><span>Ajouter l'engagement de maintenance restant<small class="sub">contrat distinct, à résilier auprès du prestataire${deux ? ', compté à la 1re étape' : ''}</small></span></label>
+    ${m ? `<div class="simk"><label class="f">Engagement HT par ${perMot(k.perMaint)}<span class="unit"><input type="number" min="0" step="any" data-r="prixM" value="${R.prixM == null ? '' : R.prixM}" placeholder="${m.auto}"><i>€</i></span><small class="sub">vide : forfait + pages du contrat (${e2(m.auto)})</small></label>
+      <label class="f">Pénalité ou abattement<span class="unit"><input type="number" min="-100" step="any" data-r="pctM" value="${z(R.pctM)}" placeholder="0"><i>%</i></span></label></div>` : ''}
+    <div class="rach-autres">${(R.autres || []).map(autreHTML).join('')}</div>
+    <button class="btn sm ghost" id="rachadd">${C.icon('ajout')}Autre poste à solder</button>
   </div>
   <div id="rachdet" class="mt">${rachatDetail(s)}</div>
-  ${AIDE_RACHAT.replace('{{i}}', C.icon('info'))}</section>`; };
-
-// ---------- Reprise du matériel ----------
-const repriseHTML = s => `<section class="card flush" id="simreprise"><div class="bandh pad"><h2>Matériel repris</h2><b id="reptot">${eur(repriseTotal(s))} HT</b></div>
-  ${s.reprise.length ? `<div class="reps">${s.reprise.map(x => `<div class="al rep"><input type="text" value="${esc(x.l)}" data-repl="${esc(x.id)}" aria-label="Matériel repris"><span class="unit q"><input type="number" min="1" step="1" value="${x.q || 1}" data-repq="${esc(x.id)}" aria-label="Quantité : ${esc(x.l)}"><i>×</i></span><span class="unit"><input type="number" step="any" min="0" value="${x.v}" data-repv="${esc(x.id)}" aria-label="Valeur de reprise unitaire HT : ${esc(x.l)}"><i>€ HT</i></span><button class="btn sm ico ghost" data-repdel="${esc(x.id)}" aria-label="Retirer ${esc(x.l)}">${C.icon('trash')}</button></div>`).join('')}</div>` : '<p class="empty pad">Ajoute chaque matériel repris et sa valeur de reprise, hors taxes.</p>'}
-  <div class="addl pad"><select id="repm" aria-label="Métier">${C.METIERS.map(m => `<option ${m === (S.simRepMet || 'Copieurs') ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select><input type="text" id="repl" placeholder="Matériel repris (marque, modèle)" aria-label="Matériel repris"><span class="unit q"><input type="number" id="repq" min="1" step="1" value="1" aria-label="Quantité"><i>×</i></span><span class="unit"><input type="number" id="repv" step="any" min="0" placeholder="0" aria-label="Valeur de reprise unitaire HT"><i>€ HT</i></span><button class="btn" id="repadd">${C.icon('ajout')}Ajouter</button></div>
-  <details class="aide pad"><summary>${C.icon('info')}Comment la reprise est comptée</summary><dl>
-    <dt>Déduction</dt><dd>La valeur de reprise est déduite du prix du nouveau matériel : du montant financé en location, du prix à la commande en achat. Si elle le dépasse, le reste est à verser au client.</dd>
-    <dt>Ta marge</dt><dd>La reprise vient en déduction de ta marge ; la revente éventuelle du matériel repris vient en plus.</dd>
-    <dt>Propriété</dt><dd>Le client doit être propriétaire du matériel (facture d'achat). Un matériel loué appartient au bailleur : c'est alors un rachat de contrat.</dd></dl></details></section>`;
+  ${(deux ? AIDE_2X : AIDE_RACHAT).replace('{{i}}', C.icon('info'))}</section>`; };
+// Indications sous les dates (mises à jour pendant la saisie).
+const aideDate = s => s.rachat.date ? (s.type === 'rachat2x' ? 'début du contrat 1 : nous payons ses loyers' : 'date prévue du rachat du contrat') : `vide : le ${fdate(dateRachat(s))}`;
+const aideDate2 = (s, rc) => rc && rc.deux && rc.deux.D2 && !s.rachat.date2 ? `vide : le ${fdate(rc.deux.D2)}, à mi-parcours` : 'arrêt du contrat par nos soins';
 
 // ---------- Étape 1 : selon le type d'offre ----------
 const vueActuel = (s, T) => { const imp = S.simImport, ici = imp && imp.id === simId() ? imp : null, n = ici ? (ici.attente || []).length + (ici.nom ? 1 : 0) : 0;
-  const docs = `<section class="card"><div class="bandh"><h2>Documents du client</h2><span class="sub">${s.type === 'rachat' ? 'contrat de location, échéancier, factures' : s.type === 'reprise' ? "factures d'achat, contrats en cours" : 'factures et contrats'} : lus par l'IA, vérifiés par toi</span></div>
+  const docs = `<section class="card"><div class="bandh"><h2>Documents du client</h2><span class="sub">${estRachat(s) ? 'contrat de location, échéancier, factures' : 'factures et contrats'} : lus par l'IA, vérifiés par toi</span></div>
     <div class="docs">${s.docs.map(docHTML).join('')}${lectureHTML(ici)}
       <button class="doc add" id="simfile" ${imp ? 'disabled' : ''}>${C.icon('upload')}<span class="t"><b>${imp ? (n > 1 ? `Lecture en cours : ${n} documents` : 'Lecture en cours') : 'Lire des factures ou des contrats'}</b><small>Un ou plusieurs fichiers, PDF ou photos : les montants te sont proposés, tu les vérifies</small></span></button></div></section>`;
-  const paie = `<section class="card flush"><div class="bandh pad"><h2>${s.type === 'reprise' ? "Ce que le client paie encore aujourd'hui" : "Ce que le client paie aujourd'hui"}</h2><b id="actot">${eur(T.actuel)} HT par mois</b></div>
-    ${s.type === 'reprise' ? '<p class="sub pad">Facultatif : pour comparer ce qu\'il paie encore (maintenance, abonnements) à ton offre.</p>' : ''}
+  const paie = `<section class="card flush"><div class="bandh pad"><h2>Ce que le client paie aujourd'hui</h2><b id="actot">${eur(T.actuel)} HT par mois</b></div>
     <div id="aclignes">${actuelHTML(s)}</div>
     <div class="addl pad"><select id="nm" aria-label="Métier">${C.METIERS.map(m => `<option ${m === S.simMet ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select><input type="text" id="nl" placeholder="Ce qui est facturé" aria-label="Libellé"><span class="unit"><input type="number" id="nv" step="any" min="0" placeholder="0" aria-label="Montant"><i>€</i></span><select id="ntx" class="tx" aria-label="Montant hors taxes ou toutes taxes comprises">${txOpts(S.simTx || 'ht')}</select><select id="np" aria-label="Montant payé">${perOpts(S.simPer || 'mois')}</select><button class="btn" id="addact">${C.icon('ajout')}Ajouter</button></div></section>`;
   const suite = '<div class="acts end"><button class="btn pri" data-simtab="offre">Préparer la proposition ' + C.icon('fleche') + '</button></div>';
-  if (s.type === 'rachat') return docs + contratLocHTML(s) + rachatHTML(s) + maintHTML(s) + paie + suite;
-  if (s.type === 'reprise') return repriseHTML(s) + docs + paie + maintHTML(s) + suite;
+  if (estRachat(s)) return docs + contratLocHTML(s) + rachatHTML(s) + maintHTML(s) + paie + suite;
   return docs + paie + `<div class="grid g2 simks">${contratLocHTML(s)}${maintHTML(s)}</div>` + suite; };
 
 // ---------- Étape 2 : ta proposition ----------
@@ -458,7 +666,7 @@ const maintPropHTML = (s, T) => { const mp = produitMaint(), lm = mp && s.lignes
     ${T.cp.has ? `<div class="grid g2 mt"><label class="f">Prix page noir<span class="unit"><input type="number" step="0.0001" min="0" value="${s.cpc.nb}" data-cpc="nb"><i>€</i></span><small class="sub int">minimum ${cpcF(T.cp.minNb)}</small></label><label class="f">Prix page couleur<span class="unit"><input type="number" step="0.0001" min="0" value="${s.cpc.coul}" data-cpc="coul"><i>€</i></span><small class="sub int">minimum ${cpcF(T.cp.minCoul)}</small></label>
       <label class="f">Pages noir par mois<span class="unit"><input type="number" min="0" value="${s.volumes.nb}" data-vol="nb"><i>pages</i></span></label><label class="f">Pages couleur par mois<span class="unit"><input type="number" min="0" value="${s.volumes.coul}" data-vol="coul"><i>pages</i></span></label></div>` : ''}
     <div id="copinfo" class="mt">${copInfo(s, T)}</div></section>`; };
-const vueOffre = (s, T) => { const b = CAT.location[s.fin.bailleur], maj = b ? b.majoration || CAT.majoration : CAT.majoration, fin = T.mat > 0 || T.rach > 0 || T.rep > 0, mt = maintPropHTML(s, T);
+const vueOffre = (s, T) => { const b = CAT.location[s.fin.bailleur], maj = b ? b.majoration || CAT.majoration : CAT.majoration, fin = T.mat > 0 || T.rach > 0, mt = maintPropHTML(s, T);
   return `${s.retirees && s.retirees.length ? `<div class="alerte warn">${C.icon('alerte')}<span>${s.retirees.length > 1 ? `${s.retirees.length} produits ne sont plus` : 'Un produit n\'est plus'} au catalogue, retiré${pl(s.retirees.length)} de la proposition : ${esc(s.retirees.join(', '))}.</span></div>` : ''}
   <section class="card flush"><div class="bandh pad"><h2>Ta proposition</h2><button class="btn sm" id="catalogue">${C.icon('search')}Chercher un produit</button></div>
     ${C.METIERS.map(m => { const L = ranger(T.L.filter(x => x.m === m)), f = familleDe(m), a = T.comp.find(x => x.m === m), act = a ? a.act : 0; if (!f && !L.length) return '';
@@ -560,7 +768,7 @@ document.addEventListener('click', e => { const t = e.target.closest && e.target
 
 // ---------- Écran ----------
 const etiquette = (s, T, k) => k === 'actuel' ? TYPES_OFFRE[s.type].e1 : k === 'offre' ? 'Ta proposition' : T.actuel > 0 ? 'Comparatif et offre' : 'Offre';
-const valeurOnglet = (s, T, k) => k === 'actuel' ? (s.type === 'rachat' ? `${eur(T.rach)} à racheter` : s.type === 'reprise' ? `${eur(T.rep)} repris` : `${eur(T.actuel)} par mois`)
+const valeurOnglet = (s, T, k) => k === 'actuel' ? (s.type === 'rachat' ? `${eur(T.rach)} à racheter` : s.type === 'rachat2x' ? `${eur(T.rach)} pris en charge` : `${eur(T.actuel)} par mois`)
   : k === 'offre' ? `${eur(T.actuel > 0 ? T.propose : T.offre)} par mois` : '';
 const etapesTxt = k => [...(TYPES_OFFRE[k].e1 ? [TYPES_OFFRE[k].e1] : []), 'Proposition', k === 'creation' ? 'Offre' : 'Comparatif et offre'].join(' → ');
 const typesHTML = s => `<div class="simtypes">${Object.entries(TYPES_OFFRE).map(([k, t]) => `<button class="stype" data-type="${k}" aria-pressed="${s.type === k}"><span class="st-ic">${C.icon(t.ico)}</span><span class="st-t"><b>${t.nom}</b><small>${t.d}</small><em>${etapesTxt(k)}</em></span></button>`).join('')}</div>`;
@@ -572,11 +780,11 @@ document.addEventListener('click', e => { const t = e.target.closest && e.target
 C.screens.simulateur = { render() {
   const id = simId();
   // Aucun client choisi (nouveau portefeuille, première visite) : l'écran demande pour qui simuler.
-  if (!id) return `<div class="head"><div><h1 id="simh1">Simulateur</h1><p class="sub">Pour quel client ? Tu choisiras ensuite le type d'offre : nouvel équipement, remplacement, rachat de contrat ou reprise.</p></div></div><section class="card flush sc-page">${choixHTML()}</section>`;
+  if (!id) return `<div class="head"><div><h1 id="simh1">Simulateur</h1><p class="sub">Pour quel client ? Tu choisiras ensuite le type d'offre : nouvel équipement, remplacement, rachat de contrat ou rachat en 2x.</p></div></div><section class="card flush sc-page">${choixHTML()}</section>`;
   const s = sim(), T = totaux(s), c = C.compte(id), ty = TYPES_OFFRE[s.type];
   const tete = `<div class="head simhead"><div class="simhd"><h1 id="simh1">${esc(titre(s, T))}</h1><div class="simhp"><button class="simqui" id="simqui" aria-haspopup="dialog" aria-label="Changer de client, actuellement ${esc(c.nom)}"><span class="sq-ic">${icoCompte(c)}</span><span class="t"><b>${esc(c.nom)}</b><small>${esc(quiTxt(c))}</small></span><span class="sq-ch">Changer</span></button>
     ${ty ? `<button class="simqui simtype" id="simtype" aria-haspopup="dialog" aria-label="Changer le type d'offre, actuellement ${esc(ty.nom)}"><span class="sq-ic">${C.icon(ty.ico)}</span><span class="t"><small>Type d'offre</small><b>${esc(ty.nom)}</b></span><span class="sq-ch">Changer</span></button>` : ''}
-    <button class="btn sm ghost" data-simfiche="${esc(id)}">Fiche</button> ${pastilles(s)}</div></div>
+    <button class="btn sm ghost" data-simfiche="${esc(id)}">${C.icon('fiche')}Fiche du compte</button> ${pastilles(s)}</div></div>
     ${ty ? `<div class="acts">${aDuContenu(s) ? `<button class="btn sm ghost ico int" id="simsuppr" aria-label="Supprimer la simulation" data-tip="Supprimer la simulation">${C.icon('trash')}</button>` : ''}<button class="btn sm${S.simCli ? ' pri' : ''}" id="simcli" aria-pressed="${!!S.simCli}" data-tip="${S.simCli ? 'Réafficher tes prix d\'achat, marges et points de vigilance' : 'Masquer tes prix d\'achat, marges et points de vigilance pour montrer l\'écran au client'}">${C.icon('eye')}${S.simCli ? 'Vue client' : 'Montrer au client'}</button></div>` : ''}</div>`;
   // Simulation vide : on commence par le type d'offre, qui décide des étapes.
   if (!ty) return `${tete}<section class="card simtypes-c"><div class="bandh"><h2>Quel type d'offre ?</h2><span class="sub">les étapes s'adaptent, tu pourras changer ensuite</span></div>${typesHTML(s)}</section>`;
@@ -588,6 +796,7 @@ C.screens.simulateur = { render() {
 }, after() {
   if (!simId()) { scSel = 0; scSurligner(); return; }
   if (sim().tab === 'fin' && C.$('#fig-db')) { C.fig('fig-db', drawDB); C.fig('fig-cumul', drawCumul); }
+  if (window.Config) Cfg().remplirImages(C.$('#view'));
   setTimeout(revueSuivante, 120);
   // Après un nouveau rendu (données synchronisées), le focus clavier revient où il était.
   if (focusMemo && (!document.activeElement || document.activeElement === document.body)) { const f = C.$(focusMemo); if (f) f.focus({ preventScroll: true }); }
@@ -607,7 +816,6 @@ const maj = () => { const s = sim(), T = totaux(s), set = (q, h) => { const el =
   document.querySelectorAll('[data-grp]').forEach(g => { if (T.L.some(x => x.m === g.dataset.grp)) g.querySelector('.gst').textContent = sousTotal(T, g.dataset.grp); });
   set('#fininfo', finInfo(s, T)); set('#copinfo', copInfo(s, T)); set('#alertes-l', alertesHTML(T));
   const at = C.$('#actot'); if (at) at.textContent = eur(T.actuel) + ' HT par mois';
-  const rt = C.$('#reptot'); if (rt) rt.textContent = eur(repriseTotal(s)) + ' HT';
   const rd = C.$('#rachdet'); if (rd) { const ouvert = !!rd.querySelector('details[open]'); rd.innerHTML = rachatDetail(s); if (ouvert) { const d = rd.querySelector('details'); if (d) d.open = true; } }
   if (s.tab === 'fin' && C.$('#fig-db')) { C.fig('fig-db', drawDB); C.fig('fig-cumul', drawCumul); } };
 // Lignes calculées des contrats : la liste est redessinée (le curseur est dans une carte de contrat).
@@ -645,42 +853,83 @@ const OBJETS = {
   creation: ["Proposition d'équipement", c => `Suite à notre échange, nous avons le plaisir de vous adresser notre proposition pour l'équipement de ${esc(c.nom)}.`],
   remplacement: ['Proposition de remplacement de vos équipements et abonnements', () => 'Établie à partir de vos factures et contrats actuels, cette proposition compare ce que vous payez aujourd\'hui avec notre offre.'],
   rachat: ['Proposition avec rachat de votre contrat de location en cours', (c, s) => `Nous soldons votre contrat de location actuel${s.contrat.bailleur ? ` auprès de ${esc(s.contrat.bailleur)}` : ''} et intégrons ce rachat à notre offre : vous n'avez plus qu'un seul contrat de location.`],
-  reprise: ['Proposition avec reprise de votre matériel', () => 'Nous reprenons votre matériel actuel ; sa valeur vient en déduction du prix de notre offre.']
+  rachat2x: ['Proposition avec rachat en deux étapes de votre contrat de location', (c, s) =>
+    `Nous reprenons votre contrat de location actuel${s.contrat.bailleur ? ` auprès de ${esc(s.contrat.bailleur)}` : ''} en deux étapes : nous prenons d'abord vos loyers en charge, puis nous soldons le contrat. Le détail figure ci-dessous.`]
 };
 const nomLigne = x => `${esc(x.p.nom)}${x.l.opts.length ? `<small>${x.l.opts.map(o => esc((CAT.options[o] || {}).nom || '')).filter(Boolean).join(', ')}</small>` : ''}`;
 const tab = (tete, lignes, pied) => `<table class="rtab"><thead><tr>${tete.map((h, i) => `<th${i ? ' class="num"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${lignes.map(r => `<tr>${r.map((v, i) => `<td${i ? ' class="num"' : ''}>${v}</td>`).join('')}</tr>`).join('')}${pied ? `<tr class="rtot">${pied.map((v, i) => `<td${i ? ' class="num"' : ''}>${v}</td>`).join('')}</tr>` : ''}</tbody></table>`;
+// Domaine de la page de garde, d'après les lignes de l'offre ; société réglée dans Administration (jamais dans le code).
+const DOMAINES = { Copieurs: "Matériel d'impression", 'Téléphonie': 'Téléphonie', Internet: 'Accès internet', Informatique: 'Informatique' };
+const domaineOffre = T => { const d = C.METIERS.filter(m => T.L.some(x => x.m === m)).map(m => DOMAINES[m] || m);
+  const m = d.map((x, i) => (i ? x.charAt(0).toLowerCase() + x.slice(1) : x));
+  return m.length > 1 ? m.slice(0, -1).join(', ') + ' et ' + m[m.length - 1] : m[0] || 'Votre projet'; };
+const societe = () => { try { return C.societe ? C.societe() : {}; } catch (e) { return {}; } };
+const paras = t => String(t || '').split(/\n{2,}/).map(p => p.trim()).filter(Boolean).map(p => `<p>${esc(p).replace(/\n/g, '<br>')}</p>`).join('');
+// Paragraphe du rachat : en une fois (solde à la date du rachat) ou en deux fois (loyers pris en charge, puis solde).
+const texteRachat = (s, T, rc, soc, loc) => { const k = s.contrat, d = rc.deux, b = k.bailleur ? ` (${esc(k.bailleur)})` : '';
+  const qui = soc.nom ? `${esc(soc.nom)} prend en charge` : 'Nous prenons en charge', maint = rc.maint ? ', engagement de maintenance restant compris' : '';
+  if (d && d.ok) { const l2 = CAT.loyer(s.fin, d.total2), n1 = d.cov.length;
+    return `<p>Le rachat de votre contrat de location actuel${b} se fait en deux étapes.</p><ol class="of-etapes">
+      <li><b>Dès le ${esc(fdate(rc.D))}</b> : ${qui.replace(/^Nous/, 'nous')} vos loyers jusqu'au ${esc(fdate(d.D2))}, soit ${n1} échéance${pl(n1)} et <b>${e2(d.total1)} HT</b>${maint}, ${loc ? 'intégrés au financement de cette offre' : 'réglés à la commande'}. Votre contrat continue, sans pénalité.</li>
+      <li><b>Le ${esc(fdate(d.D2))}</b> : arrêt du contrat par nos soins. ${qui} le solde restant, ${d.bailleur2 != null ? 'soit' : 'estimé à'} <b>${e2(d.total2)} HT</b>, financé par un second contrat${l2 && l2.ok ? ` d'environ ${e2(l2.trim)} HT par trimestre` : ''}.</li></ol>`; }
+  return `<p>${qui} le solde de votre contrat de location actuel${b}, soit <b>${e2(T.rach)} HT</b>, ${rc.bailleur != null ? 'montant communiqué par votre bailleur' : `estimé au ${esc(fdate(rc.D))} sur ${restantTxt(rc, k.perLoyer)} de loyers`}${maint}, ${loc ? 'intégré au financement de la nouvelle location' : 'réglé à la commande'}.
+    ${rc.maint ? 'Votre contrat de maintenance actuel, distinct, se résilie séparément.' : 'Votre contrat de maintenance actuel est distinct : il se résilie séparément, selon son préavis.'}</p>`; };
+// Offre : une page « Votre configuration » par machine qui a des options possibles : sa photo (ou son dessin), le modèle,
+// ses caractéristiques, chaque option choisie avec sa description, et les prix comme l'offre les montre (en location,
+// compris dans le loyer ; à l'achat, prix de vente HT). Jamais de prix d'achat ni de marge.
+const venteOpt = (l, id) => { const x = CAT.prixOption(P(l.ref), id); if (!x) return ''; if (x.inclus) return 'inclus';
+  const avec = CAT.calc({ ...l, opts: [id] }), sans = CAT.calc({ ...l, opts: [] });
+  if (x.per) { const r = avec.rec[0]; return r ? `${e2(r.pv / Math.max(1, l.q))} par ${PER_OPT[x.per]}` : ''; }
+  const d = avec.pvU - sans.pvU; return d > 0.004 ? e2(d) : 'inclus'; };
+const pagesConfig = (T, loc) => T.L.filter(x => x.per === 'u' && Cfg().optionsDe(x.p).length).map(x => { const p = x.p, l = x.l, opts = Cfg().ordonner(l.opts);
+  const specs = p.specs || String(p.d || '').split(/,\s*/).map(t => t.trim()).filter(Boolean), rec = x.rec.map(r => `${esc(r.nom)} : ${e2(r.pv)} HT par ${PER_OPT[r.per]}`);
+  const lignesO = opts.map(o => { const op = CAT.options[o], v = venteOpt(l, o); return [`<b>${esc(op.nom)}</b>${op.d ? `<small>${esc(op.d)}</small>` : ''}`, ...(loc && !CAT.options[o].per ? [] : [v])]; });
+  return `<section class="of-cfg"><h4 class="of-s">Votre configuration : ${esc(p.nom)}${l.q > 1 ? ` <small>(${l.q} machines)</small>` : ''}</h4>
+    <div class="of-cfg-g"><figure class="of-cfg-im">${visuel(p, opts)}</figure>
+      <div class="of-cfg-d"><b>${esc(p.nom)}</b>${specs.length ? `<ul>${specs.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
+        <p>${opts.length ? esc(Cfg().resume(p, opts)) : 'Configuration de base, sans option.'}</p></div></div>
+    ${opts.length ? tab(loc ? ['Option'] : ['Option', 'Prix HT'], lignesO) : ''}
+    <p class="of-n">${loc ? `Machine et options comprises dans la location décrite plus haut (« Budget proposé »).` : `Prix de la machine ainsi configurée : <b>${e2(x.pvU)} HT</b>${l.q > 1 ? ` l'unité, ${e2(x.total)} HT pour ${l.q}` : ''}.`}${rec.length ? ` En plus : ${rec.join(', ')}.` : ''}</p></section>`; }).join('');
 const papierOffre = (c, s, T) => {
-  const loc = s.fin.mode === 'loc', cmp = T.actuel > 0 && T.L.length > 0, me = C.me(), ag = param('agence') || {}, k0 = (c.contacts || [])[0];
+  const loc = s.fin.mode === 'loc', cmp = T.actuel > 0 && T.L.length > 0, me = C.me(), soc = societe(), k0 = (c.contacts || [])[0];
   const now = new Date(), val = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 30), ref = `OF-${O.jourISO(now).replace(/-/g, '')}-${String(s.rowId).replace(/[^0-9a-z]/gi, '').slice(0, 4).toUpperCase()}`;
   const [objet, intro] = OBJETS[s.type] || OBJETS.creation;
   const mat = T.L.filter(x => x.per === 'u' && x.p.fin), abo = T.L.filter(x => x.per !== 'u' && !x.p.maint), maintL = T.L.filter(x => x.p.maint), mes = T.L.filter(x => x.per === 'u' && !x.p.fin);
   const optsMois = T.L.filter(x => x.per === 'u' && x.rec.length).map(x => [`Options mensuelles : ${esc(x.p.nom)}`, x.rec.reduce((t, r) => t + CAT.parMois(r.pv, r.per), 0)]);
   const fasL = T.L.filter(x => x.fas).map(x => [`Frais d'accès : ${esc(x.p.nom)}`, x.fas.pv]);
-  const rc = T.rach ? rachatCalc(s) : null, unique = T.unique + T.surplus;
-  const fig = chiffresOffre(s, T);
-  const qte = x => x.l.q > 1 ? x.l.q : 1;
+  const rc = T.rach ? rachatCalc(s) : null, unique = T.unique, deux = rc && rc.deux && rc.deux.ok;
+  const fig = chiffresOffre(s, T), mesT = mes.reduce((t, x) => t + x.total, 0), mois = loc && T.loc && T.loc.ok ? s.fin.duree * 3 : 0;
+  const qte = x => x.l.q > 1 ? x.l.q : 1, cp = [soc.cp, soc.ville].filter(Boolean).join(' ');
+  const pied = [soc.nom, [soc.adresse, cp].filter(Boolean).join(', '), soc.telephone, soc.email, soc.site, soc.siret ? `SIRET ${soc.siret}` : ''].filter(Boolean);
   return `<div class="paper rapport offre">
-  <div class="of-h"><div class="of-logo">${C.logoHTML ? C.logoHTML() : ''}</div><div class="of-ref"><b>Proposition commerciale</b><span>N° ${esc(ref)}</span><span>Le ${esc(C.fdate(now))}</span><span>Valable jusqu'au ${esc(C.fdate(val))}</span></div></div>
-  ${!C.estDemo() && CAT.source === 'exemple' ? '<p class="rpied"><b>Prix du catalogue d\'exemple : document de test, à ne pas remettre à un client.</b></p>' : ''}
-  <div class="of-parties"><div><small>Votre interlocuteur</small><b>${esc(me.nom)}</b>${ag.nom ? `<span>${esc(ag.nom)}</span>` : ''}${ag.adresse || ag.ville ? `<span>${esc([ag.adresse, [ag.cp, ag.ville].filter(Boolean).join(' ')].filter(Boolean).join(', '))}</span>` : ''}${me.email ? `<span>${esc(me.email)}</span>` : ''}${me.tel ? `<span>${esc(me.tel)}</span>` : ''}</div>
-    <div><small>Destinataire</small><b>${esc(c.nom)}</b>${c.adresse ? `<span>${esc(c.adresse)}</span>` : c.ville ? `<span>${esc(c.ville)}</span>` : ''}${k0 ? `<span>À l'attention de ${esc(k0.nom)}${k0.fonction ? `, ${esc(k0.fonction)}` : ''}</span>` : ''}</div></div>
-  <h3 class="rt">${objet}</h3>
+  <div class="of-garde">
+    <div class="of-h"><div class="of-logo">${C.logoHTML ? C.logoHTML() : ''}</div><div class="of-ref"><span>N° ${esc(ref)}</span><span>Le ${esc(C.fdate(now))}</span><span>Valable jusqu'au ${esc(C.fdate(val))}</span></div></div>
+    <div class="of-titre"><small>Proposition commerciale</small><b>${esc(domaineOffre(T))}</b><span>${objet}</span></div>
+    ${!C.estDemo() && CAT.source === 'exemple' ? '<p class="rpied"><b>Prix du catalogue d\'exemple : document de test, à ne pas remettre à un client.</b></p>' : ''}
+    <div class="of-parties"><div><small>À l'attention de</small><b>${esc(c.nom)}</b>${k0 ? `<span>${esc(k0.nom)}${k0.fonction ? `, ${esc(k0.fonction)}` : ''}</span>` : ''}${c.adresse ? `<span>${esc(c.adresse)}</span>` : c.ville ? `<span>${esc(c.ville)}</span>` : ''}</div>
+      <div><small>Présenté par</small><b>${esc(me.nom)}</b>${soc.nom ? `<span>${esc(soc.nom)}</span>` : ''}${me.tel ? `<span>${esc(me.tel)}</span>` : ''}${me.email ? `<span>${esc(me.email)}</span>` : ''}</div></div>
+    ${C.logosHTML ? C.logosHTML('bande') : ''}
+  </div>
+  ${soc.presentation ? `<h4 class="of-s">Présentation de notre entreprise</h4><div class="of-pres">${paras(soc.presentation)}</div>` : ''}
+  <h4 class="of-s">Notre proposition</h4>
   <p class="of-intro">${intro(c, s)}</p>
   <div class="of-k">${fig.map(([k, v, sub]) => `<div><small>${k}</small><b>${v}</b><small>${sub}</small></div>`).join('')}</div>
   ${cmp ? `<h4 class="of-s">Ce que vous payez aujourd'hui et avec notre offre</h4>${tab(['Poste, par mois HT', "Aujourd'hui", 'Avec notre offre', 'Écart'], T.comp.map(x => [esc(x.m), e2(x.act), e2(x.prop), x.change ? e2(x.prop - x.act) : 'inchangé']), ['Total par mois HT', e2(T.actuel), e2(T.propose), e2(T.propose - T.actuel)])}
-    <p class="of-n">Soit ${eur(Math.abs(T.eco) * 12)} HT ${T.eco >= 0 ? "d'économies" : 'de plus'} par an (${eur(Math.abs(T.eco) * 12 * (1 + TVA))} TTC).</p>` : ''}
-  ${mat.length ? `<h4 class="of-s">Le matériel${loc ? ' en location' : ''}</h4>${loc ? tab(['Désignation', 'Quantité'], mat.map(x => [nomLigne(x), qte(x)])) : tab(['Désignation', 'Quantité', 'Prix HT'], mat.map(x => [nomLigne(x), qte(x), e2(x.total)]), ['Total HT', '', e2(T.mat)])}` : ''}
-  ${rc ? `<h4 class="of-s">Rachat de votre contrat de location</h4><p>Nous rachetons le solde de votre contrat de location${s.contrat.bailleur ? ` (${esc(s.contrat.bailleur)})` : ''} : <b>${e2(T.rach)} HT</b>, ${rc.bailleur != null ? 'montant communiqué par votre bailleur' : `estimé au ${esc(fdate(rc.D))} (${rc.n} échéance${pl(rc.n)} restante${pl(rc.n)})`}, ${loc ? 'intégré au financement de la nouvelle location' : 'réglé à la commande'}. Votre contrat de maintenance actuel est distinct : il se résilie séparément, selon son préavis.</p>` : ''}
-  ${T.rep ? `<h4 class="of-s">Reprise de votre matériel</h4>${tab(['Matériel repris', 'Quantité', 'Valeur HT'], s.reprise.map(x => [esc(x.l), Math.max(1, +x.q || 1), '−' + e2((+x.v || 0) * Math.max(1, +x.q || 1))]), ['Total de la reprise', '', '−' + e2(T.rep)])}${T.surplus ? `<p class="of-n">La reprise dépasse le prix du matériel : ${e2(T.surplus)} HT vous seront versés.</p>` : ''}` : ''}
-  ${T.brut > 0 ? `<h4 class="of-s">Financement</h4><p>${loc && T.loc && T.loc.ok ? `Location sur ${s.fin.duree} trimestres (${s.fin.duree * 3} mois) : <b>${e2(T.loc.trim)} HT par trimestre</b>, soit ${e2(T.loc.trim * (1 + TVA))} TTC. Montant financé : ${e2(T.base)} HT${T.rach || T.deduit ? ` (matériel${T.rach ? ', rachat compris' : ''}${T.deduit ? ', reprise déduite' : ''})` : ''}.` : loc ? 'Location : loyer à confirmer.' : `Achat : <b>${e2(T.base)} HT</b> à la commande, soit ${e2(T.base * (1 + TVA))} TTC${T.rach || T.deduit ? ` (matériel${T.rach ? ', rachat compris' : ''}${T.deduit ? ', reprise déduite' : ''})` : ''}.`}</p>` : ''}
+    <p class="of-n">Soit ${eur(Math.abs(T.eco) * 12)} HT ${T.eco >= 0 ? "d'économies" : 'de plus'} par an (${eur(Math.abs(T.eco) * 12 * (1 + TVA))} TTC)${mois && T.eco > 0 ? `, et <b>${eur(T.eco * mois * (1 + TVA))} TTC d'économies sur la durée du contrat</b> (${mois} mois)` : ''}.</p>` : ''}
+  ${mat.length ? `<h4 class="of-s">Matériel proposé</h4>${loc ? tab(['Désignation', 'Quantité'], mat.map(x => [nomLigne(x), qte(x)])) : tab(['Désignation', 'Quantité', 'Prix HT'], mat.map(x => [nomLigne(x), qte(x), e2(x.total)]), ['Total HT', '', e2(T.mat)])}` : ''}
+  ${rc ? `<h4 class="of-s">Rachat de votre contrat de location</h4>${texteRachat(s, T, rc, soc, loc)}` : ''}
+  ${T.brut > 0 ? `<h4 class="of-s">Budget proposé</h4><p>${loc && T.loc && T.loc.ok ? `Location du matériel sur ${s.fin.duree} trimestres (${mois} mois) : <b>${e2(T.loc.trim)} HT par trimestre</b>, soit ${e2(T.loc.trim * (1 + TVA))} TTC. Montant financé : ${e2(T.base)} HT${T.rach ? ` (matériel, ${deux ? '1re étape du rachat' : 'rachat'} compris)` : ''}.` : loc ? 'Location : loyer à confirmer.' : `Achat : <b>${e2(T.base)} HT</b> à la commande, soit ${e2(T.base * (1 + TVA))} TTC${T.rach ? ' (matériel, rachat compris)' : ''}.`}</p>` : ''}
   ${abo.length || optsMois.length ? `<h4 class="of-s">Abonnements et services</h4>${tab(['Désignation', 'Quantité', 'Par mois HT'], [...abo.map(x => [nomLigne(x), qte(x), e2(recM(x))]), ...optsMois.map(([l, v]) => [l, '', e2(v)])])}` : ''}
-  ${T.maint ? `<h4 class="of-s">Maintenance : un contrat distinct de la location</h4>${tab(['Prestation', 'Par mois HT'], [...maintL.map(x => [`${x.l.q > 1 ? x.l.q + ' × ' : ''}${esc(x.p.nom)}`, e2(recM(x))]), ...(T.cp.has ? [[`Pages imprimées : ${cpcF(s.cpc.nb)} HT la page noir, ${cpcF(s.cpc.coul)} HT la page couleur, sur ${nf(T.cp.fNb)} pages noir et ${nf(T.cp.fCoul)} couleur par mois${T.cp.forfait ? ' (forfait minimum)' : ''}`, e2(T.cp.total)]] : [])], ['Maintenance estimée par mois HT', e2(T.maint)])}<p class="of-n">Les pages sont facturées au réel, selon les compteurs.</p>` : ''}
+  ${T.maint ? `<h4 class="of-s">Contrat d'entretien : un contrat distinct de la location</h4>${tab(['Prestation', 'Par mois HT'], [...maintL.map(x => [`${x.l.q > 1 ? x.l.q + ' × ' : ''}${esc(x.p.nom)}`, e2(recM(x))]), ...(T.cp.has ? [[`Coût copie : ${cpcF(s.cpc.nb)} HT la page noir, ${cpcF(s.cpc.coul)} HT la page couleur, sur ${nf(T.cp.fNb)} pages noir et ${nf(T.cp.fCoul)} couleur par mois${T.cp.forfait ? ' (forfait minimum)' : ''}`, e2(T.cp.total)]] : [])], ['Entretien estimé par mois HT', e2(T.maint)])}<p class="of-n">Les pages sont facturées au réel, selon les compteurs.</p>` : ''}
   ${mes.length || fasL.length ? `<h4 class="of-s">Mise en service</h4>${tab(['Désignation', 'Une fois HT'], [...mes.map(x => [nomLigne(x), e2(x.total)]), ...fasL.map(([l, v]) => [l, e2(v)])])}` : ''}
-  <h4 class="of-s">Récapitulatif</h4>${tab(['', 'HT', 'TVA 20 %', 'TTC'], [['Par mois', e2(T.offre), e2(T.offre * TVA), e2(T.offre * (1 + TVA))], ...(loc && T.loc && T.loc.ok ? [['Dont loyer, par trimestre', e2(T.loc.trim), e2(T.loc.trim * TVA), e2(T.loc.trim * (1 + TVA))]] : []), ...(unique > 0 ? [["À l'installation", e2(unique), e2(unique * TVA), e2(unique * (1 + TVA))]] : []), ...(T.surplus ? [['Reprise versée au client', '−' + e2(T.surplus), '', '']] : [])])}
-  <div class="of-cond"><b>Conditions</b><ul><li>Prix en euros hors taxes, TVA au taux en vigueur (20 %) en sus.</li><li>Offre valable 30 jours, jusqu'au ${esc(C.fdate(val))}.</li>${loc && T.brut > 0 ? '<li>Location sous réserve d\'acceptation du dossier par l\'organisme financier.</li>' : ''}${rc ? `<li>Rachat ${rc.bailleur != null ? 'selon le solde communiqué par votre bailleur' : `estimé pour le ${esc(fdate(rc.D))}, sous réserve du solde confirmé par écrit par votre bailleur`}.</li>` : ''}${T.rep ? "<li>Reprise sous réserve de l'état du matériel et de la preuve de propriété.</li>" : ''}${T.maint ? '<li>La maintenance fait l\'objet d\'un contrat distinct du contrat de location.</li>' : ''}</ul></div>
-  <div class="of-sign"><div><b>Bon pour accord</b><span>Pour ${esc(c.nom)}</span><span>Date :</span><span>Nom et qualité :</span><span class="sig">Signature et cachet</span></div><div><b>Votre interlocuteur</b><span>${esc(me.nom)}</span><span class="sig">Signature</span></div></div>
+  <h4 class="of-s">Récapitulatif du budget</h4>${tab(['', 'HT', 'TVA 20 %', 'TTC'], [['Par mois', e2(T.offre), e2(T.offre * TVA), e2(T.offre * (1 + TVA))], ...(loc && T.loc && T.loc.ok ? [['Dont loyer, par trimestre', e2(T.loc.trim), e2(T.loc.trim * TVA), e2(T.loc.trim * (1 + TVA))]] : []), ...(unique > 0 ? [["À l'installation", e2(unique), e2(unique * TVA), e2(unique * (1 + TVA))]] : [])])}
+  <div class="of-cond"><b>Conditions contractuelles</b><ul><li>Prix en euros hors taxes, TVA au taux en vigueur (20 %) en sus.</li><li>Offre valable 30 jours, jusqu'au ${esc(C.fdate(val))}.</li>${mesT > 0 ? `<li>Livraison, installation et paramétrage : ${e2(mesT)} HT.</li>` : ''}${loc && T.brut > 0 ? '<li>Location sous réserve d\'acceptation du dossier par l\'organisme financier.</li>' : ''}${rc ? `<li>Rachat ${rc.bailleur != null ? 'selon le solde communiqué par votre bailleur' : `estimé pour le ${esc(fdate(rc.D))}, sous réserve du solde confirmé par écrit par votre bailleur`}${deux ? ` ; seconde étape au ${esc(fdate(rc.deux.D2))}, selon le solde confirmé à cette date` : ''}.</li>` : ''}${T.cp.has ? `<li>Pages imprimées facturées au réel : ${cpcF(s.cpc.nb)} HT la page noir, ${cpcF(s.cpc.coul)} HT la page couleur.</li>` : ''}${T.maint ? '<li>Le contrat d\'entretien est distinct du contrat de location.</li>' : ''}</ul></div>
+  <div class="of-sign"><div><b>Bon pour accord</b><span>Pour ${esc(c.nom)}</span><span>Date :</span><span>Nom et qualité :</span><span class="sig">Signature et cachet</span></div><div><b>Votre interlocuteur</b><span>${esc(me.nom)}</span>${soc.nom ? `<span>${esc(soc.nom)}</span>` : ''}<span class="sig">Signature</span></div></div>
+  ${pied.length ? `<p class="of-pied">${pied.map(esc).join(' · ')}</p>` : ''}
+  ${pagesConfig(T, loc)}
   </div>`; };
 const offre = () => { const s = sim(), T = totaux(s), c = C.compte(simId());
+  setTimeout(() => Cfg().remplirImages(C.$('#sheet')), 0);
   C.modal(`<h2>Offre pour ${esc(court(c.nom))}</h2><p class="sub">À remettre au client : ni prix d'achat ni marge</p>${logoAvis()}${papierOffre(c, s, T)}
     <div class="acts"><button class="btn pri" id="simimprimer">${C.icon('print')}Imprimer ou PDF</button><button class="btn" id="envoimail">${C.icon('mail')}Envoyer par email</button><button class="btn" data-close>Fermer</button></div>`, true); };
 // E-mail : résumé court dans la messagerie de l'ordinateur ; le PDF se joint à la main (bouton Imprimer ou PDF).
@@ -689,7 +938,6 @@ const courriel = () => { const s = sim(), T = totaux(s), c = C.compte(simId()), 
   if (cmp) L.push(`- aujourd'hui : ${e2(T.actuel)} HT par mois`, `- avec notre offre : ${e2(T.propose)} HT par mois`, T.eco > 0 ? `- économie : ${eur(T.eco * 12)} HT par an` : '');
   else L.push(`- notre offre : ${e2(T.offre)} HT par mois`);
   if (T.loc && T.loc.ok) L.push(`- location du matériel : ${e2(T.loc.trim)} HT par trimestre sur ${s.fin.duree} trimestres${T.rach ? ', rachat de votre contrat en cours compris' : ''}`);
-  if (T.rep) L.push(`- reprise de votre matériel : ${eur(T.rep)} HT déduits`);
   if (T.maint) L.push(`- maintenance (contrat distinct) : ${e2(T.maint)} HT par mois`);
   if (T.unique > 0) L.push(`- mise en service : ${eur(T.unique)} HT`);
   const corps = [...L.filter(Boolean), '', 'Vous trouverez notre proposition détaillée en pièce jointe.', '', 'Bien cordialement,', C.me().nom].join('\n');
@@ -976,16 +1224,17 @@ document.addEventListener('click', e => {
   if (t.dataset.simtab) { s.tab = t.dataset.simtab; redessiner(); if (t.dataset.goal) { const a = C.$('#' + t.dataset.goal); if (a) a.scrollIntoView({ behavior: 'smooth', block: 'center' }); } else { const b = C.$(`.simtabs [data-simtab="${s.tab}"]`); if (b) b.focus(); } }
   if (l && t.dataset.lq) { l.q = Math.max(1, l.q + +t.dataset.lq); ln.querySelector('[data-lqi]').value = l.q; maj(); modifie(s); }
   if (l && t.hasAttribute('data-lu')) { const x = CAT.calc(l); if (x.paU) { l.mv = l.mu === '%' ? +(x.paU * l.mv / 100).toFixed(2) : +(l.mv / x.paU * 100).toFixed(1); l.mu = l.mu === '%' ? '€' : '%'; } modifie(s); redessiner(`.ln[data-uid="${l.uid}"] [data-lu]`); }
-  if (l && t.dataset.lo) { const o = t.dataset.lo, g = CAT.options[o].g; l.opts = l.opts.includes(o) ? l.opts.filter(x => x !== o) : [...l.opts.filter(x => !g || CAT.options[x].g !== g), o]; modifie(s); redessiner(`.ln[data-uid="${l.uid}"] [data-lo="${CSS.escape(o)}"]`); }
+  if (l && t.hasAttribute('data-lcfg')) configurer(l);
+  if (t.id === 'cfgok') { const uid = cfgAppliquer(); C.close(); redessiner(`.ln[data-uid="${uid}"] [data-lcfg]`); }
+  if (t.id === 'cfgpadd') { const i = C.$('#cfgpfile'); if (i) i.click(); }
   if (l && t.hasAttribute('data-ldel')) { s.lignes = s.lignes.filter(x => x !== l); modifie(s); redessiner('#catalogue'); C.toast(P(l.ref).nom + ' retiré'); }
   if (t.id === 'catalogue') catalogue();
   if (t.dataset.catouvre) catalogue(t.dataset.catouvre);
   if (t.id === 'simcli') { S.simCli = !S.simCli; redessiner('#simcli'); }
   if (t.hasAttribute('data-simbilan')) { const b = C.$('#view #bilan'); if (b) b.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
-  if (l && t.hasAttribute('data-lopen')) { const o = S.simOptOuv || (S.simOptOuv = {}); o[l.uid] = !o[l.uid]; redessiner(`.ln[data-uid="${l.uid}"] [data-lopen]`); }
   if (t.dataset.catplus) { const el = C.$('#catlist'), y = el.scrollTop; (S.catOuv || (S.catOuv = {}))[t.dataset.catplus] = t.dataset.tout ? 'tout' : 'ouvert'; el.innerHTML = catListe(); el.scrollTop = y; }
   if (t.dataset.catf) { S.catF = t.dataset.catf; S.catQ = ''; C.$('#catq').value = ''; document.querySelectorAll('[data-catf]').forEach(b => b.setAttribute('aria-pressed', b.dataset.catf === S.catF)); C.$('#catlist').innerHTML = catListe(); }
-  if (t.dataset.catadd) { const p = P(t.dataset.catadd), ex = s.lignes.find(x => x.ref === p.id && !p.opts); if (ex) ex.q++; else { const nl = ligne(p.id); s.lignes.push(nl); if ((p.opts || []).some(o => CAT.options[o])) (S.simOptOuv || (S.simOptOuv = {}))[nl.uid] = true; } s.retirees = []; S.catAj[p.id] = (S.catAj[p.id] || 0) + 1; C.$('#catlist').innerHTML = catListe(); const b = C.$(`[data-catadd="${CSS.escape(p.id)}"]`); if (b) b.focus(); modifie(s); redessinerFond(); }
+  if (t.dataset.catadd) { const p = P(t.dataset.catadd), ex = s.lignes.find(x => x.ref === p.id && !p.opts); if (ex) ex.q++; else { const nl = ligne(p.id); s.lignes.push(nl); } s.retirees = []; S.catAj[p.id] = (S.catAj[p.id] || 0) + 1; C.$('#catlist').innerHTML = catListe(); const b = C.$(`[data-catadd="${CSS.escape(p.id)}"]`); if (b) b.focus(); modifie(s); redessinerFond(); }
   if (t.dataset.finmode) { s.fin.mode = t.dataset.finmode; modifie(s); redessiner(`[data-finmode="${s.fin.mode}"]`); }
   if (t.dataset.duree) { s.fin.duree = +t.dataset.duree; modifie(s); redessiner(`[data-duree="${s.fin.duree}"]`); }
   if (t.dataset.adel) { const id = t.dataset.adel;
@@ -1004,9 +1253,8 @@ document.addEventListener('click', e => {
   if (t.id === 'simtarifs' && window.Copro.tarifs) window.Copro.tarifs.ouvrirImport();
   if (t.id === 'rapportcli' || t.hasAttribute('data-rapport') || t.hasAttribute('data-offre')) offre();
   if (t.id === 'oflogo') { const i = C.$('#oflogofile'); if (i) i.click(); }
-  if (t.id === 'repadd') { const lab = C.$('#repl').value.trim(), v = nombre(C.$('#repv').value), q = Math.max(1, Math.round(nombre(C.$('#repq').value) || 1)); if (!lab || !(v >= 0)) { C.toast('Indique le matériel repris et sa valeur'); return; }
-    S.simRepMet = C.$('#repm').value; s.reprise.push({ id: 'r' + O.uuid().slice(0, 8), m: S.simRepMet, l: lab, q, v: r2(v) }); modifie(s); redessiner('#repl'); }
-  if (t.dataset.repdel) { s.reprise = s.reprise.filter(x => x.id !== t.dataset.repdel); modifie(s); redessiner('#repl'); }
+  if (t.id === 'rachadd') { const id = 'a' + O.uuid().slice(0, 8); s.rachat.autres = [...(s.rachat.autres || []), { id, l: '', prix: null, qte: null, pct: null }]; modifie(s); redessiner(`[data-ral="${id}"]`); }
+  if (t.dataset.radel) { s.rachat.autres = (s.rachat.autres || []).filter(x => x.id !== t.dataset.radel); modifie(s); redessiner('#rachadd'); }
   if (t.id === 'simimprimer') window.Natif.imprimer().catch(err => C.toast(err.message));
   if (t.id === 'envoimail') courriel();
   if (t.id === 'creeraff') creerAffaire();
@@ -1021,38 +1269,50 @@ document.addEventListener('input', e => { const el = e.target; if (!el.closest |
   if (el.dataset.vol) { if (v >= 0) { s.volumes[el.dataset.vol] = v; majContrat(s); modifie(s); } }
   if (el.dataset.av) { const a = s.actuel.find(x => x.id === el.dataset.av); if (a && !a.auto && v >= 0) { a.v = v; maj(); modifie(s); } }
   if (el.dataset.al) { const a = s.actuel.find(x => x.id === el.dataset.al); if (a && !a.auto) { a.l = el.value; modifie(s); } }
-  if (el.dataset.k && el.tagName !== 'SELECT') { const k = el.dataset.k, texte = ['bailleur', 'fournisseur', 'fin', 'finMaint'].includes(k);
-    if (texte || el.value === '' || v >= 0) { s.contrat[k] = texte ? el.value : el.value === '' ? null : v; majContrat(s); modifie(s); } }
+  if (el.dataset.k && el.tagName !== 'SELECT') { const k = el.dataset.k, texte = ['bailleur', 'fournisseur', 'fin', 'finMaint', 'debut'].includes(k);
+    if (texte || el.value === '' || v >= 0) { s.contrat[k] = texte ? el.value : el.value === '' ? null : v; majContrat(s); majRachatChamps(s); modifie(s); } }
   if (el.id === 'catq') { S.catQ = el.value; document.querySelectorAll('[data-catf]').forEach(b => b.setAttribute('aria-pressed', !S.catQ && b.dataset.catf === (S.catF || 'copieurs'))); C.$('#catlist').innerHTML = catListe(); }
-  // Rachat : date (texte), nombre d'échéances et solde du bailleur (vides = calculés), autres montants (vides = 0).
-  if (el.dataset.r) { const k = el.dataset.r;
-    if (k === 'date') s.rachat.date = el.value;
-    else if (el.value === '') s.rachat[k] = k === 'n' || k === 'montant' ? null : 0;
-    else if (v >= 0) s.rachat[k] = k === 'n' ? Math.round(v) : v;
+  // Rachat : dates (texte) ; restant, soldes écrits, pénalité et engagement de maintenance : vides = calculés ou réglage ;
+  // autres montants : vides = 0. Pénalité ou abattement : de −100 % à +100 %.
+  if (el.dataset.r && el.tagName !== 'SELECT') { const k = el.dataset.r, R = s.rachat, vides = ['n', 'montant', 'montant2', 'prixM', 'pct'];
+    if (k === 'date' || k === 'date2') R[k] = el.value;
+    else if (el.value === '') R[k] = vides.includes(k) ? null : 0;
+    else if (k === 'pct' || k === 'pctM' ? v >= -100 && v <= 100 : v >= 0) R[k] = v;
     else return;
     majRachatChamps(s); maj(); const r = C.$('#simkres'); if (r) r.textContent = resumeContrat(s); modifie(s); }
-  const rp = el.dataset.repl || el.dataset.repq || el.dataset.repv, x = rp && s.reprise.find(y => y.id === rp);
-  if (x && el.dataset.repl) { x.l = el.value; modifie(s); }
-  if (x && el.dataset.repq && v >= 1) { x.q = Math.round(v); maj(); modifie(s); }
-  if (x && el.dataset.repv && v >= 0) { x.v = v; maj(); modifie(s); }
+  // Autres postes à solder : libellé, prix HT par période, périodes restantes, pénalité ou abattement.
+  const ra = el.dataset.ral || el.dataset.rap || el.dataset.raq || el.dataset.rapc, y = ra && (s.rachat.autres || []).find(z => z.id === ra);
+  if (y) { if (el.dataset.ral) y.l = el.value; else if (el.value === '') y[el.dataset.rap ? 'prix' : el.dataset.raq ? 'qte' : 'pct'] = null;
+    else if (el.dataset.rapc ? v >= -100 && v <= 100 : v >= 0) y[el.dataset.rap ? 'prix' : el.dataset.raq ? 'qte' : 'pct'] = v; else return;
+    if (!el.dataset.ral) maj(); modifie(s); }
 });
-// Indications de la carte du rachat qui dépendent du contrat (échéances calculées, date par défaut).
-const majRachatChamps = s => { const rc = rachatCalc(s), n = C.$('[data-r="n"]'), d = C.$('[data-r="date"]');
-  if (n) { n.placeholder = rc && rc.auto != null ? rc.auto : ''; const h = n.parentNode.querySelector('small'); if (h) h.textContent = rc && rc.auto != null ? `calculées : ${rc.auto}, à corriger si besoin` : 'à saisir sans date de fin'; }
-  if (d) { const h = d.parentNode.querySelector('small'); if (h) h.textContent = s.rachat.date ? 'date prévue de la reprise du contrat' : `vide : le ${fdate(dateRachat(s))}`; } };
+// Indications des cartes du contrat et du rachat qui dépendent de la saisie (fin calculée, restant, dates par défaut).
+const majRachatChamps = s => { const rc = rachatCalc(s), n = C.$('[data-r="n"]'), d = C.$('[data-r="date"]'), d2 = C.$('#rach2'), fk = C.$('#simkfin'), pro = s.rachat.decompte === 'prorata';
+  if (fk) fk.textContent = finAide(s.contrat);
+  if (n) { n.placeholder = rc && rc.auto != null ? r2a(rc.auto) : ''; const h = n.parentNode.querySelector('small'); if (h) h.textContent = rc && rc.auto != null ? `calculé${pro ? 's' : 'es'} : ${r2a(rc.auto).toLocaleString('fr-FR')}, à corriger si besoin` : 'à saisir sans date de fin'; }
+  if (d) { const h = d.parentNode.querySelector('small'); if (h) h.textContent = aideDate(s); }
+  const ar = C.$('#simkarr'); if (ar) ar.hidden = !(+s.contrat.hausse > 0);
+  if (d2) d2.textContent = aideDate2(s, rc); };
 document.addEventListener('keydown', e => { if (e.key !== 'Enter' || !C.$('#view #bilan')) return;
-  const b = ['nl', 'nv'].includes(e.target.id) ? C.$('#addact') : ['repl', 'repq', 'repv'].includes(e.target.id) ? C.$('#repadd') : null; if (b) { e.preventDefault(); b.click(); } });
+  const b = ['nl', 'nv'].includes(e.target.id) ? C.$('#addact') : null; if (b) { e.preventDefault(); b.click(); } });
 document.addEventListener('change', e => { const el = e.target; if (!C.$('#view #bilan')) return; const s = sim();
   if (el.id === 'oflogofile') { const fi = el.files && el.files[0]; el.value = ''; if (fi) prendreLogo(fi); return; }
+  // Configurateur : une option cochée ou décochée, « Aucun » dans un groupe, photo d'un administrateur.
+  if (S.cfg && (el.dataset.cfgo || el.dataset.cfgaucun)) { cfgChoisir(el.dataset.cfgo, el.dataset.cfgaucun); return; }
+  if (el.id === 'cfgpfile') { const fi = el.files && el.files[0], cible = (C.$('#cfgpcible') || {}).value, src = (C.$('#cfgpsrc') || {}).value; el.value = ''; if (!fi || !cible) return;
+    C.toast('Envoi de la photo…');
+    Cfg().deposerPhoto(cible, fi, src).then(() => { C.toast('Photo enregistrée dans le catalogue'); setTimeout(() => cfgMaj(), 600); }).catch(err => C.toast(err.message || 'Photo non enregistrée')); return; }
   if (el.hasAttribute('data-maint')) { const mp = produitMaint(); if (!mp) return;
     if (el.checked) { if (!s.lignes.some(l => l.ref === mp.id)) s.lignes.push(ligne(mp.id, nbCopieurs(s))); } else s.lignes = s.lignes.filter(l => l.ref !== mp.id);
     modifie(s); redessiner('[data-maint]'); }
   if (el.dataset.fin === 'bailleur') { s.fin.bailleur = el.value; normaliserFin(s); modifie(s); redessiner('[data-fin="bailleur"]'); }
   if (el.dataset.fin === 'mandat') { s.fin.mandat = el.checked; maj(); modifie(s); }
-  if (el.dataset.k && el.tagName === 'SELECT') { s.contrat[el.dataset.k] = el.value; majContrat(s); majRachatChamps(s); modifie(s); if (['taxe', 'taxeM'].includes(el.dataset.k)) redessiner(`[data-k="${el.dataset.k}"]`); }
-  if (el.dataset.k === 'fin') majRachatChamps(s);
+  if (el.dataset.k && el.tagName === 'SELECT') { s.contrat[el.dataset.k] = el.value; majContrat(s); majRachatChamps(s); modifie(s); if (['taxe', 'taxeM', 'perLoyer', 'perMaint'].includes(el.dataset.k)) redessiner(`[data-k="${el.dataset.k}"]`); }
+  if (el.dataset.r === 'decompte') { s.rachat.decompte = el.value === 'prorata' ? 'prorata' : 'echeances'; s.rachat.n = null; modifie(s); redessiner('[data-r="decompte"]'); }
+  if (el.hasAttribute('data-rmaint')) { s.rachat.maint = el.checked; modifie(s); redessiner('[data-rmaint]'); }
 });
 // Pour l'assistant et les tests : enregistrement immédiat, lecture d'un document, valeurs proposées à partir d'une extraction.
 C.simulateur = { enregistrer: async id => { const s = S.sims[id]; if (!s) return; s.sale = true; await sauver(id); }, syncContrat, totaux, lireIA, lireTableur, messageLecture, propositions, choixListe,
-  papierOffre, rachatCalc, echeancesDues, TYPES_OFFRE, supprimer: supprimerSim };
+  papierOffre, rachatCalc, echeancier2x, echeancesDues, finLoc, datedifM, TYPES_OFFRE, supprimer: supprimerSim,
+  configurer: uid => { const l = sim().lignes.find(x => x.uid === uid); if (l) configurer(l); }, cfgChoisir, cfgAppliquer };
 }

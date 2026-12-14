@@ -112,14 +112,34 @@ P.reactiverProfil = async id => {
   return St().enregistrer('profils', { id: String(p.id), statut: 'actif', valide_par: droits().moi, valide_le: O.maintenantISO() });
 };
 const valObjectif = v => { const n = nombre(v, "L'objectif", { max: 1e9 }); if (n === 0) throw erreur("L'objectif doit dépasser 0 € (vide : objectif par défaut)."); return n; };
-// f : { role, secteur, quota (plafond IA en dollars, vide = défaut), objectif (€ par mois, vide = défaut) }.
+// Rôles et visibilité. Le directeur voit d'office toute l'équipe et peut modifier ; un commercial voit son
+// portefeuille, ou en plus celui de collègues choisis (lecture seule sauf case cochée). L'administrateur voit tout.
+P.ROLES = { commercial: 'Commercial', directeur: 'Directeur', admin: 'Administrateur' };
+P.VISIBILITES = { portefeuille: 'Son portefeuille', choix: 'Des collègues choisis', equipe: "Toute l'équipe" };
+P.visibiliteParDefaut = role => (role === 'commercial' ? { visibilite: 'portefeuille', modifie: false } : { visibilite: 'equipe', modifie: true });
+// Résumé d'une ligne de profil, pour le tableau des utilisateurs.
+P.resumeVisibilite = p => { if (!p) return '';
+  if (p.role === 'admin') return 'Tout, modifie tout';
+  const v = p.visibilite || 'portefeuille', n = (p.voit || []).length, mod = p.modifie_visibles ? ', modifie' : ', lecture seule';
+  return v === 'equipe' ? `Toute l'équipe${mod}` : v === 'choix' && n ? `${pl(n, 'collègue')}${mod}` : 'Son portefeuille'; };
+// f : { role, visibilite, voit (identifiants), modifie (booléen), secteur, quota (plafond IA en dollars, vide = défaut),
+// objectif (€ par mois, vide = défaut) }.
 P.modifierProfil = async (id, f = {}) => {
   exigerAdmin(); const p = profil(id), l = { id: String(p.id) };
   if ('role' in f && f.role !== p.role) {
-    if (!['commercial', 'admin'].includes(f.role)) throw erreur('Rôle inconnu.');
+    if (!P.ROLES[f.role]) throw erreur('Rôle inconnu.');
     if (String(p.id) === droits().moi) throw erreur('Ton propre rôle se change par un autre administrateur.');
     l.role = f.role;
   }
+  if ('visibilite' in f) {
+    if (!P.VISIBILITES[f.visibilite]) throw erreur('Visibilité inconnue.');
+    const connus = new Set(St().lignes('profils').map(x => String(x.id)));
+    const voit = f.visibilite === 'choix' ? [...new Set((f.voit || []).map(String))].filter(x => x !== String(p.id) && connus.has(x)).sort() : [];
+    if (f.visibilite === 'choix' && !voit.length) throw erreur('Coche au moins un collègue, ou choisis « Son portefeuille ».');
+    if (f.visibilite !== (p.visibilite || 'portefeuille')) l.visibilite = f.visibilite;
+    if (voit.join(',') !== (p.voit || []).map(String).sort().join(',')) l.voit = voit;
+  }
+  if ('modifie' in f && !!f.modifie !== !!p.modifie_visibles) l.modifie_visibles = !!f.modifie;
   if ('secteur' in f) l.secteur = texte(f.secteur, 60);
   if ('quota' in f) l.quota_ia_mensuel_usd = nombre(f.quota, "Le plafond de l'assistant", { max: 1e8 });
   if ('objectif' in f) valObjectif(f.objectif);
@@ -133,7 +153,10 @@ const PARAMS = { agence: 'Point de départ des tournées', page_tournee_url: 'Pa
   objectifs: 'Objectifs mensuels de marge en euros : defaut et par profil', ia: 'Assistant IA : plafond mensuel par personne (quota_mensuel_usd, en dollars)',
   marge_cible: "Marge visée sur le prix d'achat, en %", questionnaire: "Fiche de prospection : sections et questions (sans les conditions d'affichage)",
   logo: 'Logo en tête des documents remis au client : { image: PNG en data URL, 600 x 200 px au plus }',
-  marches: "Appels d'offres : départements suivis sur le BOAMP et dernière recherche" };
+  marches: "Appels d'offres : départements suivis sur le BOAMP et dernière recherche",
+  societe: 'Société : nom, présentation, coordonnées, sur les documents remis au client',
+  logos: 'Logos du bandeau des documents (marques, partenaires) : { images: [{ image: PNG en data URL, nom }] }',
+  rachat: 'Rachat de contrat : pénalité par défaut, en % des loyers restants (penalite_pct)' };
 P.param = cle => { const l = St().ligne('parametres', cle); return l && !l.deleted_at ? O.copie(l.valeur) : null; };
 // Logo : PNG redessiné dans l'appli (jamais l'image d'origine, donc ni script SVG ni métadonnées), 400 Ko au plus.
 const LOGO = /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, LOGO_MAX = 400000;
@@ -145,7 +168,7 @@ P.definirLogo = async image => {
   return ecrireParam('logo', { image, maj: O.jourISO() });
 };
 // Image choisie -> PNG d'au plus 600 x 200 px.
-P.preparerLogo = fichier => new Promise((ok, ko) => {
+P.preparerLogo = (fichier, o = {}) => new Promise((ok, ko) => { const W = o.w || 600, H = o.h || 200, MAX = o.max || LOGO_MAX;
   if (!fichier) return ko(erreur('Aucun fichier choisi.'));
   if (!/^image\/(png|jpeg|webp|gif|svg\+xml)$/.test(fichier.type || '')) return ko(erreur('Choisis une image PNG, JPEG, WebP ou SVG.'));
   if (fichier.size > 5e6) return ko(erreur('Image trop lourde : 5 Mo au plus.'));
@@ -153,11 +176,11 @@ P.preparerLogo = fichier => new Promise((ok, ko) => {
   const fin = () => URL.revokeObjectURL(url);
   img.onload = () => {
     try {
-      const w0 = img.naturalWidth || 600, h0 = img.naturalHeight || 200, k = Math.min(1, 600 / w0, 200 / h0), cv = document.createElement('canvas');
+      const w0 = img.naturalWidth || W, h0 = img.naturalHeight || H, k = Math.min(1, W / w0, H / h0), cv = document.createElement('canvas');
       cv.width = Math.max(1, Math.round(w0 * k)); cv.height = Math.max(1, Math.round(h0 * k));
       cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
       const d = cv.toDataURL('image/png'); fin();
-      if (d.length > LOGO_MAX) return ko(erreur('Logo trop détaillé : essaie une image plus simple.'));
+      if (d.length > MAX) return ko(erreur('Logo trop détaillé : essaie une image plus simple.'));
       ok(d);
     } catch (e) { fin(); ko(erreur('Image illisible.')); }
   };
@@ -166,6 +189,46 @@ P.preparerLogo = fichier => new Promise((ok, ko) => {
 });
 // En-tête des documents remis au client : le logo s'il est réglé ; sinon rien (le cadre « Ta société » reste en démonstration).
 C.logoHTML = () => { const l = P.logo(); return l ? `<img class="logo-doc" src="${l}" alt="">` : C.estDemo() ? '<span class="logo-ste" title="Logo de ta société, réglé dans Administration">Ta société</span>' : ''; };
+// Logos du bandeau (marques, partenaires) : PNG redessinés comme le logo principal, plus petits, 8 au plus.
+const LOGOS_MAX = 8, BANDE = { w: 360, h: 120, max: 150000 };
+P.logosBande = () => { const v = objet(P.param('logos')), L = Array.isArray(v.images) ? v.images : [];
+  return L.filter(x => x && typeof x.image === 'string' && x.image.length <= LOGO_MAX && LOGO.test(x.image)).slice(0, LOGOS_MAX).map(x => ({ image: x.image, nom: texte(x.nom, 80) || '' })); };
+P.ajouterLogos = async liste => {
+  const L = P.logosBande(), n = (liste || []).filter(x => x && typeof x.image === 'string' && x.image.length <= LOGO_MAX && LOGO.test(x.image)).map(x => ({ image: x.image, nom: texte(x.nom, 80) || '' }));
+  if (!n.length) throw erreur('Logo illisible : choisis une image PNG, JPEG, WebP ou SVG.');
+  if (L.length + n.length > LOGOS_MAX) throw erreur(`${LOGOS_MAX} logos au plus dans le bandeau : retire-en d'abord.`);
+  return ecrireParam('logos', { images: [...L, ...n] }); };
+P.retirerLogo = async i => { const L = P.logosBande(); if (!(i >= 0 && i < L.length)) return null; L.splice(i, 1); return ecrireParam('logos', { images: L }); };
+P.preparerLogoBande = fichier => P.preparerLogo(fichier, BANDE);
+C.logos = () => ({ principal: P.logo(), autres: P.logosBande().map(x => x.image) });
+// 'tete' : le logo principal (comme C.logoHTML) ; 'bande' : les autres logos, ou rien ; sans argument : les deux.
+C.logosHTML = partie => { const b = P.logosBande(), bande = b.length ? `<div class="logos-bande">${b.map(x => `<img src="${x.image}" alt="${esc(x.nom)}">`).join('')}</div>` : '';
+  return partie === 'tete' ? C.logoHTML() : partie === 'bande' ? bande : C.logoHTML() + bande; };
+// Société : nom, présentation et coordonnées des documents remis au client. Toujours des chaînes ('' si non réglé) ;
+// sans adresse propre, celle de l'agence. Présentation : paragraphes séparés par une ligne vide.
+const SOC = { nom: 80, presentation: 3000, adresse: 200, cp: 10, ville: 120, telephone: 30, email: 120, site: 200, siret: 20 };
+const paragraphes = (v, max) => (vide(v) ? '' : String(v).replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, max));
+const champSoc = (k, v) => (k === 'presentation' ? paragraphes(v, SOC[k]) : texte(v, SOC[k]) || '');
+P.societe = () => { const v = objet(P.param('societe')), a = objet(P.param('agence')), r = {};
+  Object.keys(SOC).forEach(k => { r[k] = champSoc(k, v[k]); });
+  if (!r.adresse && !r.cp && !r.ville) ['adresse', 'cp', 'ville'].forEach(k => { r[k] = champSoc(k, a[k]); });
+  return r; };
+P.definirSociete = async champs => {
+  const v = objet(P.param('societe')), r = {};
+  Object.keys(SOC).forEach(k => { const x = champSoc(k, champs && k in champs ? champs[k] : v[k]); if (x) r[k] = x; });
+  if (r.email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(r.email)) throw erreur('Adresse e-mail invalide.', 'email');
+  if (r.telephone && !/^\+?[\d .()-]{6,}$/.test(r.telephone)) throw erreur('Numéro de téléphone invalide.', 'telephone');
+  if (r.siret) { const d = r.siret.replace(/\s/g, ''); if (!/^\d{14}$/.test(d)) throw erreur('Le SIRET compte 14 chiffres.', 'siret'); r.siret = d; }
+  if (r.site && !/^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(r.site)) throw erreur('Adresse du site invalide.', 'site');
+  if (r.cp && !/^\d{5}$/.test(r.cp)) throw erreur('Code postal sur 5 chiffres.', 'cp');
+  return ecrireParam('societe', r); };
+C.societe = () => P.societe();
+// Rachat de contrat : pénalité proposée par défaut (en % des loyers restants), null si non réglée.
+P.penaliteRachat = () => { const v = objet(P.param('rachat')).penalite_pct; return v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v); };
+P.definirPenaliteRachat = async v => { const ancien = objet(P.param('rachat')), r = { ...ancien };
+  if (vide(v)) delete r.penalite_pct;
+  else { const n = Number(String(v).replace(',', '.')); if (!Number.isFinite(n) || n < -50 || n > 100) throw erreur('Pénalité entre −50 % et 100 %.', 'penrachat'); r.penalite_pct = Math.round(n * 100) / 100; }
+  return ecrireParam('rachat', r); };
 const ecrireParam = async (cle, valeur) => {
   exigerAdmin();
   const avant = St().ligne('parametres', cle);
@@ -414,7 +477,7 @@ const contratsTel = (l, six) => `<div class="head"><div><h1>${pl(six, 'contrat')
 C.screens.contrats = { render() {
   const l = tous(), six = l.filter(x => C.mois(x.d) <= 6).length, T = trimestres(), f = D.fichier;
   if (C.tel()) return contratsTel(l, six);
-  const titre = C.estDemo() ? 'Dans ton fichier Excel' : C.isAdmin() ? "Dans les comptes de l'équipe" : 'Dans ton portefeuille';
+  const titre = C.estDemo() ? 'Dans ton fichier Excel' : C.voitEquipe() ? "Dans les comptes de l'équipe" : 'Dans ton portefeuille';
   return `<div class="head"><div><h1>${pl(six, 'contrat')} à traiter dans les 6 mois</h1><p>${l.length ? `${pl(l.length, 'contrat')} avec une date de fin connue` : 'Aucune date de fin de contrat connue pour le moment'}</p></div></div>
   <div class="grid ech"><section class="card"><div class="bandh"><h2>Fins de contrat par trimestre</h2>${jumeau('fig-trim')}</div>
       <div class="legend">${C.METIERS.map(m => `<span><i class="${C.mc(m)}"></i>${m}</span>`).join('')}</div>
@@ -469,7 +532,7 @@ C.screens.radar = { render() {
 // Filtres : recherche, métier, vigilance (signature dépassée ou proche, sans date, sans action prévue, immobiles).
 // Chaque carte montre la signature prévue et la prochaine action du compte (relance ou rendez-vous).
 // Colonne « Gagné » : les 90 derniers jours ; la liste montre aussi toutes les gagnées et les perdues (rouvrables).
-const mesOpps = () => D.opps.filter(x => C.isAdmin() || x.owner === S.as);
+const mesOpps = () => D.opps.filter(x => C.voit(x.owner));
 const proba = e => (D.etapes.find(x => x[0] === e) || [e, 0])[1];
 const ouvertesE = () => D.etapes.map(([e]) => e).filter(e => e !== 'Gagné');
 const CALME = 30, RECENT = 90;
@@ -498,7 +561,7 @@ const recente = o => o.etape === 'Gagné' && (o.j != null ? o.j >= -RECENT : o.c
 // Perdues (absentes de D.opps) : relues dans le Store, mêmes droits que les autres affaires.
 const perdues = () => St().lignes('opportunites').filter(l => l.etape === 'perdu' && !l.deleted_at).map(l => {
   const k = C.compte(String(l.compte_id)), brut = St().ligne('comptes', String(l.compte_id));
-  if (!k || !brut || !(C.isAdmin() || String(brut.owner) === String(S.as))) return null;
+  if (!k || !brut || !C.voit(brut.owner)) return null;
   return { id: String(l.id), compte: String(l.compte_id), metier: libMetier(l.metier), titre: l.titre, montant: Number(l.montant) || 0, etape: 'Perdu', owner: String(brut.owner), marge: null, _ligne: l };
 }).filter(Boolean);
 const VIGIES = [['', 'Toutes les affaires'], ['alerte', 'À reprendre en main'], ['retard', 'Signature dépassée'], ['mois', 'Signature sous 30 jours'],
@@ -586,7 +649,7 @@ const vuePipe = () => { const p = pv();
   return `<div class="seg" role="radiogroup" aria-label="Présentation">${[['colonnes', 'Colonnes', 'pipeline'], ['liste', 'Liste', 'fiche']].map(([k, lib, ic]) => `<button type="button" role="radio" aria-checked="${p.vue === k}" data-pvue="${k}">${C.icon(ic)}<span>${lib}</span></button>`).join('')}</div>`; };
 C.screens.pipeline = { render() {
   const o = mesOpps(), ouv = o.filter(x => x.etape !== 'Gagné'), avecPerdues = o.length || perdues().length;
-  const head = avecPerdues ? `<h1>Pipeline</h1><p>${pl(ouv.length, 'affaire en cours', 'affaires en cours')}${C.isAdmin() ? ", toute l'équipe" : ''}</p>`
+  const head = avecPerdues ? `<h1>Pipeline</h1><p>${pl(ouv.length, 'affaire en cours', 'affaires en cours')}${C.voitEquipe() ? ", toute l'équipe" : ''}</p>`
     : "<h1>Aucune affaire en cours</h1><p>Crée une affaire ici, depuis un compte, un appel d'offres, une fiche de prospection ou le simulateur.</p>";
   return `<div class="head"><div>${head}</div><div class="acts">${avecPerdues ? vuePipe() : ''}<button class="btn pri" id="nouvaff">${C.icon('ajout')}Nouvelle affaire</button></div></div>
   ${o.length ? kpisPipe() : ''}${avecPerdues ? `${barrePipe()}<div id="pipe-res">${resultatsPipe()}</div>` : ''}
@@ -612,17 +675,17 @@ const drawActivite = (W, H) => { const a = C.activiteDe(), l = 26, r = 6, t = 12
   return o; };
 let objTableau = true;
 C.screens.tableau = { render() {
-  const admin = C.isAdmin(), m = C.margeDe(), a = C.activiteDe(), cur = m.mois[11], M = MOIS();
-  const objOk = objTableau = objectifsDefinis(admin ? Object.keys(D.marge) : [S.as]) && m.objectif > 0, pct = objOk ? Math.round(cur / m.objectif * 100) : 0;
+  const admin = C.isAdmin(), vueEq = C.voitEquipe(), m = C.margeDe(), a = C.activiteDe(), cur = m.mois[11], M = MOIS();
+  const objOk = objTableau = objectifsDefinis(Object.keys(D.marge).filter(C.voit)) && m.objectif > 0, pct = objOk ? Math.round(cur / m.objectif * 100) : 0;
   const o = mesOpps(), cours = o.filter(x => x.etape !== 'Gagné'), enCours = cours.reduce((s, x) => s + x.montant, 0);
   const met = C.METIERS.map(x => [x, cours.filter(y => y.metier === x).reduce((s, y) => s + y.montant, 0)]), mxm = Math.max(...met.map(x => x[1]), 1), ecart = a.rdv[7] - a.rdv[6];
   // Pas d'historique du pipeline dans la base : la courbe n'est montrée qu'en démonstration.
   const kpis = [['Marge du mois', C.eur(cur), objOk ? `${pct} % de l'objectif` : admin ? 'objectif à régler dans Administration' : 'objectif non défini', m.mois.slice(0, 11), 'Marge signée par mois'],
     ['Rendez-vous', a.rdv[7], `${ecart >= 0 ? '+' : ''}${ecart} sur la semaine d'avant`, a.rdv, 'Rendez-vous par semaine'], ['Fiches remplies', a.fiches[7], 'cette semaine', a.fiches, 'Fiches par semaine'],
     ['Pipeline en cours', C.eur(enCours), pl(cours.length, 'affaire'), C.estDemo() ? [22, 26, 24, 31, 29, 33, 35, enCours / 1000] : null, 'Pipeline en fin de semaine (k€)']];
-  const equipe = D.equipe.filter(u => u.role === 'Commercial' && D.marge[u.id]), vus = admin ? equipe : equipe.filter(u => u.id === S.as);
+  const equipe = D.equipe.filter(u => u.role !== 'Directeur' && D.marge[u.id]), vus = equipe.filter(u => C.voit(u.id));
   const titre = objOk ? (pct >= 100 ? 'Objectif de marge atteint ce mois-ci' : `${pct} % de l'objectif de marge, ${C.eur(m.objectif - cur)} à signer`) : cur > 0 ? `${C.eur(cur)} de marge signée ce mois-ci` : 'Pas encore de marge signée ce mois-ci';
-  return `<div class="head"><div><h1>${titre}</h1><p>${admin ? "Toute l'équipe" : esc(C.me().nom)}, ${new Date().toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })}</p></div>${C.suivi ? `<div class="acts"><button class="btn" data-recap="${C.suivi.semaineParDefaut()}">${C.icon('send')}Récap de la semaine</button></div>` : ''}</div>
+  return `<div class="head"><div><h1>${titre}</h1><p>${C.voitTout() ? "Toute l'équipe" : vueEq ? 'Toi et les collègues que tu suis' : esc(C.me().nom)}, ${new Date().toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })}</p></div>${C.suivi ? `<div class="acts"><button class="btn" data-recap="${C.suivi.semaineParDefaut()}">${C.icon('send')}Récap de la semaine</button></div>` : ''}</div>
   <div class="grid g4 mb">${kpis.map(([l, v, s, sp, tip]) => `<div class="card kpic"><div class="kl">${l}</div><div class="kpi">${v}</div><div class="kpir"><span class="sub">${esc(s)}</span>${sp ? `<span data-tip="${tip}, 8 à 11 dernières périodes" tabindex="0">${C.spark(sp, 84, 26)}</span>` : ''}</div></div>`).join('')}</div>
   ${C.suivi ? C.suivi.carteTransfo() : ''}
   <div class="grid tb"><section class="card wide2"><div class="bandh"><h2>Marge signée, mois par mois</h2>${jumeau('fig-marge')}</div><div class="fig h260" id="fig-marge"><svg role="img" aria-label="Marge signée sur 12 mois${objOk ? " comparée à l'objectif" : ''}"></svg></div>
@@ -630,10 +693,37 @@ C.screens.tableau = { render() {
     <section class="card"><div class="bandh"><h2>Pipeline par métier</h2></div>${cours.length ? `<div class="hbars">${met.map(([x, v]) => `<div class="hb" tabindex="0" data-tip="${x} : ${C.eur(v)} en cours"><span class="met ${C.mc(x)}">${x}</span><div class="hbt"><i class="${C.mc(x)}" style="width:${v / mxm * 100}%"></i></div><b>${C.keur(v)}</b></div>`).join('')}</div>` : '<p class="empty">Aucune affaire en cours.</p>'}</section>
     <section class="card wide2"><div class="bandh"><h2>Rendez-vous et fiches, semaine par semaine</h2>${jumeau('fig-act')}</div><div class="legend"><span><i class="m1"></i>Rendez-vous</span><span><i class="m2"></i>Fiches remplies</span></div><div class="fig h220" id="fig-act"><svg role="img" aria-label="Rendez-vous et fiches remplies sur 8 semaines"></svg></div>
       ${tableau('fig-act', ['Semaine', 'Rendez-vous', 'Fiches'], a.rdv.map((v, i) => [i === 7 ? 'Cette semaine' : `Il y a ${7 - i} sem.`, v, a.fiches[i]]))}</section>
-    <section class="card"><div class="bandh"><h2>${admin ? "L'équipe ce mois-ci" : 'Toi ce mois-ci'}</h2></div>${vus.map(u => { const g = D.marge[u.id], ok = objectifsDefinis([u.id]) && g.objectif > 0, p = ok ? g.mois[11] / g.objectif : 0;
+    <section class="card"><div class="bandh"><h2>${vueEq ? "L'équipe ce mois-ci" : 'Toi ce mois-ci'}</h2></div>${vus.map(u => { const g = D.marge[u.id], ok = objectifsDefinis([u.id]) && g.objectif > 0, p = ok ? g.mois[11] / g.objectif : 0;
       return `<div class="eq"><div class="av">${esc(C.ini(u.nom))}</div><div class="t"><b>${esc(u.nom)}</b>${ok ? `<div class="bar"><i style="width:${Math.min(100, p * 100)}%"></i></div><small>${C.eur(g.mois[11])} sur ${C.eur(g.objectif)}</small>` : `<br><small>${C.eur(g.mois[11])} signés, objectif non défini</small>`}</div>${ok ? `<b class="pc">${Math.round(p * 100)} %</b>` : ''}</div>`; }).join('')
-      || `<p class="empty">${admin ? 'Aucun commercial actif pour le moment.' : 'Rien à afficher pour le moment.'}</p>`}</section></div>`;
+      || `<p class="empty">${vueEq ? 'Aucun commercial actif pour le moment.' : 'Rien à afficher pour le moment.'}</p>`}</section></div>
+  ${carteActions()}`;
 }, after() { C.fig('fig-marge', drawMarge(objTableau)); C.fig('fig-act', drawActivite); } };
+
+// Ce que fait l'équipe (qui voit au-delà de son portefeuille) : échanges notés, rendez-vous pris, relances faites,
+// affaires créées ou gagnées, sur les comptes visibles, ces 14 derniers jours. Auteur : created_by de la ligne.
+const TYPES_ACT = { appel: 'Appel', email: 'E-mail', rdv: 'Rendez-vous', visite: 'Visite', salon: 'Salon', courrier: 'Courrier', note: 'Note' };
+S.actQui = S.actQui || '';
+P.actionsEquipe = (jours = 14) => {
+  const depuis = Date.now() - jours * 864e5, fin = Date.now() + 864e5, L = t => St().lignes(t).filter(l => !l.deleted_at), r = [];
+  const ajout = (quand, qui, compte, quoi, detail) => { const q = O.lireDate(quand);
+    if (q && +q >= depuis && +q <= fin && C.compte(String(compte || ''))) r.push({ q, qui: String(qui || ''), compte: String(compte), quoi, detail: detail || '' }); };
+  L('interactions').forEach(l => ajout(l.date_interaction, l.created_by, l.compte_id, TYPES_ACT[l.type] || 'Échange', l.texte));
+  L('rdv').forEach(l => ajout(l.created_at, l.created_by, l.compte_id, 'Rendez-vous pris', `pour le ${C.fdate(O.lireDate(l.debut))}${l.objet ? ', ' + l.objet : ''}`));
+  L('relances').filter(l => l.faite && l.faite_le).forEach(l => ajout(l.faite_le, l.created_by, l.compte_id, 'Relance faite', l.motif));
+  L('opportunites').forEach(l => { ajout(l.created_at, l.created_by, l.compte_id, 'Affaire créée', `${l.titre}${+l.montant ? ', ' + C.eur(+l.montant) : ''}`);
+    if (l.etape === 'gagne') ajout(l.updated_at, l.created_by, l.compte_id, 'Affaire gagnée', l.titre); });
+  return r.sort((a, b) => b.q - a.q);
+};
+const carteActions = () => { if (!C.voitEquipe()) return '';
+  const tout = P.actionsEquipe(), ids = new Set(tout.map(x => x.qui)), qui = D.equipe.filter(u => ids.has(u.id));
+  if (S.actQui && !ids.has(S.actQui)) S.actQui = '';
+  const l = tout.filter(x => !S.actQui || x.qui === S.actQui).slice(0, 40);
+  return `<section class="card mt act-eq"><div class="bandh"><h2>Ce que fait l'équipe</h2><label><span class="sr">Personne</span><select id="act_qui"><option value="">Tout le monde</option>${qui.map(u => `<option value="${esc(u.id)}"${u.id === S.actQui ? ' selected' : ''}>${esc(u.nom)}</option>`).join('')}</select></label></div>
+    ${l.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Quand</th><th>Qui</th><th>Quoi</th><th>Compte</th></tr></thead><tbody>${l.map(x => { const k = C.compte(x.compte);
+      return `<tr><td data-l="Quand" class="nowrap">${esc(C.fdate(x.q))}</td><td data-l="Qui">${esc(C.nomUser(x.qui) || 'Ancien utilisateur')}</td><td data-l="Quoi"><b>${esc(x.quoi)}</b>${x.detail ? `<br><small class="sub">${esc(String(x.detail).slice(0, 140))}</small>` : ''}</td><td data-l="Compte"><a href="#" data-compte="${esc(k.id)}">${esc(k.nom)}</a></td></tr>`; }).join('')}</tbody></table></div>`
+      : '<p class="empty">Aucune action notée ces 14 derniers jours.</p>'}
+    <p class="foot-note">${C.icon('info')}Échanges notés, rendez-vous pris, relances faites et affaires, sur les comptes que tu vois, depuis 14 jours.</p></section>`; };
+document.addEventListener('change', e => { if (!e.target || e.target.id !== 'act_qui') return; S.actQui = e.target.value; if (C.rafraichir) C.rafraichir(); });
 
 // ---------- Administration ----------
 // Unité de D.ia : € en démonstration, $ dans l'appli (le plafond du serveur est en dollars).
@@ -693,8 +783,8 @@ C.screens.admin = { render() {
   const prods = demo ? [] : St().lignes('catalogue_produits').filter(p => p.actif !== false);
   const majCat = prods.length ? new Date(Math.max(...prods.map(p => +(O.lireDate(p.updated_at) || 0)))) : null;
   return `<div class="head"><div><h1>Administration</h1><p>Équipe, tarifs, assistant, sécurité</p></div></div>
-  <div class="grid g2 adm"><section class="card flush wide"><div class="bandh pad"><h2>Utilisateurs</h2><span class="sub">${attente ? `<span class="pill amb">${pl(attente, 'compte')} en attente</span> ` : ''}${D.equipe.length}</span></div><div class="scroll"><table class="stack"><thead><tr><th>Nom</th><th>Rôle</th><th>Secteur</th><th>Double authentification</th><th>Statut</th><th></th></tr></thead><tbody>
-    ${D.equipe.map(u => `<tr><td><b>${esc(u.nom)}</b>${u.id === S.as ? ' <span class="sub">(toi)</span>' : ''}</td><td>${esc(u.role)}</td><td>${esc(u.secteur)}</td><td>${mfa(u)}</td><td>${statut(u)}</td><td>${actionsUser(u)}</td></tr>`).join('')}</tbody></table></div>
+  <div class="grid g2 adm"><section class="card flush wide"><div class="bandh pad"><h2>Utilisateurs</h2><span class="sub">${attente ? `<span class="pill amb">${pl(attente, 'compte')} en attente</span> ` : ''}${D.equipe.length}</span></div><div class="scroll"><table class="stack"><thead><tr><th>Nom</th><th>Rôle</th><th>Voit</th><th>Secteur</th><th>Double authentification</th><th>Statut</th><th></th></tr></thead><tbody>
+    ${D.equipe.map(u => `<tr><td><b>${esc(u.nom)}</b>${u.id === S.as ? ' <span class="sub">(toi)</span>' : ''}</td><td>${esc(u.role)}</td><td data-l="Voit">${esc(P.resumeVisibilite(u._ligne))}</td><td>${esc(u.secteur)}</td><td>${mfa(u)}</td><td>${statut(u)}</td><td>${actionsUser(u)}</td></tr>`).join('')}</tbody></table></div>
     <div class="pil-pied"><label class="f">Objectif de marge par mois et par commercial<span class="unit"><input type="number" id="objdefaut" min="0" step="any" value="${obj.defaut != null ? esc(obj.defaut) : ''}" placeholder="non défini"><i>€</i></span></label>
       <p class="foot-note">${C.icon('info')}Objectif du tableau de bord ; un objectif propre à une personne se règle avec Modifier.</p></div></section>
     <section class="card"><div class="bandh"><h2>Catalogue et tarifs</h2><button class="btn sm" id="majtarifs">${C.icon('upload')}Mettre à jour</button></div>
@@ -702,8 +792,8 @@ C.screens.admin = { render() {
       <label class="f mt2">Marge visée sur le prix d'achat<span class="unit"><input type="number" id="margecible" value="${marge != null ? esc(marge) : ''}" min="0" max="200" step="any"><i>%</i></span></label>
       <p class="foot-note">${C.icon('cadenas')}Prix d'achat visibles par tous les commerciaux</p></section>
     ${carteIA()}
-    <section class="card"><div class="bandh"><h2>Documents et tournées</h2></div>
-      ${ligneLogo()}
+    ${carteSociete()}
+    <section class="card"><div class="bandh"><h2>Agence et tournées</h2></div>
       <div class="row"><div class="t"><b>Agence, point de départ</b><br><small>${esc(D.agence.adresse)}</small></div>${D.agence.lat != null ? `<span class="pill ok">${C.icon('check')}localisée</span>` : '<span class="pill amb">à régler</span>'}</div>
       <div class="pil-ac"><label class="f">Nouvelle adresse de l'agence<input type="text" id="agence_q" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="agence_lb" autocomplete="off" spellcheck="false" placeholder="Numéro, rue et ville"></label><ul class="pil-lb" id="agence_lb" role="listbox" aria-label="Adresses trouvées" hidden></ul></div>
       <label class="f mt2">Adresse de la page Tournée (Waze)<input type="text" id="pagetour" inputmode="url" spellcheck="false" value="${esc(D.pageTournee)}"></label>
@@ -949,19 +1039,41 @@ const modalJournal = () => {
     <div class="acts"><button class="btn" type="button" id="jr_plus" hidden>Plus ancien</button><button class="btn" type="button" data-close>Fermer</button></div>`, true);
   chargerJournal(true);
 };
+// Société et offres (Administration) : logos, présentation et coordonnées repris sur les offres, pénalité de rachat par défaut.
+const ligneBande = () => { const b = P.logosBande();
+  return `<div class="row logos-adm"><div class="t"><b>Logos du bandeau</b><br><small>Marques, partenaires, labels : en bas de la première page des offres (${LOGOS_MAX} au plus)</small>
+    ${b.length ? `<div class="logos-vignettes">${b.map((x, i) => `<span class="logo-vign"><img src="${x.image}" alt="${esc(x.nom || 'Logo ' + (i + 1))}"><button class="btn sm ico ghost" data-logoret="${i}" aria-label="Retirer ${esc(x.nom || 'ce logo')}">${C.icon('trash')}</button></span>`).join('')}</div>` : ''}
+    <span class="bandh-acts logo-acts">${b.length < LOGOS_MAX ? `<button class="btn sm" id="logosadd">${C.icon('import')}Ajouter</button>` : ''}</span></div><input type="file" id="logosfile" accept="image/png,image/jpeg,image/webp,image/svg+xml" multiple hidden></div>`; };
+const carteSociete = () => { const v = objet(P.param('societe')), ag = objet(P.param('agence')), pen = P.penaliteRachat(), c = (k, l, o = '') => `<label class="f">${l}<input type="text" data-soc="${k}" maxlength="${SOC[k]}" value="${val(v[k])}" ${o}></label>`;
+  const agTxt = [ag.adresse, [ag.cp, ag.ville].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+  return `<section class="card wide"><div class="bandh"><h2>Société et offres</h2><span class="sub">en tête des offres et des réponses aux marchés</span></div>
+    <div class="grid g2 soc-g"><div>${ligneLogo()}${ligneBande()}</div>
+    <div class="grid g2 soc-champs">${c('nom', 'Nom de la société', 'placeholder="Raison sociale" autocomplete="organization"')}${c('siret', 'SIRET', 'inputmode="numeric" placeholder="14 chiffres"')}
+      ${c('telephone', 'Téléphone', 'inputmode="tel" autocomplete="tel"')}${c('email', 'E-mail', 'inputmode="email" autocomplete="email" spellcheck="false"')}
+      ${c('site', 'Site internet', 'inputmode="url" spellcheck="false" placeholder="www.exemple.fr"')}${c('adresse', 'Adresse du siège', `placeholder="${esc(agTxt ? 'vide : ' + agTxt : 'Numéro et rue')}"`)}
+      ${c('cp', 'Code postal', 'inputmode="numeric" maxlength="5"')}${c('ville', 'Ville')}</div></div>
+    <label class="f mt2 soc-pres">Présentation de la société<textarea data-soc="presentation" rows="6" maxlength="${SOC.presentation}" placeholder="Par exemple : nous accompagnons les mairies et les organismes publics en téléphonie, internet et fibre, informatique et cybersécurité, copieurs et impression, maintenance et optimisation des coûts.">${val(v.presentation)}</textarea><small class="sub">Introduction des offres : métiers, atouts, agences, clients. Une ligne vide sépare deux paragraphes.</small></label>
+    <div class="soc-pied"><label class="f">Pénalité de rachat par défaut<span class="unit"><input type="number" id="penrachat" min="-50" max="100" step="any" value="${pen == null ? '' : esc(pen)}" placeholder="aucune"><i>%</i></span></label>
+      <p class="foot-note">${C.icon('info')}Proposée dans le calcul du rachat quand le contrat ne précise pas la sienne</p></div></section>`; };
 // Logo des documents remis au client (Administration).
 const ligneLogo = () => { const l = P.logo();
   return `<div class="row">${l ? `<img class="logo-apercu" src="${l}" alt="Logo actuel">` : '<span class="logo-ste big">Ta société</span>'}<div class="t"><b>Logo des documents</b><br><small>Propositions, études d'économies, réponses aux marchés</small>
     <span class="bandh-acts logo-acts">${l ? '<button class="btn sm ghost" id="logosuppr">Retirer</button>' : ''}<button class="btn sm" id="logo">${C.icon('import')}${l ? 'Changer' : 'Choisir'}</button></span></div><input type="file" id="logofile" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden></div>`; };
 const modalProfil = u => {
   const p = u._ligne || {}, soi = u.id === S.as, obj = P.objectifs(), def = P.plafondEquipe(), unite = C.estDemo() ? D.ia.unite : '$';
+  const role = P.ROLES[p.role] ? p.role : 'commercial', vis = p.visibilite || 'portefeuille', voit = new Set((p.voit || []).map(String));
+  const autres = D.equipe.filter(x => x.id !== u.id && x.statut !== 'en attente');
   C.modal(`<h2>${esc(u.nom)}</h2><p class="sub">${u.email ? esc(u.email) + ', ' : ''}${esc(u.statut)}</p>
   <form id="pf_f" class="grid mt2" data-id="${esc(u.id)}"><div class="grid g2">
-    <label class="f">Rôle<select id="pf_role" ${soi ? 'disabled' : ''}><option value="commercial" ${p.role !== 'admin' ? 'selected' : ''}>Commercial</option><option value="admin" ${p.role === 'admin' ? 'selected' : ''}>Admin</option></select></label>
+    <label class="f">Rôle<select id="pf_role" ${soi ? 'disabled' : ''}>${Object.entries(P.ROLES).map(([k, l]) => `<option value="${k}" ${k === role ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="f pf-vis" ${role === 'admin' ? 'hidden' : ''}>Voit les comptes et les actions de<select id="pf_vis">${Object.entries(P.VISIBILITES).map(([k, l]) => `<option value="${k}" ${k === vis ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <fieldset class="f pf-voit wide" id="pf_voit" ${role === 'admin' || vis !== 'choix' ? 'hidden' : ''}><legend>Collègues dont il voit les comptes</legend>
+      ${autres.length ? `<div class="chips">${autres.map(x => `<label class="chk"><input type="checkbox" name="pf_voit" value="${esc(x.id)}" ${voit.has(x.id) ? 'checked' : ''}>${esc(x.nom)}</label>`).join('')}</div>` : '<p class="sub">Aucun autre utilisateur actif pour le moment.</p>'}</fieldset>
+    <label class="chk pf-mod wide" ${role === 'admin' || vis === 'portefeuille' ? 'hidden' : ''}><input type="checkbox" id="pf_mod" ${p.modifie_visibles ? 'checked' : ''}>Peut aussi modifier et réattribuer ces comptes (sinon lecture seule)</label>
     <label class="f">Secteur<input type="text" id="pf_secteur" maxlength="60" value="${val(p.secteur)}" placeholder="Par exemple : VOS2"></label>
     <label class="f">Objectif de marge par mois<span class="unit"><input type="number" id="pf_obj" min="0" step="any" value="${val(obj[u.id])}" placeholder="${obj.defaut != null ? 'défaut : ' + nf(obj.defaut) : 'non défini'}"><i>€</i></span></label>
     <label class="f">Plafond de l'assistant par mois<span class="unit"><input type="number" id="pf_quota" min="0" step="any" value="${val(p.quota_ia_mensuel_usd)}" placeholder="${def != null ? 'défaut : ' + def.toLocaleString('fr-FR') : 'par défaut'}"><i>${unite}</i></span></label></div>
-    ${soi ? `<p class="foot-note">${C.icon('info')}Ton propre rôle se change par un autre administrateur.</p>` : `<p class="foot-note">${C.icon('cadenas')}Le rôle Admin ouvre tous les comptes, après double authentification.</p>`}
+    ${soi ? `<p class="foot-note">${C.icon('info')}Ton propre rôle se change par un autre administrateur.</p>` : `<p class="foot-note">${C.icon('cadenas')}Administrateur : tout, plus les réglages. Voir au-delà de son portefeuille, comme les droits d'administrateur, demande la double authentification : l'appli la propose à la connexion.</p>`}
     <div class="acts"><button class="btn pri" type="submit">Enregistrer</button><button class="btn" type="button" data-close>Annuler</button></div></form>`);
 };
 const modalQuestion = retour => { const Q = P.questionnaire();
@@ -1112,6 +1224,8 @@ document.addEventListener('click', e => {
   if (t.id === 'majtarifs') Promise.resolve().then(() => C.tarifs.ouvrirImport()).catch(echec);
   if (t.id === 'logo') { const i = C.$('#logofile'); if (i) i.click(); }
   if (t.id === 'logosuppr') ecrire(() => P.definirLogo(null), 'Logo retiré des documents');
+  if (t.id === 'logosadd') { const i = C.$('#logosfile'); if (i) i.click(); }
+  if (t.dataset.logoret != null) ecrire(() => P.retirerLogo(+t.dataset.logoret), 'Logo retiré du bandeau');
   if (t.id === 'addq') modalQuestion();
   if (t.id === 'editq' || t.id === 'qe_retour') modalQuestionnaire();
   if (t.id === 'qe_add') modalQuestion(true);
@@ -1152,6 +1266,8 @@ document.addEventListener('submit', e => {
     metier: v('#am_metier'), montant: v('#am_montant'), procedure: v('#am_proc'), source: v('#am_source'), url: v('#am_url') }), "Appel d'offres ajouté au radar de l'équipe", () => C.close());
   if (f.id === 'pf_f') { const role = C.$('#pf_role'), champs = { secteur: v('#pf_secteur'), quota: v('#pf_quota'), objectif: v('#pf_obj') };
     if (role && !role.disabled) champs.role = role.value;
+    if (!role || role.value !== 'admin') Object.assign(champs, { visibilite: v('#pf_vis'), voit: [...f.querySelectorAll('input[name="pf_voit"]:checked')].map(x => x.value),
+      modifie: !!(C.$('#pf_mod') || {}).checked && v('#pf_vis') !== 'portefeuille' });
     ecrire(() => P.modifierProfil(f.dataset.id, champs), `Profil de ${nomDe(f.dataset.id)} enregistré`, () => C.close()); }
   if (f.id === 'nq_f') ecrire(() => P.ajouterQuestion({ section: v('#nq_s'), libelle: v('#nq_l'), type: v('#nq_t'), options: v('#nq_o'), aide: v('#nq_a') }), 'Question ajoutée au questionnaire', () => {
     if (f.dataset.retour) modalQuestionnaire(); else C.close(); });
@@ -1163,11 +1279,24 @@ document.addEventListener('change', e => {
   const el = e.target, v = el.value;
   if (el.id === 'nq_t') { const b = C.$('#nq_ob'); if (b) b.hidden = !['ch', 'multi'].includes(v); return; }
   if (el.id === 'logofile') { const fi = el.files && el.files[0]; el.value = ''; if (fi) ecrire(() => P.preparerLogo(fi).then(P.definirLogo), 'Logo enregistré : il figure sur les documents remis au client'); return; }
-  if (['margecible', 'plafond', 'objdefaut'].includes(el.id) && el.validity && el.validity.badInput) { C.toast('Nombre illisible : corrige le champ'); return; }
+  if (el.id === 'logosfile') { const fs = [...(el.files || [])]; el.value = ''; if (!fs.length) return;
+    ecrire(() => Promise.all(fs.slice(0, LOGOS_MAX).map(fi => P.preparerLogoBande(fi).then(image => ({ image, nom: (fi.name || '').replace(/\.[a-z0-9]+$/i, '') })))).then(P.ajouterLogos), fs.length > 1 ? `${fs.length} logos ajoutés au bandeau` : 'Logo ajouté au bandeau'); return; }
+  if (el.dataset.soc) { const k = el.dataset.soc; ecrire(() => P.definirSociete({ [k]: v }), 'Société : enregistré', null, err => { if (err && err.champ === k) el.focus(); }); return; }
+  if (['margecible', 'plafond', 'objdefaut', 'penrachat'].includes(el.id) && el.validity && el.validity.badInput) { C.toast('Nombre illisible : corrige le champ'); return; }
+  if (el.id === 'penrachat') ecrire(() => P.definirPenaliteRachat(v), () => (vide(v) ? 'Pénalité de rachat par défaut retirée' : `Pénalité de rachat par défaut : ${P.penaliteRachat().toLocaleString('fr-FR')} %`), null, () => { const p = P.penaliteRachat(); el.value = p == null ? '' : p; });
   if (el.id === 'margecible') ecrire(() => P.definirMargeCible(v), () => `Marge visée : ${P.margeCible().toLocaleString('fr-FR')} %`, null, () => { const m = P.margeCible(); el.value = m == null ? '' : m; });
   if (el.id === 'plafond') { const u = C.estDemo() ? D.ia.unite : '$';
     ecrire(() => P.definirPlafondIA(v), () => (vide(v) ? "Plafond de l'assistant : valeur par défaut" : `Plafond de l'assistant : ${P.plafondEquipe().toLocaleString('fr-FR')} ${u} par mois et par personne`), null, () => { const d = P.plafondEquipe(); el.value = d == null ? '' : d; }); }
   if (el.id === 'objdefaut') ecrire(() => P.definirObjectif('defaut', v), () => (vide(v) ? 'Objectif par défaut retiré' : `Objectif par défaut : ${C.eur(P.objectifs().defaut)} de marge par mois`), null, () => { const d = P.objectifs().defaut; el.value = d == null ? '' : d; });
   if (el.id === 'pagetour') ecrire(() => P.definirPageTournee(v), vide(v) ? 'Page Tournée par défaut rétablie' : 'Adresse de la page Tournée enregistrée', null, () => { el.value = D.pageTournee; });
+});
+
+// Fenêtre d'un utilisateur : un rôle propose sa visibilité par défaut ; les champs suivent les choix.
+document.addEventListener('change', e => {
+  const t = e.target; if (!t || (t.id !== 'pf_role' && t.id !== 'pf_vis')) return;
+  const role = C.$('#pf_role'), vis = C.$('#pf_vis'), mod = C.$('#pf_mod'); if (!role || !vis) return;
+  if (t.id === 'pf_role' && role.value !== 'admin') { const d = P.visibiliteParDefaut(role.value); vis.value = d.visibilite; if (mod) mod.checked = d.modifie; }
+  const admin = role.value === 'admin', cacher = (s, oui) => { const n = C.$(s); if (n) n.hidden = oui; };
+  cacher('.pf-vis', admin); cacher('#pf_voit', admin || vis.value !== 'choix'); cacher('.pf-mod', admin || vis.value === 'portefeuille');
 });
 }

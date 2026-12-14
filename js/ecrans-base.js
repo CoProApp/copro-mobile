@@ -17,9 +17,9 @@ const feriesDe = a => { const p = paques(a); return ['1-1', '5-1', '5-8', '7-14'
 const joursOuvres = () => { const d = new Date(), fin = new Date(d.getFullYear(), d.getMonth() + 1, 0), feries = feriesDe(d.getFullYear()); let n = 0;
   for (let x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1); x <= fin; x.setDate(x.getDate() + 1)) { const w = x.getDay(); if (w > 0 && w < 6 && !feries.includes(`${x.getMonth() + 1}-${x.getDate()}`)) n++; } return n; };
 // Marge et activité : les siennes pour un commercial, celles de l'équipe pour l'admin.
-C.margeDe = () => { const ids = C.isAdmin() ? Object.keys(D.marge) : [S.as], l = ids.map(id => D.marge[id]).filter(Boolean);
+C.margeDe = () => { const ids = Object.keys(D.marge).filter(C.voit), l = ids.map(id => D.marge[id]).filter(Boolean);
   return { objectif: l.reduce((s, m) => s + m.objectif, 0), mois: l[0] ? l[0].mois.map((_, i) => l.reduce((s, m) => s + m.mois[i], 0)) : new Array(12).fill(0) }; };
-C.activiteDe = () => { const ids = C.isAdmin() ? Object.keys(D.activite) : [S.as], l = ids.map(id => D.activite[id]).filter(Boolean), som = k => l[0] ? l[0][k].map((_, i) => l.reduce((s, a) => s + a[k][i], 0)) : new Array(8).fill(0);
+C.activiteDe = () => { const ids = Object.keys(D.activite).filter(C.voit), l = ids.map(id => D.activite[id]).filter(Boolean), som = k => l[0] ? l[0][k].map((_, i) => l.reduce((s, a) => s + a[k][i], 0)) : new Array(8).fill(0);
   return { rdv: som('rdv'), fiches: som('fiches'), km: som('km') }; };
 
 // ---------- Enregistrements ----------
@@ -32,7 +32,7 @@ const CP = /^[0-9][0-9AB][0-9]{3}$/, SIRET = /^[0-9]{14}$/, EMAIL = /^[^\s@]+@[^
 const erreur = (message, champ) => Object.assign(new Error(message), { champ });
 const enLigne = () => !S.offline && C.etat().enLigne !== false && navigator.onLine !== false;
 // Droits (règles RLS) : le commercial modifie ses comptes, l'administrateur (double authentification validée) tous.
-const peutModifier = c => !!c && (C.isAdmin() || c.owner === S.as);
+const peutModifier = c => !!c && C.peutModifierOwner(c.owner);
 T.peutModifier = peutModifier;
 T.feries = feriesDe;
 // Message après une écriture ; hors connexion, elle part au retour du réseau.
@@ -98,11 +98,11 @@ T.localiser = async id => {
 
 // Doublons sur ce poste : même SIRET, ou même nom simplifié dans le même code postal (ou sans code postal connu).
 T.doublonsLocaux = l => {
-  const n = T.normNom(l.nom), admin = C.isAdmin();
+  const n = T.normNom(l.nom), voit = C.voit;
   if (!n && !l.siret) return [];
   return St().lignes('comptes').filter(x => (l.siret && x.siret === l.siret) || (n && T.normNom(x.nom) === n && (!l.code_postal || !x.code_postal || x.code_postal === l.code_postal)))
     .slice(0, 5).map(x => { const aMoi = String(x.owner || '') === String(S.as || '');
-      return { compte_id: aMoi || admin ? String(x.id) : null, nom: x.nom, ville: x.ville || '', est_a_moi: aMoi, suivi_par: C.nomUser(x.owner) || 'un collègue', siret: !!(l.siret && x.siret === l.siret) }; });
+      return { compte_id: aMoi || voit(x.owner) ? String(x.id) : null, nom: x.nom, ville: x.ville || '', est_a_moi: aMoi, suivi_par: C.nomUser(x.owner) || 'un collègue', siret: !!(l.siret && x.siret === l.siret) }; });
 };
 const rpcDoublon = args => Promise.race([window.Supa.rpc('chercher_doublon_compte', { p_siret: null, p_nom: null, p_code_postal: null, ...args }),
   new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('Serveur trop lent'), { statut: 0 })), 8000))]);
@@ -164,7 +164,7 @@ const PERIODES = ['mois', 'trimestre', 'semestre', 'annee'];
 const long = (v, max) => (vide(v) ? null : String(v).trim().slice(0, max));
 const leCompte = id => {
   const c = vide(id) ? null : St().ligne('comptes', id); if (!c || c.deleted_at) throw erreur('Compte introuvable.');
-  if (!C.isAdmin() && String(c.owner || '') !== String(S.as || '')) throw erreur("Ce compte n'est pas dans ton portefeuille.");
+  if (!C.peutModifierOwner(c.owner)) throw erreur(C.voit(c.owner) ? 'Tu peux consulter ce compte, pas le modifier : demande à ton administrateur.' : "Ce compte n'est pas dans ton portefeuille.");
   return c;
 };
 const leContact = (compteId, id) => {
@@ -248,12 +248,13 @@ T.enregistrerContrat = async (compteId, f, id) => {
 };
 T.supprimerContrat = id => St().supprimer('contrats', String(id));
 
-// Réattribution : administrateur avec la double authentification validée (aal2), vers un utilisateur actif.
+// Réattribution, vers un utilisateur actif : administrateur, ou personne qui peut modifier les comptes de l'ancien et
+// du nouveau suivi (visibilité réglée dans Administration), double authentification validée (aal2).
 T.reattribuer = async (id, owner) => {
-  const e = St().etat();
-  if (!e.admin || e.aal !== 'aal2') throw erreur('Seul un administrateur (double authentification validée) peut réattribuer un compte.');
+  const e = St().etat(), c0 = St().ligne('comptes', id), mod = o => e.modifTout || (e.ownersModif || []).includes(String(o || ''));
+  if (!c0) throw erreur('Compte introuvable.');
+  if (e.aal !== 'aal2' || !mod(c0.owner) || !mod(owner)) throw erreur('Réattribution réservée à un administrateur, ou à qui peut modifier les comptes des deux personnes (double authentification validée).');
   if (!D.equipe.some(u => u.id === String(owner) && u.statut === 'actif')) throw erreur('Cet utilisateur n\'est pas actif.');
-  if (!St().ligne('comptes', id)) throw erreur('Compte introuvable.');
   return St().enregistrer('comptes', { id: String(id), owner: String(owner) });
 };
 
@@ -319,12 +320,12 @@ const objectifConnu = () => {
   if (C.estDemo()) return true;
   const l = St().ligne('parametres', 'objectifs'), o = l && !l.deleted_at && l.valeur && typeof l.valeur === 'object' ? l.valeur : null;
   if (!o) return false;
-  const ids = C.isAdmin() ? Object.keys(D.marge) : [S.as];
+  const ids = Object.keys(D.marge).filter(C.voit);
   return o.defaut != null || (ids.length > 0 && ids.every(id => o[id] != null));
 };
 const objectif = () => {
   const m = C.margeDe(), cur = m.mois[11], obj = m.objectif, reste = obj - cur, passe = m.mois.slice(0, 11), moy = passe.reduce((s, x) => s + x, 0) / passe.length;
-  const titre = `<div class="bandh"><h2>Marge de ${new Date().toLocaleDateString('fr-FR', { month: 'long' })}</h2>${C.isAdmin() ? '<span class="sub">équipe</span>' : ''}</div>`;
+  const titre = `<div class="bandh"><h2>Marge de ${new Date().toLocaleDateString('fr-FR', { month: 'long' })}</h2>${C.voitEquipe() ? '<span class="sub">équipe</span>' : ''}</div>`;
   const trend = passe.some(x => x) ? `<div class="trend" data-tip="Marge signée chaque mois, de ${C.rel({ m: -11 }).toLocaleDateString('fr-FR', { month: 'long' })} à ${C.rel({ m: -1 }).toLocaleDateString('fr-FR', { month: 'long' })}">${C.spark(passe, 120, 30)}<span><b>${C.keur(moy)}</b> par mois en moyenne sur 11 mois</span></div>` : '';
   if (!objectifConnu()) return `${titre}<div class="obj"><div><div class="kpi">${C.eur(cur)}</div><div class="kl">signés ce mois-ci (affaires gagnées)</div><div class="obj-r">Pas encore d'objectif : l'administrateur le fixe pour l'équipe.</div></div></div>${trend}`;
   return `${titre}<div class="obj"><div class="ringw">${C.ring(cur, obj, 124, 13)}<b>${obj ? Math.round(cur / obj * 100) : 0}<small>%</small></b></div>
@@ -444,7 +445,7 @@ C.screens.accueil = { render() {
   if (!C.estDemo() && !D.comptes.length) return premiereEtape();
   C.attenteDonnees = false;
   T.noterFocus('accueil');
-  const mes = C.mesComptes(), rel = D.relances.filter(r => mes.some(c => c.id === r.compte)), retard = rel.filter(r => (r.quand.j || 0) < 0).length;
+  const mes = C.mesPropres(), rel = D.relances.filter(r => mes.some(c => c.id === r.compte)), retard = rel.filter(r => (r.quand.j || 0) < 0).length;
   if (C.tel()) return accueilTel(mes, rel, retard);
   return `<div class="head" data-ecran="accueil"><div><h1>${cap(C.fjour(new Date()))}</h1><p>${resumeJour()}${retard ? `, ${retard} relance${retard > 1 ? 's' : ''} en retard` : ''}</p></div>
     <div class="acts"><button class="btn" data-go="tournee">${C.icon('tournee')}Tournée de demain</button><button class="btn pri" data-go="fiche">${C.icon('ajout')}Nouvelle fiche</button></div></div>
@@ -469,11 +470,17 @@ const couverture = c => `<span class="cov" role="img" aria-label="${C.METIERS.ma
 const FILTRES = ['Tous', 'Prospects', 'Clients', 'Secteur public', 'Entreprises', 'Échéance < 12 mois'];
 // « Prospects » comprend les suspects (comptes pas encore qualifiés).
 const garde = (c, f) => f === 'Tous' || (f === 'Prospects' && c.statut !== 'Client') || (f === 'Clients' && c.statut === 'Client') || (f === 'Entreprises' && c.type === 'Entreprise') || (f === 'Secteur public' && c.type !== 'Entreprise' && c.type !== 'Association') || (f === 'Échéance < 12 mois' && C.echeance(c) && C.mois(C.echeance(c).d) <= 12);
-// Réattribution (administrateur) : utilisateurs actifs ; le suivi actuel reste affiché s'il n'en fait plus partie.
-const choixSuivi = c => { const l = D.equipe.filter(u => u.statut === 'actif'), connu = l.some(u => u.id === c.owner);
+// Réattribution : utilisateurs actifs dont on peut modifier les comptes ; le suivi actuel reste affiché s'il n'en fait plus partie.
+// Qui voit l'équipe filtre le portefeuille par personne (seulement les personnes dont il voit des comptes).
+const filtreSuivi = () => { if (!C.voitEquipe()) return '';
+  const ids = new Set(C.mesComptes().map(c => String(c.owner || ''))), l = D.equipe.filter(u => ids.has(u.id));
+  if (S.suiviPar && !ids.has(S.suiviPar)) S.suiviPar = '';
+  return `<label><span class="sr">Suivi par</span><select id="f_suivi"><option value="">Toute l'équipe</option>${l.map(u => `<option value="${esc(u.id)}"${u.id === S.suiviPar ? ' selected' : ''}>${esc(u.nom)}${u.id === S.as ? ' (moi)' : ''}</option>`).join('')}</select></label>`; };
+const peutReattribuer = c => { const e = C.etat(); return !!(e.modifTout || ((e.ownersModif || []).length > 1 && e.ownersModif.includes(String(c.owner || '')))); };
+const choixSuivi = c => { const e = C.etat(), l = D.equipe.filter(u => u.statut === 'actif' && (e.modifTout || (e.ownersModif || []).includes(u.id))), connu = l.some(u => u.id === c.owner);
   return `${connu ? '' : `<option value="" selected disabled>${c.owner ? esc(C.nomUser(c.owner) || 'Ancien utilisateur') + ' (inactif)' : 'Non attribué'}</option>`}${l.map(u => `<option value="${esc(u.id)}" ${u.id === c.owner ? 'selected' : ''}>${esc(u.nom)}${u.role === 'Admin' ? ' (admin)' : ''}</option>`).join('')}`; };
 // Filtres en plus des pastilles : ville, et suivi (dernier contact, prochaine étape) quand le module de suivi est là.
-S.sel = S.sel || new Set(); S.ville = S.ville || ''; S.dernier = S.dernier || ''; S.tri = S.tri || null;
+S.sel = S.sel || new Set(); S.ville = S.ville || ''; S.suiviPar = S.suiviPar || ''; S.dernier = S.dernier || ''; S.tri = S.tri || null;
 const DERNIER = [['', 'Tous les suivis'], ['30', 'Sans contact depuis 1 mois'], ['90', 'Sans contact depuis 3 mois'], ['jamais', 'Jamais contactés'], ['sans', 'Sans prochaine étape'], ['retard', 'Relance en retard']];
 const DOUBLONS = 'Doublons possibles';
 const dernierOk = c => {
@@ -487,7 +494,7 @@ const dernierOk = c => {
 const doublonsIds = () => (C.suivi ? new Set(C.suivi.doublonsPossibles().flatMap(p => [p.a.id, p.b.id])) : new Set());
 const visibles = () => {
   const q = S.q.trim().toLowerCase(), dbl = S.filtre === DOUBLONS ? doublonsIds() : null;
-  return C.mesComptes().filter(c => (dbl ? dbl.has(c.id) : garde(c, S.filtre))).filter(c => !S.ville || c.ville === S.ville).filter(dernierOk)
+  return C.mesComptes().filter(c => (dbl ? dbl.has(c.id) : garde(c, S.filtre))).filter(c => !S.ville || c.ville === S.ville).filter(c => !S.suiviPar || String(c.owner || '') === S.suiviPar).filter(dernierOk)
     .filter(c => !q || [c.nom, c.ville, c.type, ...c.contacts.map(k => k.nom)].join(' ').toLowerCase().includes(q));
 };
 // Tri par colonne (clic sur l'en-tête, deuxième clic : sens inverse) ; sans tri choisi, l'ordre du portefeuille.
@@ -524,10 +531,10 @@ C.renderList = () => {
     majSelection(); return;
   }
   if (C.tel()) { el.innerHTML = l.length ? `<div class="pf-tel">${l.map(carteCompteTel).join('')}</div>` : q ? `<p class="empty pad">Aucun compte ne correspond à « ${esc(S.q)} ». <a href="#" id="raz">Effacer la recherche</a></p>` : `<p class="empty pad">${C.mesComptes().length ? 'Aucun compte dans ce filtre.' : 'Aucun compte pour le moment.'}</p>`; C.$('#nb').textContent = l.length + ' compte' + (l.length > 1 ? 's' : ''); return; }
-  el.innerHTML = l.length ? `<div class="scroll"><table class="stack pf"><thead><tr><th class="selc"><label class="sel"><input type="checkbox" id="sel_tout" aria-label="Tout sélectionner"></label></th>${entete('nom', 'Compte')}${entete('ville', 'Ville')}<th><span class="covh" role="img" aria-label="Métiers : copieurs, téléphonie, internet, informatique">${C.METIERS.map(m => `<i data-tip="${m}">${m.slice(0, 3)}</i>`).join('')}</span></th>${entete('echeance', 'Prochaine échéance')}${suivi ? entete('contact', 'Dernier contact') : ''}${entete('statut', 'Statut')}${C.isAdmin() ? '<th>Suivi par</th>' : ''}</tr></thead><tbody>
+  el.innerHTML = l.length ? `<div class="scroll"><table class="stack pf"><thead><tr><th class="selc"><label class="sel"><input type="checkbox" id="sel_tout" aria-label="Tout sélectionner"></label></th>${entete('nom', 'Compte')}${entete('ville', 'Ville')}<th><span class="covh" role="img" aria-label="Métiers : copieurs, téléphonie, internet, informatique">${C.METIERS.map(m => `<i data-tip="${m}">${m.slice(0, 3)}</i>`).join('')}</span></th>${entete('echeance', 'Prochaine échéance')}${suivi ? entete('contact', 'Dernier contact') : ''}${entete('statut', 'Statut')}${C.voitEquipe() ? '<th>Suivi par</th>' : ''}</tr></thead><tbody>
     ${l.map(c => { const e = C.echeance(c), pris = S.sel.has(c.id); return `<tr class="click${pris ? ' choisi' : ''}" data-compte="${esc(c.id)}"><td class="selc"><label class="sel"><input type="checkbox" data-sel="${esc(c.id)}"${pris ? ' checked' : ''} aria-label="Sélectionner ${esc(c.nom)}"></label></td><td><b>${esc(c.nom)}</b>${c.npc ? ' <span class="pill red" data-tip="Opposition à la prospection">ne pas démarcher</span>' : ''}<br><small class="sub">${esc(c.type)}, ${esc(c.taille)}</small></td><td data-l="Ville">${esc(c.ville)}</td><td data-l="Métiers">${couverture(c)}</td>
       <td data-l="Échéance">${e ? `<span class="nowrap">${esc(e.type)} ${C.pillMois(e.d)}</span>` : '<span class="sub">inconnue</span>'}</td>${suivi ? `<td data-l="Dernier contact">${dernierCell(c)}</td>` : ''}<td data-l="Statut"><span class="pill ${c.statut === 'Client' ? 'ok' : ''}">${esc(c.statut)}</span></td>
-      ${C.isAdmin() ? `<td data-l="Suivi par"><select class="reatt" data-id="${esc(c.id)}" aria-label="Réattribuer ${esc(c.nom)}">${choixSuivi(c)}</select></td>` : ''}</tr>`; }).join('')}
+      ${!C.voitEquipe() ? '' : peutReattribuer(c) ? `<td data-l="Suivi par"><select class="reatt" data-id="${esc(c.id)}" aria-label="Réattribuer ${esc(c.nom)}">${choixSuivi(c)}</select></td>` : `<td data-l="Suivi par">${esc(C.nomUser(c.owner) || 'personne')}</td>`}</tr>`; }).join('')}
     </tbody></table></div>` : q ? `<p class="empty pad">Aucun compte ne correspond à « ${esc(S.q)} ». <a href="#" id="raz">Effacer la recherche</a></p>`
     : `<p class="empty pad">${C.mesComptes().length ? 'Aucun compte dans ce filtre.' : 'Aucun compte pour le moment : importe ton fichier Excel ou crée ton premier compte.'}</p>`;
   C.$('#nb').textContent = l.length + ' compte' + (l.length > 1 ? 's' : '');
@@ -562,12 +569,12 @@ const barresCouverture = () => { const mes = C.mesComptes(), n = mes.length;
 C.screens.portefeuille = { render() {
   T.noterFocus('portefeuille');
   const autres = D.comptes.length - C.mesComptes().length, tel = C.tel();
-  return `<div class="head" data-ecran="portefeuille"><div><h1>${C.isAdmin() ? "Portefeuille de l'équipe" : 'Mon portefeuille'}</h1><p><span id="nb"></span>, secteur ${esc(C.me().secteur)}${!C.isAdmin() && autres ? `, <span data-tip="${autres} compte(s) du fichier sont suivis par un collègue. Co'Pro te prévient si tu en crées un en double." tabindex="0">${autres} chez un collègue</span>` : ''}</p></div>
+  return `<div class="head" data-ecran="portefeuille"><div><h1>${C.voitEquipe() ? "Portefeuille de l'équipe" : 'Mon portefeuille'}</h1><p><span id="nb"></span>, secteur ${esc(C.me().secteur)}${!C.voitTout() && autres ? `, <span data-tip="${autres} compte(s) du fichier sont suivis par un collègue. Co'Pro te prévient si tu en crées un en double." tabindex="0">${autres} chez un collègue</span>` : ''}</p></div>
     <div class="acts">${tel ? '' : `<button class="btn" data-go="import">${C.icon('import')}Importer un Excel</button>${C.suivi && C.mesComptes().length ? `<button class="btn" id="exporter">${C.icon('upload')}Exporter (Excel)</button>` : ''}`}<button class="btn pri" id="nouveau">${C.icon('ajout')}Nouveau compte</button></div></div>
   ${tel && C.mesComptes().length ? `<label class="pf-q"><span class="sr">Chercher un compte</span>${C.icon('search')}<input type="search" id="pf_q" placeholder="Nom, ville, interlocuteur" value="${esc(S.q)}" autocomplete="off" enterkeyhint="search"></label>` : ''}
   ${C.mesComptes().length && !tel ? `<section class="card mb"><div class="bandh"><h2>Où tu en es, métier par métier</h2><div class="legend">${['nous', 'conc', 'inc'].map(k => `<span><i class="cv ${k}"></i>${ETATS[k]}</span>`).join('')}</div></div><div class="cvbs">${barresCouverture()}</div></section>` : ''}
   <div class="pf-filtres"><div class="chips filters">${filtres().map(([f, l]) => `<button class="chip" data-f="${f}" aria-pressed="${f === S.filtre}">${esc(l)}</button>`).join('')}</div>
-    ${C.mesComptes().length ? `<div class="pf-sel"><label><span class="sr">Ville</span><select id="f_ville"><option value="">Toutes les villes</option>${villes().map(v => `<option${v === S.ville ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
+    ${C.mesComptes().length ? `<div class="pf-sel">${filtreSuivi()}<label><span class="sr">Ville</span><select id="f_ville"><option value="">Toutes les villes</option>${villes().map(v => `<option${v === S.ville ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
     ${C.suivi ? `<label><span class="sr">Suivi</span><select id="f_contact">${DERNIER.map(([v, x]) => `<option value="${v}"${v === S.dernier ? ' selected' : ''}>${x}</option>`).join('')}</select></label>` : ''}</div>` : ''}</div>
   <div class="selbar" id="selbar" role="region" aria-label="Comptes sélectionnés" hidden></div>
   <div class="card flush" id="liste"></div>`;
@@ -737,7 +744,7 @@ C.screens.compte = { render() {
   const c = C.compte(S.compte), opps = D.opps.filter(o => o.compte === c.id), mk = D.marches.filter(m => m.lie === c.id), edit = peutModifier(c), og = ongletDe(c);
   const ct = c.contrats.filter(k => k.fin).map(k => ({ c, k, d: C.rel(k.fin) })).sort((a, b) => a.d - b.d);
   return `<div class="head${C.suivi ? ' cpt-hero' : ''}" data-ecran="compte"><div class="hero-id">${C.suivi ? `<span class="hero-av" aria-hidden="true">${esc(C.ini(c.nom))}</span>` : ''}<div><p class="crumb"><a href="#portefeuille">Portefeuille</a> › ${esc(c.type)}</p><h1>${esc(c.nom)}</h1>
-    <p class="meta">${couverture(c)}<span>${esc(c.taille)}${c.ville ? ', ' + esc(c.ville) : ''}</span><span class="pill ${c.statut === 'Client' ? 'ok' : ''}">${esc(c.statut)}</span>${c.npc ? '<span class="pill red">Ne pas démarcher</span>' : ''}${C.isAdmin() ? `<span class="sub">suivi par ${esc(C.nomUser(c.owner) || 'personne')}</span>` : ''}</p></div></div>
+    <p class="meta">${couverture(c)}<span>${esc(c.taille)}${c.ville ? ', ' + esc(c.ville) : ''}</span><span class="pill ${c.statut === 'Client' ? 'ok' : ''}">${esc(c.statut)}</span>${c.npc ? '<span class="pill red">Ne pas démarcher</span>' : ''}${C.voitEquipe() ? `<span class="sub">suivi par ${esc(C.nomUser(c.owner) || 'personne')}</span>` : ''}</p></div></div>
     ${C.tel() ? tuilesCompte(c, edit) : `<div class="acts"><a class="btn" href="${esc(C.waze(c))}" target="_blank" rel="noopener">${C.icon('nav')}Waze</a><button class="btn" id="totour">${C.icon('tournee')}Tournée</button><button class="btn" id="tosim">${C.icon('simulateur')}Simuler</button><button class="btn pri" id="tofiche">${C.icon('fiche')}Remplir une fiche</button></div>`}
     ${C.suivi ? puces(c, edit) : ''}</div>
   ${c.npc ? `<div class="alerte bad mb" role="note">${C.icon('alerte')}<div><b>La structure s'oppose à la prospection${c.npcMotif ? ' : ' + esc(c.npcMotif) : ''}.</b> Pas d'appel, d'e-mail ni de visite commerciale ; tu peux répondre à ses demandes.</div></div>` : ''}
@@ -1126,6 +1133,7 @@ document.addEventListener('change', e => {
   if (t.dataset && t.dataset.sel) { if (t.checked) S.sel.add(t.dataset.sel); else S.sel.delete(t.dataset.sel); const tr = t.closest('tr'); if (tr) tr.classList.toggle('choisi', t.checked); majSelection(); }
   if (t.id === 'sel_tout') { visibles().forEach(c => { if (t.checked) S.sel.add(c.id); else S.sel.delete(c.id); }); C.renderList(); const x = C.$('#sel_tout'); if (x) x.focus(); }
   if (t.id === 'f_ville') { S.ville = t.value; C.renderList(); }
+  if (t.id === 'f_suivi') { S.suiviPar = t.value; C.renderList(); }
   if (t.id === 'f_contact') { S.dernier = t.value; C.renderList(); }
   if (t.id === 'sel_statut' && t.value) {
     const statut = t.value, ids = [...S.sel]; t.disabled = true;

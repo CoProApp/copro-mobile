@@ -26,7 +26,9 @@ const duree = m => { m = Math.round(m); return m < 60 ? `${m} min` : `${Math.flo
 const hhmm = m => { m = Math.min(Math.round(m), 23 * 60 + 59); return String(Math.floor(m / 60)).padStart(2, '0') + String(m % 60).padStart(2, '0'); };
 const km = (a, b) => window.Vue.distance(a, b);
 // Droits (règles RLS) : un compte se modifie par son commercial ou par l'administrateur.
-const peutModifier = c => !!c && (C.isAdmin() || String(c.owner || '') === String(S.as || ''));
+const peutModifier = c => !!c && C.peutModifierOwner(c.owner);
+// Comptes proposés : ils changent avec la visibilité (administrateur, équipe, collègues choisis).
+const porteeVue = () => (C.voitTout() ? '*' : (C.etat().owners || []).join(','));
 
 // ---------- État de l'écran ----------
 // S.tourPour : jour affiché (demain par défaut) pour l'utilisateur connecté. S.tourOpti : jours à l'ordre optimisé.
@@ -431,8 +433,8 @@ const fiche = p => { const c = p.compte;
 // Fiches des comptes, refaites quand D est reconstruit (saisie fluide avec un gros portefeuille).
 let fiches = { src: null };
 const fichesComptes = () => {
-  if (fiches.src !== D.comptes || fiches.as !== S.as || fiches.admin !== C.isAdmin())
-    fiches = { src: D.comptes, as: S.as, admin: C.isAdmin(), liste: C.mesComptes().map(c => fiche(lieuCompte(c))).sort((a, b) => a.nom.localeCompare(b.nom, 'fr')) };
+  if (fiches.src !== D.comptes || fiches.as !== S.as || fiches.admin !== porteeVue())
+    fiches = { src: D.comptes, as: S.as, admin: porteeVue(), liste: C.mesComptes().map(c => fiche(lieuCompte(c))).sort((a, b) => a.nom.localeCompare(b.nom, 'fr')) };
   return fiches.liste;
 };
 const score = (f, toks) => { let s = 0, contact = null, parAdr = false;
@@ -457,7 +459,7 @@ const surligne = (txt, toks) => !toks.length ? esc(txt) : String(txt).split(/([\
 const chercheur = window.Adresses ? window.Adresses.chercheur(250, { limite: 5 }) : null;
 const resultatsBan = new Map();
 const banConnu = q => { const x = resultatsBan.get(norm(q)); return x && Date.now() - x.t < (x.r.length ? 300000 : 20000) ? x.r : null; };
-const titreComptes = () => (C.isAdmin() ? 'Comptes' : 'Tes comptes');
+const titreComptes = () => (C.voitEquipe() ? 'Comptes' : 'Tes comptes');
 // tour-add : un arrêt. tour-dep, tour-arr : départ et arrivée. tour-dom, tour-fix : une adresse seulement (domicile, correction).
 const options = (cle, q) => {
   const toks = norm(q).split(' ').filter(Boolean), libre = cle === 'tour-dom' || cle === 'tour-fix', ext = cle === 'tour-dep' || cle === 'tour-arr', ajout = cle === 'tour-add';

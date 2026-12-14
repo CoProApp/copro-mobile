@@ -322,7 +322,7 @@ U.carteTransfo = () => {
     <ol class="entonnoir">${etapes.map(([l, n, s], i) => `<li class="et"><span class="kl">${l}</span><b class="kpi">${n.toLocaleString('fr-FR')}</b><small class="sub">${esc(s)}</small></li>${i < 3 ? `<li class="tx" aria-label="${esc(pas[i][1])}"><b>${pct(pas[i][0])}</b><small>${esc(pas[i][1])}</small></li>` : ''}`).join('')}</ol>
     <div class="scroll"><table class="tbl-transfo"><caption class="sr">Détail mois par mois</caption><thead><tr><th>Mois</th><th class="num">Appels</th><th class="num">Décrochés</th><th class="num">RDV</th><th class="num">Affaires</th><th class="num">Signées</th><th class="num">Marge signée</th></tr></thead>
       <tbody>${t.mois.map((d, i) => `<tr><td>${esc(nomMois(d))}${i === nb - 1 ? ' <small class="sub">(en cours)</small>' : ''}</td><td class="num">${t.v.appels[i]}</td><td class="num">${t.v.decroches[i]}</td><td class="num">${t.v.rdv[i]}</td><td class="num">${t.v.affaires[i]}</td><td class="num">${t.v.signees[i]}</td><td class="num">${C.eur(t.v.marge[i])}</td></tr>`).reverse().join('')}</tbody></table></div>
-    <p class="foot-note">${C.icon('info')}Appels notés (phoning ou « Noter »), rendez-vous du mois hors annulés, affaires créées, affaires gagnées à leur date de signature. ${C.isAdmin() ? "Toute l'équipe." : 'Tes comptes.'}</p></section>`;
+    <p class="foot-note">${C.icon('info')}Appels notés (phoning ou « Noter »), rendez-vous du mois hors annulés, affaires créées, affaires gagnées à leur date de signature. ${C.voitEquipe() ? "Les comptes que tu vois dans l'équipe." : 'Tes comptes.'}</p></section>`;
 };
 
 // ---------- Récap de la semaine ----------
@@ -346,7 +346,7 @@ U.recap = (decalage = 0) => {
   const derniere = new Date(fin.getTime() - JOUR);
   const m = C.margeDe ? C.margeDe() : { objectif: 0, mois: [0] };
   return {
-    decalage, debut: l0, fin: derniere, numero: semaineISO(l0), qui: C.me().nom, equipe: C.isAdmin(),
+    decalage, debut: l0, fin: derniere, numero: semaineISO(l0), qui: C.me().nom, equipe: C.voitEquipe(),
     appels: appels.length, decroches: appels.filter(l => !NON_DECROCHES.includes(l.resultat)).length,
     rdvPris: rdv.filter(r => dans(r.created_at) && r.statut !== 'annule').length,
     rdvFaits: rdv.filter(r => dans(r.debut) && (r.statut === 'fait' || (r.statut === 'prevu' && temps(r.debut) < maint))).length,
@@ -430,7 +430,7 @@ U.rappelsDus = (maint = new Date(), deja = {}) => {
     if (fin < t0 && t0 - fin < 2 * 3600000 && !vu.ids.includes('cr:' + r.id)) sortie.push({ id: 'cr:' + r.id, titre: 'Compte rendu à faire', texte: `${c.nom} : ${r.objet || 'Rendez-vous'}. Note ce qui s'est dit tant que c'est frais.` });
   });
   if (!vu.resume && maint.getHours() * 60 + maint.getMinutes() >= 510) {
-    const rel = D.relances.filter(r => ids.has(r.compte) && (r.quand.j || 0) <= 0), retard = rel.filter(r => (r.quand.j || 0) < 0).length;
+    const miens = new Set(C.mesPropres().map(c => c.id)), rel = D.relances.filter(r => miens.has(r.compte) && (r.quand.j || 0) <= 0), retard = rel.filter(r => (r.quand.j || 0) < 0).length;
     if (rel.length) sortie.push({ id: 'resume', titre: `${pl(rel.length, 'relance')} aujourd'hui`, texte: `${retard ? `dont ${retard} en retard. ` : ''}${rel.slice(0, 3).map(r => r.x).join(' ; ')}` });
     else sortie.push({ id: 'resume', muet: true });
   }
@@ -666,10 +666,10 @@ U.feuillesExport = (ids = null) => {
   const de = t => St().lignes(t).filter(l => set.has(String(l.compte_id)));
   const n = v => (v == null || v === '' ? '' : Number(v));
   return [
-    ['Comptes', [['Nom', 'Type', 'Statut', 'Adresse', 'Code postal', 'Ville', 'Téléphone', 'E-mail', 'Site web', 'SIRET', 'Habitants', 'Effectif', 'Dernier contact', 'Prochaine étape', 'Ne pas démarcher', ...(C.isAdmin() ? ['Suivi par'] : [])],
+    ['Comptes', [['Nom', 'Type', 'Statut', 'Adresse', 'Code postal', 'Ville', 'Téléphone', 'E-mail', 'Site web', 'SIRET', 'Habitants', 'Effectif', 'Dernier contact', 'Prochaine étape', 'Ne pas démarcher', ...(C.voitEquipe() ? ['Suivi par'] : [])],
       ...comptes.map(c => { const l = c._ligne || {}, d = U.dernierContact(c.id), p = U.prochaineEtape(c.id);
         return [c.nom, c.type, c.statut, l.adresse || '', l.code_postal || '', l.ville || '', l.telephone || '', l.email || '', l.site_web || '', l.siret || '', n(l.population), l.effectif || '',
-          d ? C.fdate(d.d) : '', p ? `${C.fdate(p.d)} : ${p.x}` : '', c.npc ? 'oui' : '', ...(C.isAdmin() ? [C.nomUser(c.owner)] : [])]; })]],
+          d ? C.fdate(d.d) : '', p ? `${C.fdate(p.d)} : ${p.x}` : '', c.npc ? 'oui' : '', ...(C.voitEquipe() ? [C.nomUser(c.owner)] : [])]; })]],
     ['Contacts', [['Compte', 'Civilité', 'Prénom', 'Nom', 'Fonction', 'Téléphone', 'Mobile', 'E-mail', 'Principal', 'Ne pas démarcher'],
       ...de('contacts').map(k => [nom(k.compte_id), k.civilite || '', k.prenom || '', k.nom || '', k.fonction || '', k.telephone || '', k.mobile || '', k.email || '', k.principal ? 'oui' : '', k.ne_pas_contacter ? 'oui' : ''])]],
     ['Contrats', [['Compte', 'Métier', 'Prestataire', 'Détail', 'Début', 'Fin', 'Durée (mois)', 'Loyer', 'Périodicité'],

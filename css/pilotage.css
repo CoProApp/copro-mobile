@@ -8,7 +8,7 @@
 
 /* Recherche de l'adresse de l'agence (liste propre : les classes de la tournée ont leurs propres écouteurs) */
 .pil-ac{position:relative;margin-top:12px}
-.pil-lb{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:9;max-height:280px;margin:0;padding:6px;list-style:none;overflow-y:auto;overscroll-behavior:contain;border:1px solid var(--line2);border-radius:12px;background:var(--surface);box-shadow:0 8px 24px rgba(0,0,0,.12)}
+.pil-lb{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:9;max-height:280px;margin:0;padding:6px;list-style:none;overflow-y:auto;overscroll-behavior:contain;border:1px solid var(--line2);border-radius:12px;background:var(--surface);box-shadow:var(--ombre2)}
 .pil-lb[hidden]{display:none}
 .pil-o{min-height:44px;padding:11px 10px;border-radius:8px;font-size:15px;line-height:1.3;cursor:pointer}
 .pil-o:hover,.pil-o[aria-selected=true]{background:var(--brand-soft)}
@@ -73,3 +73,19 @@ label.f.qe-choix[hidden]{display:none}
 .pipe-l tr.pl-row:hover td{background:var(--hover)}
 .pipe-l tr.pl-row:focus-visible{outline:2px solid var(--brand-t);outline-offset:-2px}
 @media (max-width:700px){.pipe-q{max-width:none}.grid.g4.pk-l{grid-template-columns:1fr 1fr;gap:10px}.pk-l .pk .kpi{font-size:24px}.pk-l .pk .sub{font-size:12px}}
+
+/* Société et offres : logos (principal et bandeau), coordonnées, présentation */
+.soc-g{align-items:start;gap:18px 24px}
+.soc-g>div:first-child .row{align-items:flex-start}
+.soc-champs{gap:12px 14px}
+.logos-adm .t{min-width:0}
+.logos-vignettes{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.logo-vign{position:relative;display:inline-grid;place-items:center;width:104px;height:52px;padding:4px;border:1px solid var(--line);border-radius:8px;background:#fff}
+.logo-vign img{max-width:100%;max-height:100%;object-fit:contain}
+.logo-vign .btn{position:absolute;top:-8px;right:-8px;width:26px;height:26px;min-height:0;padding:0;border-radius:50%;background:var(--surface);box-shadow:0 0 0 1px var(--line2)}
+.logo-vign .btn svg.i{width:14px;height:14px}
+textarea[data-soc]{min-height:120px;resize:vertical;line-height:1.5}
+.soc-pres>small,.soc-pied small{font-weight:500}
+.soc-pied{margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
+.soc-pied label.f{max-width:260px}
+.soc-pied .foot-note{margin-top:8px}

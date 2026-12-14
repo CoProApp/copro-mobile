@@ -17,3 +17,29 @@
 .bandh h2 .sub{margin-left:4px}
 .nom-lien.leger{font-weight:inherit}
 .logo-acts{justify-content:flex-start;margin-top:8px}
+
+/* Fiche de prospection vierge : une page A4, à remplir à la main. 190 mm de contenu à l'écran comme sur le papier. */
+.paper.fiche1{box-sizing:content-box;width:190mm;max-width:none;font-size:8.4pt;line-height:1.3;page:fiche}
+.sheet:has(.fiche1){overflow-x:auto}
+.fiche1 .ph{margin-bottom:6px;padding-bottom:5px;font-size:13pt}
+.fiche1 .logo-doc{max-height:13mm;max-width:60mm}
+.f1m{display:grid;grid-template-columns:1fr 1.4fr;gap:0 7mm;margin-bottom:4px}
+.f1s{margin-top:5px}
+.f1t{margin:0 0 3px;padding:2px 6px;background:#ececec;border-left:3px solid #14161a;font-weight:700;font-size:8.6pt;letter-spacing:.02em;text-transform:uppercase;break-after:avoid}
+.f1top .f1g{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 7mm}
+.f1c{column-count:2;column-gap:7mm}
+.f1c .f1s{break-inside:auto}
+.f1q{display:flex;flex-wrap:wrap;align-items:flex-end;gap:1px 6px;padding:2.6px 0;break-inside:avoid}
+.f1k{color:#14161a}
+.f1l{flex:1 1 22mm;min-width:22mm;height:3.6mm;border-bottom:1px dotted #6b7275}
+.f1q.w{display:block}
+.f1q.w .f1l{display:block;height:5.2mm}
+.f1q.c{display:block}
+.f1u,.f1d{color:#3b4148;white-space:nowrap}
+.f1o{display:flex;flex-wrap:wrap;gap:0 9px;color:#14161a}
+.f1o span{white-space:nowrap}
+.f1q.c .f1o{margin-top:1px}
+@page fiche{size:A4 portrait;margin:9mm 10mm}
+@media print{
+.paper.fiche1{padding:0;border:0;font-size:8.4pt}
+}

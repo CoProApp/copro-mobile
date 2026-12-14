@@ -245,16 +245,16 @@ const Supa = {
     tampon += dec.decode(); if (tampon.trim()) bloc(tampon);
   },
 
-  // ---------- Storage : seau privé « documents », chemin <compte_id>/<fichier> ----------
-  deposer(chemin, octets, typeMime) {
-    return requete('/storage/v1/object/documents/' + cheminStockage(chemin), { methode: 'POST', corps: octets, entetes: { 'Content-Type': typeMime || 'application/octet-stream', 'x-upsert': 'false' } });
+  // ---------- Storage : seau privé « documents » (chemin <compte_id>/<fichier>) ; « catalogue » pour les photos des produits ----------
+  deposer(chemin, octets, typeMime, seau = 'documents') {
+    return requete(`/storage/v1/object/${seau}/` + cheminStockage(chemin), { methode: 'POST', corps: octets, entetes: { 'Content-Type': typeMime || 'application/octet-stream', 'x-upsert': 'false' } });
   },
   // Suppression groupée : les règles du stockage ne laissent passer que ce que l'utilisateur peut supprimer.
   supprimerFichiers(chemins) {
     return requete('/storage/v1/object/documents', { methode: 'DELETE', corps: { prefixes: chemins } });
   },
-  async lienSigne(chemin, secondes = 300) {
-    const d = await requete('/storage/v1/object/sign/documents/' + cheminStockage(chemin), { methode: 'POST', corps: { expiresIn: secondes } });
+  async lienSigne(chemin, secondes = 300, seau = 'documents') {
+    const d = await requete(`/storage/v1/object/sign/${seau}/` + cheminStockage(chemin), { methode: 'POST', corps: { expiresIn: secondes } });
     const s = d && (d.signedURL || d.signedUrl);
     return s ? url + '/storage/v1' + (s[0] === '/' ? s : '/' + s) : null;
   }

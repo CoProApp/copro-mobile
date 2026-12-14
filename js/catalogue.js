@@ -12,13 +12,14 @@
 //  majLe (ISO ou null), nbProduits, margeCible (%, paramètre « marge_cible » sinon 25), majoration (1,02),
 //  familles [[clé, libellé, métier]], durees [trimestres proposés], regles [...],
 //  produits [{ id, f (clé de famille), g (groupe), nom, d, pa, pv, per, fin, opts, optPrix, min, paliers, paliersPa,
-//    fas, internet, acces, max, poste, famille }], options { id: { nom, pa, pv, per, g } },
+//    fas, internet, acces, max, poste, famille, image, specs }], options { id: { nom, pa, pv, per, g, d, cat, image } },
 //  location { clé: { nom, note, majoration, tranches, durees { trimestres: [coef par tranche] }, tranchesL } }.
 // pa : prix d'achat HT (on ajoute sa marge). pv : prix de vente HT fixé par le tarif. paliers : prix selon la quantité.
 // per : 'u' une fois (matériel ou frais), 'mois', 'trim', 'an'. fin : peut entrer dans le financement (location).
 // maint : forfait de maintenance des copieurs (contrat distinct de la location).
 // Options : g = groupe exclusif (un seul choix dans le groupe) ; optPrix = prix propre à un modèle
-// (pa et pv à 0 ou vides : option incluse).
+// (pa et pv à 0 ou vides : option incluse). d : description ; cat : nature (papier, meuble, finition, connectivite,
+// securite, logiciels) ; image : photo { chemin, source } dans le stockage privé « catalogue » (configurateur, offre).
 // Calculs : CAT.calc(ligne), CAT.loyer(financement, montant), CAT.copies(lignes, volumes, coûts copie), CAT.parMois.
 {
 const O = window.Outils;
@@ -94,9 +95,18 @@ const EX_PRODUITS = [
   { id: 'pcport', f: 'informatique', g: 'Matériel', nom: 'PC portable Terra', d: 'Windows 11 Pro, 16 Go', pa: 680, pv: 949, per: 'u', fin: 1 }
 ];
 const EX_OPTIONS = {
-  socle: { nom: 'Socle simple', pa: 130, g: 'socle' }, socle1: { nom: 'Socle 1 bac 550 f.', pa: 280, g: 'socle' }, socle2: { nom: 'Socle 2 bacs 550 f.', pa: 380, g: 'socle' }, k7: { nom: 'Grande capacité', pa: 510, g: 'socle' },
-  bac550: { nom: 'Bac 550 f.', pa: 200 }, agrint: { nom: 'Agrafage interne', pa: 330, g: 'fin' }, agrext: { nom: 'Agrafage externe', pa: 440, g: 'fin' }, agrbro: { nom: 'Agrafage brochure', pa: 870, g: 'fin' }, fax: { nom: 'Carte fax', pa: 250 },
-  packit: { nom: 'Pack IT', pa: 19, per: 'mois' }, supportvp: { nom: 'Support plafond', pa: 85 }, installvp: { nom: 'Pose', pa: 160 }, tactile: { nom: 'Module tactile', pa: 290 },
+  socle: { nom: 'Socle simple', pa: 130, g: 'socle', d: 'Meuble bas qui met la machine à bonne hauteur, avec rangement.' },
+  socle1: { nom: 'Socle 1 bac 550 f.', pa: 280, g: 'socle', d: 'Meuble avec un magasin papier supplémentaire de 550 feuilles.' },
+  socle2: { nom: 'Socle 2 bacs 550 f.', pa: 380, g: 'socle', d: 'Meuble avec deux magasins de 550 feuilles : deux formats chargés en permanence.' },
+  k7: { nom: 'Grande capacité', pa: 510, g: 'socle', d: 'Meuble avec un magasin grande capacité, pour les gros volumes en A4.' },
+  bac550: { nom: 'Bac 550 f.', pa: 200, d: 'Magasin papier supplémentaire de 550 feuilles.' },
+  agrint: { nom: 'Agrafage interne', pa: 330, g: 'fin', d: 'Finisseur intégré sous le scanner : agrafage des documents, sans encombrement.' },
+  agrext: { nom: 'Agrafage externe', pa: 440, g: 'fin', d: 'Finisseur sur le côté : agrafage en plusieurs points, grande capacité de sortie.' },
+  agrbro: { nom: 'Agrafage brochure', pa: 870, g: 'fin', d: 'Finisseur sur le côté qui plie et agrafe en livret (bulletins, programmes).' },
+  fax: { nom: 'Carte fax', pa: 250, d: 'Envoi et réception de fax sur une ligne analogique.' },
+  packit: { nom: 'Pack IT', pa: 19, per: 'mois', d: 'Encres et assistance comprises, facturées chaque mois.' },
+  supportvp: { nom: 'Support plafond', pa: 85, d: 'Fixation au plafond, réglable.' }, installvp: { nom: 'Pose', pa: 160, d: 'Pose et réglage sur place.' },
+  tactile: { nom: 'Module tactile', pa: 290, d: 'Écriture au doigt sur l’image projetée.' },
   p520e: { nom: 'Forfait Entreprise', pa: 90, per: 'an', g: 'forfait' }, p520u: { nom: 'Forfait Ultime', pa: 140, per: 'an', g: 'forfait' },
   p550e: { nom: 'Forfait Entreprise', pa: 150, per: 'an', g: 'forfait' }, p550u: { nom: 'Forfait Ultime', pa: 230, per: 'an', g: 'forfait' },
   p560e: { nom: 'Forfait Entreprise', pa: 210, per: 'an', g: 'forfait' }, p560u: { nom: 'Forfait Ultime', pa: 320, per: 'an', g: 'forfait' },
@@ -107,6 +117,12 @@ const EX_LOCATION = {
   A: { nom: 'Bailleur A', tranches: [1000, 7000, 15000, 30000, 100000], durees: { 12: [9.42, 9.31, 9.22, 9.15], 16: [7.38, 7.27, 7.18, 7.11], 20: [6.16, 6.06, 5.97, 5.91], 21: [5.92, 5.82, 5.74, 5.68], 22: [5.7, 5.61, 5.53, 5.47] } },
   B: { nom: 'Bailleur B', tranches: [300, 3000, 10000, 25000, 100000], durees: { 12: [9.55, 9.38, 9.27, 9.18], 16: [7.52, 7.35, 7.24, 7.15], 20: [6.31, 6.14, 6.03, 5.95], 21: [6.05, 5.89, 5.79, 5.71] } }
 };
+// Règles d'exemple entre options (configurateur) : une option en impose une autre, ou ne va pas avec elle.
+const EX_REGLES = [
+  { sujetProduit: 'agrbro', regle: 'requiert', cibleProduit: 'socle2', message: 'requis par l’agrafage brochure : le finisseur se pose sur le socle 2 bacs' },
+  { sujetProduit: 'agrext', regle: 'incompatible', cibleProduit: 'socle', message: 'le finisseur externe demande un socle à tiroirs, à sa hauteur' },
+  { sujetProduit: 'fax', regle: 'recommande', cibleProduit: 'socle1', message: 'conseillé : un second bac pour le papier des fax reçus' }
+];
 // Postes comptés comme utilisateurs (comparés à la capacité du standard).
 const EX_POSTES = ['t34w', 't73w', 't74w', 't85w', 't88w', 'w56h', 'w73p'];
 
@@ -131,6 +147,10 @@ const COLL = new Intl.Collator('fr');
 const num = v => (v === null || v === undefined || v === '' || !isFinite(+v) ? null : +v);
 const nf = n => Math.round(n).toLocaleString('fr-FR');
 const attr = r => (r && r.attributs && typeof r.attributs === 'object' && !Array.isArray(r.attributs) ? r.attributs : {});
+// Photo d'un produit (configurateur, offre) : attributs.image = { chemin dans le stockage privé « catalogue », source }.
+const imageDe = a => a.image && typeof a.image === 'object' && typeof a.image.chemin === 'string' && a.image.chemin ? { chemin: a.image.chemin, source: String(a.image.source || '') } : null;
+// Caractéristiques clés d'un modèle (offre) : attributs.caracteristiques, liste de textes courts.
+const specsDe = a => Array.isArray(a.caracteristiques) ? a.caracteristiques.map(String).map(x => x.trim()).filter(Boolean).slice(0, 8) : null;
 
 // Grille d'exemple : bornes [début, fin de la 1re tranche, fin de la 2e…] ; une tranche commence 1 € après la précédente.
 const grilleTableau = (nom, t, durees, majoration) => ({ nom, note: '', majoration, tranches: t.slice(), durees: JSON.parse(JSON.stringify(durees)),
@@ -159,7 +179,7 @@ const exemple = () => {
     paliers: p.paliers ? p.paliers.map(x => x.slice()) : undefined, paliersPa: p.paliersPa ? p.paliersPa.map(x => x.slice()) : undefined, ...(EX_POSTES.includes(p.id) ? { poste: 1 } : {}) }));
   const options = {}; Object.entries(EX_OPTIONS).forEach(([k, o]) => { options[k] = { ...o }; });
   return { source: 'exemple', maj: { j: -24 }, majLe: null, nbProduits: produits.length, margeCible: 25, majoration: 1.02,
-    familles: famillesDe(produits), durees: [12, 16, 20, 21, 22], regles: [], produits, options, location };
+    familles: famillesDe(produits), durees: [12, 16, 20, 21, 22], regles: EX_REGLES.map(r => ({ sujetFamille: null, cibleFamille: null, condition: null, ...r })), produits, options, location };
 };
 
 // Lignes des tables (non supprimées) -> catalogue ; null s'il n'y a aucun produit actif (on garde alors l'exemple).
@@ -179,7 +199,8 @@ const construire = (t, { maintenant = new Date() } = {}) => {
   const paliers = (t.catalogue_paliers || []).filter(x => vivant(x) && parId.has(String(x.produit_id)) && num(x.qte_min) != null);
   const compatPar = grouper(compat, 'modele_id'), paliersPar = grouper(paliers, 'produit_id');
   const optionDe = r => { const a = attr(r), per = PER[r.periodicite] || 'u';
-    return { nom: String(r.libelle), pa: num(r.pa), pv: num(r.pv), ...(per !== 'u' ? { per } : {}), ...(a.groupe_exclusif ? { g: String(a.groupe_exclusif) } : {}) }; };
+    return { nom: String(r.libelle), pa: num(r.pa), pv: num(r.pv), ...(per !== 'u' ? { per } : {}), ...(a.groupe_exclusif ? { g: String(a.groupe_exclusif) } : {}),
+      ...(a.description ? { d: String(a.description) } : {}), ...(a.categorie ? { cat: String(a.categorie) } : {}), ...(imageDe(a) ? { image: imageDe(a) } : {}) }; };
   const options = {};
   prods.filter(estOption).sort(tri).forEach(r => { options[String(r.id)] = optionDe(r); });
   compat.forEach(c => { const o = parId.get(String(c.option_id)); if (!options[String(o.id)]) options[String(o.id)] = optionDe(o); });
@@ -206,6 +227,8 @@ const construire = (t, { maintenant = new Date() } = {}) => {
     if (a.poste) p.poste = 1;
     // Forfait de maintenance des copieurs : proposé à part, jamais financé avec le matériel.
     if (a.maintenance_copieur) { p.maint = 1; p.fin = 0; }
+    if (imageDe(a)) p.image = imageDe(a);
+    if (specsDe(a)) p.specs = specsDe(a);
     return p;
   });
   const regles = (t.catalogue_regles || []).filter(r => vivant(r) && ['requiert', 'incompatible', 'recommande'].includes(r.regle)

@@ -5,16 +5,17 @@
 const O = window.Outils;
 // Tables reçues du serveur, dans cet ordre (les comptes avant ce qui s'y rattache).
 const TABLES = ['profils', 'parametres', 'listes_reference', 'comptes', 'contacts', 'contrats', 'interactions', 'rdv', 'relances',
-  'marches', 'opportunites', 'tournees', 'simulations', 'analyses_ia', 'documents', 'catalogue_produits', 'catalogue_paliers',
+  'marches', 'marches_pieces', 'marches_reponses', 'opportunites', 'tournees', 'simulations', 'analyses_ia', 'documents', 'catalogue_produits', 'catalogue_paliers',
   'catalogue_compatibilites', 'catalogue_regles', 'grilles_location', 'grilles_location_tranches'];
 // Lignes rattachées à un compte (colonne compte_id) : elles suivent la visibilité du compte.
 const LIEES = ['contacts', 'documents', 'contrats', 'interactions', 'rdv', 'relances', 'opportunites', 'simulations', 'analyses_ia'];
-const AVEC_OWNER = ['comptes', 'tournees'];
-const AVEC_AUTEUR = ['comptes', 'contacts', 'documents', 'contrats', 'interactions', 'rdv', 'relances', 'opportunites', 'simulations', 'analyses_ia'];
+const AVEC_OWNER = ['comptes', 'tournees', 'marches_reponses'];
+const AVEC_AUTEUR = ['comptes', 'contacts', 'documents', 'contrats', 'interactions', 'rdv', 'relances', 'opportunites', 'simulations', 'analyses_ia', 'marches_pieces'];
 const SANS_SUPPRESSION_DOUCE = ['profils'];
 const SERVEUR = ['created_at', 'updated_at', 'created_by']; // remplis par le serveur, jamais envoyés
 const PAGE = 1000;
-const RECOUVREMENT = 2 * 60 * 1000;          // la réception repart 2 min avant le curseur
+const RECOUVREMENT = 2 * 60 * 1000;          // la réception repart 2 min avant le curseur…
+const MARGE = 30 * 1000;                     // …tant qu'il a moins de 2 min 30 sur ce poste
 const DELAIS = [30000, 60000, 300000];       // nouvel essai après une coupure : 30 s, 1 min, puis 5 min
 const PERIODE = 2 * 60 * 1000;               // synchronisation régulière
 const APRES_ECRITURE = 1500;
@@ -34,11 +35,29 @@ const refusee = e => !!(e.erreur && e.erreur.refus);
 const enAttente = (t, id) => file.some(e => e.table === t && e.ligne_id === id);
 const profilCourant = () => (utilisateur ? table('profils').get(utilisateur.id) || null : null);
 const niveau = () => (mode === 'production' ? window.Supa.niveau() : 'aal2');
-const adminEffectif = () => { const p = profilCourant(); return !!(p && p.role === 'admin' && p.statut === 'actif' && niveau() === 'aal2'); };
+// Droits effectifs, comme le serveur les applique (fonctions voit_tout, owners_visibles…) : profil actif ;
+// administrateur, ou voir et modifier au-delà de son portefeuille, seulement avec la double authentification
+// validée dans la session (aal2). owners : propriétaires dont on voit les comptes (soi compris).
+const effectifs = () => {
+  const p = profilCourant(), moi = utilisateur ? String(utilisateur.id) : null, seul = moi ? [moi] : [];
+  if (!p || p.statut !== 'actif') return { admin: false, tout: false, owners: seul, modifTout: false, ownersModif: seul };
+  const aal2 = niveau() === 'aal2', admin = p.role === 'admin' && aal2, vis = aal2 ? p.visibilite || 'portefeuille' : 'portefeuille';
+  const choix = vis === 'choix' ? [...new Set((p.voit || []).map(String))].filter(id => id !== moi) : [];
+  return { admin, tout: admin || vis === 'equipe', owners: seul.concat(choix), modifTout: admin || (vis === 'equipe' && !!p.modifie_visibles),
+    ownersModif: seul.concat(p.modifie_visibles ? choix : []) };
+};
+const adminEffectif = () => effectifs().admin;
+// Portée de la réception : si elle change, des lignes déjà anciennes deviennent visibles (ou ne le sont plus).
+// Même texte qu'avant pour un commercial ou un administrateur : pas de relecture complète à la mise à jour.
+const porteeDe = () => { const p = profilCourant(), e = effectifs(), debut = [utilisateur && utilisateur.id, p ? p.statut : '-'];
+  if (e.admin) return debut.concat('admin').join('|');
+  if (e.tout) return debut.concat('equipe').join('|');
+  return debut.concat(e.owners.length > 1 ? 'vue:' + e.owners.slice(1).sort().join(',') : 'commercial').join('|'); };
+// Ordre de deux dates du serveur : à la milliseconde, puis au texte (même format, microsecondes comprises).
+const plusTard = (a, b) => { const x = +O.lireDate(a), y = +O.lireDate(b); return x !== y ? x > y : String(a) > String(b); };
 // Erreur passagère (réseau, serveur, session, trop de requêtes) : on réessaiera ; sinon la modification est refusée.
 const passagere = err => !err || !err.statut || err.statut === 401 || err.statut === 408 || err.statut === 429 || err.statut >= 500;
 const decaler = (iso, ms) => new Date(O.lireDate(iso).getTime() + ms).toISOString();
-const pasPlusTard = (a, b) => O.lireDate(a) <= O.lireDate(b);
 const verifierTable = t => { if (!TABLES.includes(t)) throw new Error(`Table inconnue : ${t}`); };
 const pret = () => { if (!actif) throw new Error("Le Store n'est pas démarré"); };
 
@@ -97,6 +116,41 @@ async function mettreEnFile(entree) {
   return e;
 }
 
+// Lignes partagées à clé naturelle : un même avis BOAMP importé deux fois avant synchronisation (deux postes,
+// ou deux recherches en même temps) porte deux identifiants. Le serveur refuse le second (409) : on garde sa
+// ligne, et ce qui visait celle de ce poste (affaire, pièces du DCE, réponse) vise désormais celle du serveur.
+const CLES_NATURELLES = { marches: ['source', 'reference'] };
+const RENVOIS = { marches: [['opportunites', 'marche_id'], ['marches_pieces', 'marche_id'], ['marches_reponses', 'marche_id']] };
+async function fusionner(e) {
+  const cles = CLES_NATURELLES[e.table];
+  if (!cles || cles.some(k => e.donnees[k] == null || e.donnees[k] === '')) return null;
+  const q = 'select=*&' + cles.map(k => `${k}=eq.${encodeURIComponent(String(e.donnees[k]))}`).join('&') + '&limit=1';
+  const srv = ((await window.Supa.lire(e.table, q)) || [])[0];
+  const c = cleDe(e.table), ancien = String(e.ligne_id);
+  if (!srv || String(srv[c]) === ancien) return null;
+  const nouveau = String(srv[c]), renvois = RENVOIS[e.table] || [];
+  for (const x of [...file]) {
+    if (x === e) continue;
+    if (x.table === e.table && String(x.ligne_id) === ancien) {
+      // Modification suivante de la même ligne : refaite sur celle du serveur (la file garde l'identifiant à l'ajout).
+      file = file.filter(y => y !== x); await base.outboxSupprimer([x.id]);
+      const d = { ...x.donnees }; if (c in d) d[c] = nouveau;
+      await mettreEnFile({ table: x.table, operation: x.operation, ligne_id: nouveau, donnees: d });
+      continue;
+    }
+    const r = renvois.find(([t, col]) => x.table === t && x.donnees && String(x.donnees[col]) === ancien);
+    if (r) { x.donnees = { ...x.donnees, [r[1]]: nouveau }; await base.outboxModifier(x); }
+  }
+  for (const [t, col] of renvois) {
+    const a = [...table(t).values()].filter(l => String(l[col]) === ancien).map(l => ({ ...l, [col]: nouveau }));
+    if (a.length) { await ecrireCache(t, a); emettre('change', { table: t, ids: a.map(l => String(l[cleDe(t)])), origine: 'local' }); }
+  }
+  await retirerCache(e.table, [ancien]);
+  emettre('change', { table: e.table, ids: [ancien], origine: 'serveur' });
+  e.ligne_id = nouveau;
+  return srv;
+}
+
 async function envoyerUne(e) {
   const c = cleDe(e.table), Supa = window.Supa;
   if (e.operation === 'insert') {
@@ -105,8 +159,10 @@ async function envoyerUne(e) {
       // Déjà présente (envoi précédent arrivé sans réponse) : on la modifie. Sinon c'est un vrai doublon.
       const champs = { ...e.donnees }; delete champs[c];
       const r = await Supa.modifier(e.table, e.ligne_id, champs, c);
-      if (!r) throw err;
-      return r;
+      if (r) return r;
+      const s = await fusionner(e);
+      if (!s) throw err;
+      return s;
     }
   }
   if (e.operation === 'update') {
@@ -191,14 +247,22 @@ async function envoyer() {
 }
 
 // ---------- Réception ----------
-// updated_at > curseur, avec 2 min de recouvrement ; pages de 1 000 par clé composée (updated_at, clé).
+// Lignes modifiées depuis le curseur, par pages de 1 000 dans l'ordre de la clé composée (updated_at, clé).
+// Une écriture encore en cours au serveur peut arriver avec une date un peu plus ancienne que le curseur :
+// tant que le curseur a moins de 2 min 30 (mesurées sur ce poste), on relit donc 2 min avant lui. Passé ce
+// délai, plus rien ne peut arriver avant : on repart juste après la dernière ligne reçue. Sans cela, un lot
+// écrit d'un coup (catalogue importé : 6 000 lignes à la même date) était relu en entier à chaque passage.
+// La position exacte (clé, heure locale) est gardée dans « local » : la table des curseurs n'a que la date.
+const positions = () => local.sync_pos || {};
 async function recevoirTable(t) {
   const c = cleDe(t), Supa = window.Supa;
-  const cur = curseurs[t] && curseurs[t].dernier;
-  let apres = null, recues = 0;
+  const cur = curseurs[t] && curseurs[t].dernier, pos = cur ? positions()[t] : null;
+  const ecoule = pos && pos.u === cur && pos.id != null ? Date.now() - pos.vu : -1;
+  const depart = ecoule >= RECOUVREMENT + MARGE ? { u: cur, id: String(pos.id) } : null;
+  let apres = depart, derniere = null, recues = 0;
   for (;;) {
     let q = `select=*&order=updated_at.asc,${c}.asc&limit=${PAGE}`;
-    if (apres) q += '&or=' + encodeURIComponent(`(updated_at.gt."${apres.u}",and(updated_at.eq."${apres.u}",${c}.gt."${apres.id}"))`);
+    if (apres) q += `&updated_at=gte.${encodeURIComponent(apres.u)}&or=` + encodeURIComponent(`(updated_at.gt."${apres.u}",and(updated_at.eq."${apres.u}",${c}.gt."${apres.id}"))`);
     else if (cur) q += '&updated_at=gte.' + encodeURIComponent(decaler(cur, -RECOUVREMENT));
     const page = (await Supa.lire(t, q)) || [];
     const aEcrire = page.filter(r => {
@@ -212,14 +276,19 @@ async function recevoirTable(t) {
       recues += aEcrire.length;
       emettre('change', { table: t, ids: aEcrire.map(r => String(r[c])), origine: 'serveur' });
     }
-    if (page.length) { const d = page[page.length - 1]; apres = { u: d.updated_at, id: String(d[c]) }; }
+    if (page.length) { const d = page[page.length - 1]; apres = derniere = { u: d.updated_at, id: String(d[c]) }; }
     if (page.length < PAGE) break;
   }
-  if (apres && (!cur || !pasPlusTard(apres.u, cur)) && apres.u !== cur) {
+  if (!derniere) return recues;
+  // Le curseur avance sur une date plus récente ; à date égale, la position suit la clé (heure remise à zéro).
+  const plusLoin = !cur || plusTard(derniere.u, cur);
+  const memeDate = !plusLoin && derniere.u === cur && (!pos || pos.u !== cur || pos.id == null || derniere.id > String(pos.id));
+  if (plusLoin) {
     const maint = O.maintenantISO();
-    curseurs[t] = { dernier: apres.u, synchro: maint };
-    await base.curseurEcrire(t, apres.u, maint);
+    curseurs[t] = { dernier: derniere.u, synchro: maint };
+    await base.curseurEcrire(t, derniere.u, maint);
   }
+  if (plusLoin || memeDate) await localEcrire('sync_pos', { ...positions(), [t]: { u: derniere.u, id: derniere.id, vu: Date.now() } });
   return recues;
 }
 
@@ -270,13 +339,13 @@ async function synchroProduction() {
   await envoyer();
   const envoyees = avant - file.length;
   let recues = await recevoirTable('profils');
-  // Portée : utilisateur, statut, droits d'administrateur effectifs (aal2). Si elle change, des lignes
-  // déjà anciennes deviennent visibles (ou ne le sont plus) : on relit tout et on fait le ménage.
-  const p = profilCourant();
-  const portee = [utilisateur && utilisateur.id, p ? p.statut : '-', adminEffectif() ? 'admin' : 'commercial'].join('|');
+  // Portée : utilisateur, statut, visibilité effective (administrateur, équipe, collègues choisis ; aal2).
+  // Si elle change, des lignes déjà anciennes deviennent visibles (ou ne le sont plus) : on relit tout et on
+  // fait le ménage.
+  const p = profilCourant(), portee = porteeDe();
   let forcer = false;
   if (local.portee !== portee) {
-    curseurs = {}; await base.curseursVider();
+    curseurs = {}; await base.curseursVider(); await localEcrire('sync_pos', null);
     await localEcrire('portee', portee);
     forcer = true;
     recues += await recevoirTable('profils');
@@ -462,7 +531,7 @@ const Store = {
     return enCours;
   },
   etat() {
-    const p = profilCourant();
+    const p = profilCourant(), e = effectifs();
     return {
       mode, pret: actif,
       enLigne: etatS.enLigne && !etatS.horsLigneSimule,
@@ -472,7 +541,9 @@ const Store = {
         statut: e.erreur.statut, code: e.erreur.code, message: e.erreur.message, donnees: O.copie(e.donnees) })),
       derniereSynchro: etatS.derniereSynchro, erreur: etatS.erreur,
       utilisateur: utilisateur ? { ...utilisateur } : null, profil: p ? { ...p } : null, aal: mode ? niveau() : null,
-      admin: adminEffectif()
+      admin: e.admin,
+      // Visibilité effective : tout voir, ou les comptes de ces propriétaires (soi compris) ; idem pour modifier.
+      voitTout: e.tout, owners: e.owners, modifTout: e.modifTout, ownersModif: e.ownersModif
     };
   },
   on(type, fn) { if (!ecouteurs[type]) throw new Error(`Événement inconnu : ${type}`); ecouteurs[type].add(fn); return () => ecouteurs[type].delete(fn); },

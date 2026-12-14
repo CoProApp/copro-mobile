@@ -493,7 +493,7 @@ const OUTILS = {
 
   async modifier_compte(e, ctx) {
     const c = ligne('comptes', e.compte_id); if (!c) return { erreur: 'Compte introuvable dans le portefeuille.' };
-    if (!(C.isAdmin && C.isAdmin()) && String(c.owner || '') !== String(utilisateur() || (C.S && C.S.as) || '')) return { erreur: "Seuls le commercial du compte et l'administrateur peuvent modifier cette fiche." };
+    if (!(C.peutModifierOwner ? C.peutModifierOwner(c.owner) : String(c.owner || '') === String(utilisateur() || (C.S && C.S.as) || ''))) return { erreur: "Seuls le commercial du compte, l'administrateur et qui a le droit de modifier ce compte peuvent modifier cette fiche." };
     const maj = {}, avant = {};
     CHAMPS_COMPTE.forEach(k => { if (e[k] != null && String(e[k]).trim() !== String(c[k] || '')) { maj[k] = String(e[k]).trim().slice(0, 300); avant[k] = c[k] == null ? null : c[k]; } });
     if (e.note_a_ajouter) { const n = `${frDate(O.jourISO())} (assistant) : ${String(e.note_a_ajouter).trim().slice(0, 2000)}`; maj.notes = c.notes ? `${c.notes}\n\n${n}` : n; avant.notes = c.notes == null ? null : c.notes; }
