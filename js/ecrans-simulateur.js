@@ -73,8 +73,9 @@ const ajuster = s => {
   normaliserFin(s);
   return s;
 };
-// Compte simulé : celui choisi, sinon (démonstration) Val-Joli, sinon le premier de ton portefeuille.
-const simId = () => { const c = C.compteDefaut(S.simCompte || 'valjoli'); return c ? c.id : null; };
+// Compte simulé : celui choisi, sinon celui de ta dernière simulation, sinon (démonstration) Val-Joli ; sans rien, l'écran demande le client.
+const derniereSim = () => { const mine = new Set(C.mesComptes().map(c => c.id)); let r = null; simsParCompte().forEach((x, k) => { if (mine.has(k) && (!r || String(x.updated_at || '') > String(r.updated_at || ''))) r = x; }); return r ? String(r.compte_id) : null; };
+const simId = () => { if (!S.simCompte || !C.compte(S.simCompte)) { const d = derniereSim() || (C.estDemo() && (C.compte('valjoli') || {}).id) || null; if (!d) return null; S.simCompte = d; } return C.compte(S.simCompte).id; };
 const sim = () => { const id = simId(); if (!S.sims[id]) S.sims[id] = init(id); return ajuster(S.sims[id]); };
 // Pour l'assistant : la simulation d'un compte et ses totaux, sans changer le compte affiché.
 C.simPour = id => { if (!S.sims[id]) S.sims[id] = init(id); const s = ajuster(S.sims[id]); return { s, T: totaux(s) }; };
@@ -324,14 +325,63 @@ const drawCumul = (W, H) => { const T = totaux(), N = T.duree, l = 56, r = 16, t
 // En-tête : enregistrement, prix d'exemple (avec les vraies données, tant qu'aucun tarif n'est importé).
 const pastilles = s => { const ex = !C.estDemo() && CAT.source === 'exemple';
   return `<span id="simsave">${saveHTML(s)}</span>${ex ? ` <span class="pill amb" tabindex="0" data-tip="${C.isAdmin() ? "Aucun tarif importé : le simulateur chiffre avec le catalogue d'exemple" : "Aucun tarif importé : demande à ton administrateur d'importer les tarifs de l'équipe"}">prix d'exemple</span>` : ''}${ex && C.isAdmin() ? ` <button class="btn sm" id="simtarifs">${C.icon('upload')}Importer les tarifs</button>` : ''}`; };
+// ---------- Choix du client : recherche, simulations en cours, contrats qui arrivent à échéance ----------
+const simsParCompte = () => { const m = new Map(), st = St(); if (!st || !st.pret) return m;
+  st.lignes('simulations').forEach(r => { if (r.deleted_at) return; const k = String(r.compte_id), o = m.get(k); if (!o || String(r.updated_at || '') > String(o.updated_at || '')) m.set(k, r); });
+  return m; };
+// Contrat d'un concurrent qui se termine dans l'année (ou depuis moins d'un mois) : le bon moment pour simuler.
+const echeance = c => (c.contrats || []).filter(k => k.prestataire !== 'Nous' && k.fin && k.fin.j != null && k.fin.j >= -30 && k.fin.j <= 365).sort((a, b) => a.fin.j - b.fin.j)[0] || null;
+const dansMois = j => j <= 0 ? 'terminé' : j < 45 ? `dans ${j} j` : `dans ${Math.round(j / 30.44)} mois`;
+const quiTxt = c => [c.ville, c.type, c.statut].filter(Boolean).join(' · ');
+const icoCompte = c => C.icon(C.public(c) ? 'mairie' : 'entreprise');
+const choixLigne = (c, sims, cur, i) => { const r = sims.get(c.id), t = r && r.totaux, e = !r && echeance(c);
+  const badge = t && t.propose_mois ? (t.economie_mois > 0 ? `<span class="pill ok">−${eur(t.economie_mois)} par mois</span>` : '<span class="pill">simulation</span>') : r ? '<span class="pill">à compléter</span>'
+    : e ? `<span class="pill amb">${esc(e.type)} ${dansMois(e.fin.j)}</span>` : '';
+  return `<div class="pal-i" role="option" id="sc_${i}" data-sc="${esc(c.id)}" aria-selected="${c.id === cur}"><span class="sc-ic">${icoCompte(c)}</span><div class="t"><b>${esc(c.nom)}</b><small>${esc(quiTxt(c))}</small></div>${badge}${c.id === cur ? `<span class="sc-cur" aria-label="client affiché">${C.icon('check')}</span>` : ''}</div>`; };
+const choixListe = q => { const sims = simsParCompte(), tous = C.mesComptes(), cur = S.simCompte, m = O.norm(q); let i = 0;
+  const groupe = (titre, l) => l.length ? `<div class="pal-g">${esc(titre)}</div>${l.map(c => choixLigne(c, sims, cur, i++)).join('')}` : '';
+  if (m) { const mots = m.split(' ');
+    const score = c => { const k = O.norm([c.nom, c.ville, c.cp, ...(c.contacts || []).map(x => x.nom)].join(' ')); if (!mots.every(w => k.includes(w))) return -1; const n = O.norm(c.nom);
+      return (n.startsWith(m) ? 4 : 0) + (n.split(' ').some(w => w.startsWith(mots[0])) ? 2 : 0) + (O.norm(c.ville).startsWith(mots[0]) ? 1 : 0) + (sims.has(c.id) ? 1 : 0); };
+    const r = tous.map(c => [c, score(c)]).filter(x => x[1] >= 0).sort((a, b) => b[1] - a[1] || a[0].nom.localeCompare(b[0].nom, 'fr')).map(x => x[0]);
+    return r.length ? groupe(`${r.length} compte${r.length > 1 ? 's' : ''}`, r.slice(0, 40)) + (r.length > 40 ? '<p class="sub sc-plus">Précise ta recherche pour voir les autres.</p>' : '') : `<p class="empty">Aucun compte pour « ${esc(q)} ».</p>`; }
+  const date = c => String(sims.get(c.id).updated_at || '');
+  const avec = tous.filter(c => sims.has(c.id)).sort((a, b) => date(b).localeCompare(date(a))), ech = tous.filter(c => !sims.has(c.id) && echeance(c)).sort((a, b) => echeance(a).fin.j - echeance(b).fin.j);
+  const vus = new Set([...avec, ...ech].map(c => c.id)), autres = tous.filter(c => !vus.has(c.id));
+  return (groupe('Simulations en cours', avec.slice(0, 12)) + groupe('Contrats qui arrivent à échéance', ech.slice(0, 12)) + groupe(avec.length || ech.length ? 'Autres comptes' : 'Mes comptes', autres.slice(0, 15))
+    + (autres.length > 15 ? `<p class="sub sc-plus">Et ${autres.length - 15} autres : tape un nom, une ville ou un code postal.</p>` : '')) || '<p class="empty">Aucun compte dans ton portefeuille.</p>'; };
+const choixHTML = () => `<div class="pal sc"><label class="pal-q">${C.icon('search')}<input type="search" id="sc_q" placeholder="Nom, ville, code postal, contact…" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="sc_l" aria-label="Chercher le client"></label>
+  <div class="pal-l" id="sc_l" role="listbox" aria-label="Comptes">${choixListe('')}</div></div>`;
+let scSel = 0;
+const scItems = () => [...document.querySelectorAll('#sc_l [data-sc]')];
+const scSurligner = () => { const l = scItems(), q = C.$('#sc_q'), actif = !!q && document.activeElement === q, on = actif && l[scSel]; l.forEach((x, k) => x.classList.toggle('on', actif && k === scSel));
+  if (q) { if (on) q.setAttribute('aria-activedescendant', on.id); else q.removeAttribute('aria-activedescendant'); } if (on) on.scrollIntoView({ block: 'nearest' }); };
+document.addEventListener('focusin', e => { if (e.target.id === 'sc_q') scSurligner(); });
+document.addEventListener('focusout', e => { if (e.target.id === 'sc_q') setTimeout(scSurligner); });
+const choisirClient = () => { C.modal(choixHTML(), true); if (!C.tel()) C.$('#sheet').classList.add('palette'); scSel = 0; scSurligner(); const q = C.$('#sc_q'); if (q && !C.tel()) q.focus(); };
+const prendreClient = id => { if (!C.compte(id)) return; S.simCompte = id; S.simImport = null; C.close(); C.render(); window.scrollTo(0, 0); const b = C.$('#simqui'); if (b) b.focus({ preventScroll: true }); };
+document.addEventListener('input', e => { if (e.target.id !== 'sc_q') return; const z = C.$('#sc_l'); if (!z) return; z.innerHTML = choixListe(e.target.value); z.scrollTop = 0; scSel = 0; scSurligner(); });
+document.addEventListener('keydown', e => { if (e.target.id !== 'sc_q') return; const l = scItems();
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (l.length) { scSel = (scSel + (e.key === 'ArrowDown' ? 1 : -1) + l.length) % l.length; scSurligner(); } }
+  if (e.key === 'Enter') { e.preventDefault(); if (l[scSel]) prendreClient(l[scSel].dataset.sc); } });
+document.addEventListener('click', e => { const t = e.target.closest && e.target.closest('[data-sc],#simqui,[data-simfiche]'); if (!t) return;
+  if (t.dataset.sc) prendreClient(t.dataset.sc);
+  else if (t.id === 'simqui') choisirClient();
+  else { S.compte = t.dataset.simfiche; C.go('compte'); } });
+
 C.screens.simulateur = { render() {
-  const s = sim(), T = totaux(s), id = simId(), n = s.docs.length;
-  return `<div class="head"><div><h1 id="simh1">${esc(titre(T))}</h1><p class="simhp"><select id="simcpt" class="inline-sel" aria-label="Compte simulé">${C.mesComptes().map(c => `<option value="${esc(c.id)}" ${c.id === id ? 'selected' : ''}>${esc(c.nom)}</option>`).join('')}</select> <span class="sub">${n} document${n > 1 ? 's' : ''}</span> ${pastilles(s)}</p></div>
+  const id = simId();
+  // Aucun client choisi (nouveau portefeuille, première visite) : l'écran demande pour qui simuler.
+  if (!id) return `<div class="head"><div><h1>Simulateur</h1><p class="sub">Pour quel client ? Ses factures d'aujourd'hui, ta proposition, puis le comparatif à lui montrer.</p></div></div><section class="card flush sc-page">${choixHTML()}</section>`;
+  const s = sim(), T = totaux(s), n = s.docs.length, c = C.compte(id);
+  return `<div class="head"><div class="simhd"><h1 id="simh1">${esc(titre(T))}</h1><div class="simhp"><button class="simqui" id="simqui" aria-haspopup="dialog" aria-label="Changer de client, actuellement ${esc(c.nom)}"><span class="sq-ic">${icoCompte(c)}</span><span class="t"><b>${esc(c.nom)}</b><small>${esc(quiTxt(c))}</small></span><span class="sq-ch">Changer</span></button>
+    <button class="btn sm ghost" data-simfiche="${esc(id)}">Fiche</button> <span class="sub">${n} document${n > 1 ? 's' : ''}</span> ${pastilles(s)}</div></div>
     <div class="acts"><button class="btn sm${S.simCli ? ' pri' : ''}" id="simcli" aria-pressed="${!!S.simCli}" data-tip="${S.simCli ? 'Réafficher tes prix d\'achat, marges et points de vigilance' : 'Masquer tes prix d\'achat, marges et points de vigilance pour montrer l\'écran au client'}">${C.icon('eye')}${S.simCli ? 'Vue client' : 'Montrer au client'}</button></div></div>
   <div class="simtabs" role="tablist" aria-label="Étapes de la simulation">${[['actuel', "Aujourd'hui", T.actuel], ['offre', 'Ta proposition', T.propose], ['comp', 'Comparatif', null]].map(([k, l, v], i) => `<button role="tab" aria-selected="${s.tab === k}" data-simtab="${k}"><span class="n">${i + 1}</span><span class="tl">${l}</span>${v != null ? `<b data-v="${k}">${eur(v)} par mois</b>` : ''}</button>`).join('')}</div>
   <div class="simg${S.simCli ? ' cli' : ''}"><div class="grid simmain" role="tabpanel">${{ actuel: vueActuel, offre: vueOffre, comp: vueComp }[s.tab](s, T)}</div><aside class="card bilan" id="bilan" aria-live="polite">${bilanHTML(T)}</aside></div>
   <div class="simbar${S.simCli ? ' cli' : ''}" id="simbar">${barreHTML(T)}</div>`;
 }, after() {
+  if (!simId()) { scSel = 0; scSurligner(); return; }
   if (sim().tab === 'comp') { C.fig('fig-db', drawDB); C.fig('fig-cumul', drawCumul); }
   // Après un nouveau rendu (données synchronisées), le focus clavier revient où il était.
   if (focusMemo && (!document.activeElement || document.activeElement === document.body)) { const f = C.$(focusMemo); if (f) f.focus({ preventScroll: true }); }
@@ -639,11 +689,10 @@ document.addEventListener('input', e => { const el = e.target; if (!el.closest |
 });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && ['nl', 'nv'].includes(e.target.id) && C.$('#view #bilan')) { e.preventDefault(); const b = C.$('#addact'); if (b) b.click(); } });
 document.addEventListener('change', e => { const el = e.target; if (!C.$('#view #bilan')) return; const s = sim();
-  if (el.id === 'simcpt') { S.simCompte = el.value; S.simImport = null; C.render(); }
   if (el.dataset.fin === 'bailleur') { s.fin.bailleur = el.value; normaliserFin(s); modifie(s); redessiner('[data-fin="bailleur"]'); }
   if (el.dataset.fin === 'mandat' || el.dataset.fin === 'rachat') { s.fin[el.dataset.fin] = el.checked; maj(); modifie(s); }
   if (el.dataset.k && el.tagName === 'SELECT') { s.contrat[el.dataset.k] = el.value; majContrat(s); modifie(s); }
 });
 // Pour l'assistant et les tests : enregistrement immédiat, lecture d'un document, valeurs proposées à partir d'une extraction.
-C.simulateur = { enregistrer: async id => { const s = S.sims[id]; if (!s) return; s.sale = true; await sauver(id); }, syncContrat, totaux, lireIA, lireTableur, messageLecture, propositions };
+C.simulateur = { enregistrer: async id => { const s = S.sims[id]; if (!s) return; s.sale = true; await sauver(id); }, syncContrat, totaux, lireIA, lireTableur, messageLecture, propositions, choixListe };
 }

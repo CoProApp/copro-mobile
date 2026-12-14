@@ -80,3 +80,32 @@ button.doc.add:disabled{opacity:.55;cursor:default}
 .rins-m li{padding:3px 0;border-bottom:1px solid var(--line)}
 .rins-m li:last-child{border-bottom:0}
 .rins-m li small{display:block;font-size:11px;color:var(--mute)}
+
+/* Client simulé : un bouton qui montre qui c'est (nom, ville, type, statut) et ouvre la recherche. */
+.simhd{min-width:0}
+.simqui{display:inline-flex;align-items:center;gap:10px;max-width:100%;min-height:50px;padding:6px 14px 6px 8px;border:1px solid var(--line2);border-radius:12px;background:var(--surface);font:inherit;color:var(--ink);text-align:left;cursor:pointer;transition:border-color .15s,background-color .15s}
+.simqui:hover{border-color:var(--brand-t);background:var(--hover)}
+.simqui .t{display:grid;min-width:0}
+.simqui .t b{overflow:hidden;font-size:16px;line-height:1.25;text-overflow:ellipsis;white-space:nowrap}
+.simqui .t small{overflow:hidden;font-size:13px;color:var(--ink2);text-overflow:ellipsis;white-space:nowrap}
+.sq-ic,.sc-ic{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:10px;background:var(--brand-soft);color:var(--brand-t)}
+.sq-ic svg.i,.sc-ic svg.i{width:18px;height:18px}
+.sq-ch{flex:none;margin-left:8px;padding-left:12px;border-left:1px solid var(--line);font-size:14px;font-weight:600;color:var(--brand-t)}
+
+/* Recherche du client (fenêtre, ou page quand aucun client n'est choisi). */
+.sc .pal-i{min-height:52px}
+.sc .pal-i .pill{flex:none;white-space:nowrap}
+.sc .pal-i[aria-selected=true] b{color:var(--brand-t)}
+.sc-cur{display:grid;flex:none;color:var(--brand-t)}
+.sc-cur svg.i{width:18px;height:18px}
+.sc-plus{margin:6px 10px 10px;font-size:13px}
+.sc-page .pal{max-height:none}
+.sc-page .pal-l{max-height:none;padding-bottom:10px}
+@media (max-width:700px){
+  .simqui{width:100%}
+  .sc .pal-i{flex-wrap:wrap;column-gap:10px;row-gap:4px}
+  .sc .pal-i .t{flex-basis:calc(100% - 80px)}
+  .sc .pal-i .pill{margin-left:44px}
+  .sc .pal-q input{font-size:17px}
+  #sheet:not(.palette) .sc .pal-q{padding:4px 52px 12px 4px}
+}
