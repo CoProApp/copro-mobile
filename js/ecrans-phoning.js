@@ -54,7 +54,7 @@ const mien = l => !l.created_by || String(l.created_by) === moi(); // pas encore
 const telLien = t => 'tel:' + String(t).replace(/[^\d+]/g, '');
 // Logiciel d'appel de ce poste (réglage local « telephonie », appliqué par app.js à tous les numéros de l'appli).
 const MODES = [
-  ['tel', '3CX pour Windows, ou le téléphone', "Lien tel:. Dans Windows, choisis une fois 3CX pour les liens TEL : Paramètres, Applications, Applications par défaut, Choisir les valeurs par défaut par type de lien, TEL.", '3CX (application)'],
+  ['tel', '3CX pour Windows, ou le téléphone', "Le numéro part directement dans l'application 3CX du Microsoft Store. Sans elle, il passe par l'application choisie dans Windows pour les liens TEL.", '3CX (application)'],
   ['callto', 'Ancienne application 3CX pour Windows', 'Lien callto:, pour le client 3CX des versions précédentes.', '3CX (ancienne application)'],
   ['web', '3CX dans le navigateur', 'Ouvre le client web 3CX de ton entreprise sur le numéro, prêt à appeler.', '3CX (navigateur)']
 ];
@@ -577,9 +577,12 @@ const reglages = () => {
     <fieldset class="f"><legend>Jours de session</legend><div class="pho-jours">${JOURS_SEM.map(([j, l]) => `<label class="check"><input type="checkbox" name="pho_j" value="${j}"${R.jours.includes(j) ? ' checked' : ''}>${l}</label>`).join('')}</div></fieldset>
     <label class="f">Objectif d'appels par session<input type="number" id="pho_obj" min="1" max="500" step="1" value="${R.objectif}" inputmode="numeric"></label>
     <fieldset class="f"><legend>Un clic sur un numéro appelle avec</legend><div class="pho-modes">${MODES.map(([v, l, d]) => `<label class="check"><input type="radio" name="pho_mode" value="${v}"${tel.mode === v ? ' checked' : ''}><span><b>${esc(l)}</b><small>${esc(d)}</small></span></label>`).join('')}</div>
+      <p class="sub" id="pho_3cx_etat" role="status" hidden></p>
       <label class="f">Adresse de ton serveur 3CX (client web)<input type="text" id="pho_3cx" value="${esc(tel.adresse)}" placeholder="monentreprise.3cx.fr" autocomplete="off" spellcheck="false" maxlength="200"></label></fieldset>
     <div class="alerte bad" id="pho_regl_err" role="alert" hidden></div>
     <div class="acts"><button class="btn pri" type="submit">Enregistrer</button><button class="btn" type="button" data-close>Annuler</button></div></form>`);
+  if (window.Natif.estTauri && /windows/i.test(navigator.userAgent)) window.Natif.a3cx().then(ok => { const p = C.$('#pho_3cx_etat'); if (!p) return;
+    p.textContent = ok ? '3CX est détecté sur ce poste.' : "3CX n'est pas détecté sur ce poste : installe l'application 3CX depuis le Microsoft Store, ou appelle par le navigateur."; p.hidden = false; });
 };
 const enregistrerReglages = async f => {
   const jours = [...f.querySelectorAll('[name=pho_j]:checked')].map(x => Number(x.value)), obj = Number(C.$('#pho_obj').value), err = C.$('#pho_regl_err');

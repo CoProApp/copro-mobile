@@ -156,7 +156,9 @@ const PARAMS = { agence: 'Point de départ des tournées', page_tournee_url: 'Pa
   marches: "Appels d'offres : départements suivis sur le BOAMP et dernière recherche",
   societe: 'Société : nom, présentation, coordonnées, sur les documents remis au client',
   logos: 'Logos du bandeau des documents (marques, partenaires) : { images: [{ image: PNG en data URL, nom }] }',
-  rachat: 'Rachat de contrat : pénalité par défaut, en % des loyers restants (penalite_pct)' };
+  rachat: 'Rachat de contrat : pénalité par défaut, en % des loyers restants (penalite_pct)',
+  offre_modele: "Modèle des offres : textes, partenaires, références, fiches des machines ; lots : réglages qui portent ses images" };
+const LOT_OFFRE = /^offre_images_\d{1,2}$/, descriptionDe = cle => PARAMS[cle] || (LOT_OFFRE.test(cle) ? "Images du modèle des offres (PNG ou JPEG en data URL), préparées par l'import du modèle" : undefined);
 P.param = cle => { const l = St().ligne('parametres', cle); return l && !l.deleted_at ? O.copie(l.valeur) : null; };
 // Logo : PNG redessiné dans l'appli (jamais l'image d'origine, donc ni script SVG ni métadonnées), 400 Ko au plus.
 const LOGO = /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, LOGO_MAX = 400000;
@@ -233,8 +235,23 @@ const ecrireParam = async (cle, valeur) => {
   exigerAdmin();
   const avant = St().ligne('parametres', cle);
   if (avant && !avant.deleted_at && O.memeValeur(avant.valeur, valeur)) return avant;
-  return St().enregistrer('parametres', { cle, valeur, description: PARAMS[cle], deleted_at: null });
+  return St().enregistrer('parametres', { cle, valeur, description: descriptionDe(cle), deleted_at: null });
 };
+// Modèle des offres (voir js/offre.js) : les lots d'images d'abord, puis le modèle qui les cite. Tant qu'il n'est pas écrit,
+// l'ancien reste en place ; les lots en trop sont vidés à la fin.
+P.definirModeleOffre = async (modele, lots) => {
+  exigerAdmin();
+  if (!modele || typeof modele !== 'object' || !Array.isArray(lots) || lots.length > window.Offre.LOTS_MAX) throw erreur("Modèle d'offre illisible.");
+  const ancien = objet(P.param('offre_modele')), avant = (Array.isArray(ancien.lots) ? ancien.lots : []).filter(k => LOT_OFFRE.test(k));
+  // Numéros libres : on n'écrit jamais par-dessus les images du modèle en place.
+  const cles = []; for (let i = 1; cles.length < lots.length; i++) if (!avant.includes('offre_images_' + i)) cles.push('offre_images_' + i);
+  for (let i = 0; i < lots.length; i++) await ecrireParam(cles[i], { images: lots[i] });
+  const r = await ecrireParam('offre_modele', { ...modele, lots: cles, le: O.jourISO() });
+  for (const k of avant) await ecrireParam(k, {});
+  return r; };
+P.retirerModeleOffre = async () => { exigerAdmin(); const v = objet(P.param('offre_modele')), r = await ecrireParam('offre_modele', {});
+  for (const k of (Array.isArray(v.lots) ? v.lots : []).filter(x => LOT_OFFRE.test(x))) await ecrireParam(k, {});
+  return r; };
 P.objectifs = () => objet(P.param('objectifs'));
 P.plafondEquipe = () => { const v = objet(P.param('ia')).quota_mensuel_usd; return v != null && Number.isFinite(+v) ? +v : null; };
 // Marge visée : le paramètre (nombre, ou { pct } comme l'accepte catalogue.js), sinon celle du catalogue.
@@ -984,6 +1001,8 @@ P.lireJournal = async ({ tables = '', avant = null, limite = 50 } = {}) => {
   const t = String(tables || '').split(',').filter(x => TABLES_J[x]);
   if (t.length) q += `&table_nom=in.(${t.join(',')})`;
   if (avant != null && Number.isFinite(Number(avant))) q += `&id=lt.${Number(avant)}`;
+  // Les images du modèle des offres pèsent plusieurs Mo et ne se lisent pas ici : la ligne « Modèle des offres » suffit.
+  q += '&or=(ligne_id.is.null,ligne_id.not.like.offre_images_*)';
   const l = await window.Supa.lire('journal', q);
   return Array.isArray(l) ? l : [];
 };
@@ -1060,10 +1079,14 @@ const ligneBande = () => { const b = P.logosBande();
   return `<div class="row logos-adm"><div class="t"><b>Logos du bandeau</b><br><small>Marques, partenaires, labels : en bas de la première page des offres (${LOGOS_MAX} au plus)</small>
     ${b.length ? `<div class="logos-vignettes">${b.map((x, i) => `<span class="logo-vign"><img src="${x.image}" alt="${esc(x.nom || 'Logo ' + (i + 1))}"><button class="btn sm ico ghost" data-logoret="${i}" aria-label="Retirer ${esc(x.nom || 'ce logo')}">${C.icon('trash')}</button></span>`).join('')}</div>` : ''}
     <span class="bandh-acts logo-acts">${b.length < LOGOS_MAX ? `<button class="btn sm" id="logosadd">${C.icon('import')}Ajouter</button>` : ''}</span></div><input type="file" id="logosfile" accept="image/png,image/jpeg,image/webp,image/svg+xml" multiple hidden></div>`; };
+// Modèle des offres : importé d'un dossier préparé (photos, partenaires, références, fiches des machines).
+const ligneModele = () => { const m = window.Offre.modele(), n = Object.keys(m.images).length;
+  return `<div class="row"><div class="t"><b>Modèle des offres</b><br><small>${m.importe ? `Importé${m.le ? ` le ${esc(C.fdate(new Date(m.le + 'T12:00:00')))}` : ''} : ${n} image${n > 1 ? 's' : ''}, ${m.fiches.length} fiche${m.fiches.length > 1 ? 's' : ''} de machine` : 'Pas encore importé : les offres sortent avec des pages neutres'}</small>
+    <span class="bandh-acts logo-acts">${m.importe ? '<button class="btn sm ghost" id="ofmretirer">Retirer</button>' : ''}<button class="btn sm" id="ofmimport">${C.icon('import')}${m.importe ? 'Remplacer' : 'Importer'}</button></span></div></div>`; };
 const carteSociete = () => { const v = objet(P.param('societe')), ag = objet(P.param('agence')), pen = P.penaliteRachat(), c = (k, l, o = '') => `<label class="f">${l}<input type="text" data-soc="${k}" maxlength="${SOC[k]}" value="${val(v[k])}" ${o}></label>`;
   const agTxt = [ag.adresse, [ag.cp, ag.ville].filter(Boolean).join(' ')].filter(Boolean).join(', ');
   return `<section class="card wide"><div class="bandh"><h2>Société et offres</h2><span class="sub">en tête des offres et des réponses aux marchés</span></div>
-    <div class="grid g2 soc-g"><div>${ligneLogo()}${ligneBande()}</div>
+    <div class="grid g2 soc-g"><div>${ligneLogo()}${ligneBande()}${ligneModele()}</div>
     <div class="grid g2 soc-champs">${c('nom', 'Nom de la société', 'placeholder="Raison sociale" autocomplete="organization"')}${c('siret', 'SIRET', 'inputmode="numeric" placeholder="14 chiffres"')}
       ${c('telephone', 'Téléphone', 'inputmode="tel" autocomplete="tel"')}${c('email', 'E-mail', 'inputmode="email" autocomplete="email" spellcheck="false"')}
       ${c('site', 'Site internet', 'inputmode="url" spellcheck="false" placeholder="www.exemple.fr"')}${c('adresse', 'Adresse du siège', `placeholder="${esc(agTxt ? 'vide : ' + agTxt : 'Numéro et rue')}"`)}
@@ -1240,6 +1263,11 @@ document.addEventListener('click', e => {
   if (t.id === 'majtarifs') Promise.resolve().then(() => C.tarifs.ouvrirImport()).catch(echec);
   if (t.id === 'logo') { const i = C.$('#logofile'); if (i) i.click(); }
   if (t.id === 'logosuppr') ecrire(() => P.definirLogo(null), 'Logo retiré des documents');
+  if (t.id === 'ofmimport') window.Offre.ouvrirImport({ retour: () => { C.close(); C.render(); } });
+  if (t.id === 'ofmretirer') {
+    if (t.dataset.confirme !== '1') { t.dataset.confirme = '1'; t.textContent = 'Confirmer : offres neutres'; t.classList.replace('ghost', 'pri'); return; }
+    ecrire(() => P.retirerModeleOffre(), "Modèle d'offre retiré");
+  }
   if (t.id === 'logosadd') { const i = C.$('#logosfile'); if (i) i.click(); }
   if (t.dataset.logoret != null) ecrire(() => P.retirerLogo(+t.dataset.logoret), 'Logo retiré du bandeau');
   if (t.id === 'addq') modalQuestion();

@@ -51,6 +51,16 @@ const ouvrirLien = async url => {
   if (estMobile && /^(tel|callto|mailto):/i.test(url)) { location.href = url; return; }
   window.open(url, '_blank', 'noopener');
 };
+// Appel : sous Windows, le numéro part directement dans 3CX s'il est installé (src-tauri/src/appel.rs), sans
+// dépendre de l'application choisie pour les liens TEL. Sinon, ou si 3CX refuse, le lien s'ouvre comme les autres.
+// Rend true si 3CX a pris le numéro.
+const a3cx = async () => { if (!estTauri) return false; try { return (await invoke('appel_3cx_present')) === true; } catch (e) { return false; } };
+const appeler = async lien => {
+  if (estTauri && /^tel:/i.test(lien) && await a3cx()) {
+    try { await invoke('appel_3cx', { numero: lien.slice(4) }); return true; } catch (e) { console.warn('3CX', e); }
+  }
+  await ouvrirLien(lien); return false;
+};
 
 // Fichiers : seulement ceux que l'utilisateur choisit. En navigateur, le fichier choisi
 // est gardé en mémoire et désigné par un pseudo-chemin « navigateur:N ».
@@ -164,5 +174,5 @@ const plateforme = {
   surFichier: fn => T.event.listen('plateforme', e => fn(e.payload))
 };
 
-window.Natif = { estTauri, estMobile, invoke, config, secret, lienAutorise, ouvrirLien, choisirFichier, choisirFichiers, nomFichier, lireFichier, enregistrerFichier, ouvrirFichier, notificationsPossibles, notifier, sql, imprimer, maj, plateforme };
+window.Natif = { estTauri, estMobile, invoke, config, secret, lienAutorise, ouvrirLien, a3cx, appeler, choisirFichier, choisirFichiers, nomFichier, lireFichier, enregistrerFichier, ouvrirFichier, notificationsPossibles, notifier, sql, imprimer, maj, plateforme };
 }

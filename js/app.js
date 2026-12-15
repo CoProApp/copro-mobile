@@ -352,8 +352,9 @@ document.addEventListener('submit', e => e.preventDefault());
 // Exception : le téléchargement préparé par Natif.enregistrerFichier dans le navigateur
 // (lien « download » vers un blob de cette page).
 // Numéros de téléphone : le clic part vers le logiciel d'appel choisi sur ce poste (réglage local
-// « telephonie ») : lien tel: (3CX pour Windows ou mobile, ou l'appli de téléphone), callto: (ancienne
-// application 3CX) ou client web 3CX ouvert sur le numéro (adresse https du serveur 3CX).
+// « telephonie ») : lien tel: (envoyé directement à 3CX s'il est installé, voir Natif.appeler ; sinon l'appli
+// de téléphone), callto: (ancienne application 3CX) ou client web 3CX ouvert sur le numéro (adresse https
+// du serveur 3CX).
 const MODES_TEL = ['tel', 'callto', 'web'];
 C.telephonie = () => {
   const t = (window.Store && window.Store.pret && window.Store.local.lire('telephonie')) || {};
@@ -378,7 +379,7 @@ document.addEventListener('click', e => {
   const a = e.target.closest && e.target.closest('a[href]'); if (!a) return;
   const h = a.getAttribute('href') || '';
   if (a.hasAttribute('download') && h.startsWith(`blob:${location.origin}/`)) return;
-  if (window.Natif.lienAutorise(h)) { e.preventDefault(); window.Natif.ouvrirLien(C.lienAppel(h)).catch(err => C.toast(err.message)); }
+  if (window.Natif.lienAutorise(h)) { e.preventDefault(); window.Natif.appeler(C.lienAppel(h)).then(ok => { if (ok) C.toast('Numéro envoyé à 3CX'); }).catch(err => C.toast(err.message || String(err))); }
   else if (/^[a-z][a-z0-9+.-]*:/i.test(h)) { e.preventDefault(); C.toast('Lien refusé : seuls les liens https, tel:, callto: et mailto: sont ouverts'); }
 }, true);
 document.addEventListener('click', e => {

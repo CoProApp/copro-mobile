@@ -91,6 +91,7 @@ const anneeLoc = (k, d) => Math.floor(datedifM(debutLoc(k), d) / 12);
 const loyerA = (k, L, d, ref) => { if (!progressif(k)) return L; const a = anneeLoc(k, d), b = anneeLoc(k, ref); if (a === b) return L;
   const ar = v => k.arrondi === 'euro' ? Math.round(v) : Math.round(v * 100) / 100, q = 1 + k.hausse / 100;
   return ar(ar(L / Math.pow(q, b)) * Math.pow(q, a)); };
+const param = k => { try { const st = St(), l = st && st.pret ? st.ligne('parametres', k) : null; return l && !l.deleted_at && l.valeur && typeof l.valeur === 'object' ? l.valeur : null; } catch (e) { return null; } };
 const pctDefaut = () => { const v = param('rachat'), n = v ? Number(v.penalite_pct) : NaN; return Number.isFinite(n) ? n : 0; };
 const pctDe = R => R.pct == null || R.pct === '' || !isFinite(+R.pct) ? pctDefaut() : +R.pct;
 // Solde de la location à la date X : loyers restants, actualisation, pénalité (ou abattement), frais, valeur résiduelle.
@@ -220,7 +221,7 @@ const sauver = async id => {
   const k = contenu(s), T = totaux(s), b = CAT.location[s.fin.bailleur];
   try {
     await St().enregistrer('simulations', { id: s.rowId, compte_id: c.id, titre: ('Simulation ' + court(c.nom)).slice(0, 200), ...k, totaux: totauxLigne(T),
-      statut: s.statut, opportunite_id: s.oppId || null, grille_id: CAT.source === 'base' && s.fin.mode === 'loc' && b ? s.fin.bailleur : null });
+      statut: s.statut, opportunite_id: s.oppId || null, grille_id: CAT.source === 'base' && b && (T.offres.length ? T.offres.some(o => o.mode === 'loc') : s.fin.mode === 'loc') ? s.fin.bailleur : null });
     s.vu = canon(k); s.enregistreLe = new Date();
   } catch (e) { s.sale = true; s.erreurSave = e.message || String(e); }
   s.enCours = false;
@@ -254,21 +255,36 @@ const qteTxt = (q, per, prorata, mois) => prorata ? `${(+q.toFixed(2)).toLocaleS
 const restantTxt = (rc, per) => qteTxt(rc.n, per, rc.prorata, rc.manuel ? null : rc.mois);
 // Montant par mois d'une ligne : son prix ramené au mois et ses options payées chaque mois.
 const recM = x => CAT.parMois(x.total, x.per) + x.rec.reduce((t, r) => t + CAT.parMois(r.pv, r.per), 0);
+// Trois offres séparées, jamais regroupées : copieur, téléphonie (accès internet et mobiles compris), informatique (window.Offre).
+// Chacune a son matériel, son financement et ses prix ; le rachat entre dans une seule : celle choisie, sinon le copieur.
+const OF = () => window.Offre;
+// Location ou achat : un choix par offre (s.fin.modes), sinon celui de la simulation (s.fin.mode).
+const modeDe = (s, k) => { const v = (s.fin.modes || {})[k]; return v === 'loc' || v === 'achat' ? v : s.fin.mode; };
+const modeRachat = s => { const o = totaux(s).offres.find(x => x.rach); return o ? o.mode : s.fin.mode; };
+const offreRachat = (s, offres) => { const avec = offres.filter(o => o.L.length), choix = avec.find(o => o.k === s.rachat.offre);
+  return (choix || avec.find(o => o.k === 'copieur') || avec.find(o => o.mat > 0) || avec[0] || offres.find(o => o.k === 'copieur')).k; };
+// Plusieurs loyers : sommes, et le premier refus avec le nom de son offre.
+const cumulLoyers = offres => { const L = offres.filter(o => o.loc); if (L.length < 2) return L.length ? L[0].loc : null;
+  const bons = L.filter(o => o.loc.ok), refus = L.find(o => !o.loc.ok);
+  return { ok: !refus, plusieurs: true, trim: bons.reduce((t, o) => t + o.loc.trim, 0), mois: bons.reduce((t, o) => t + o.loc.mois, 0), msg: refus ? `${refus.nom} : ${refus.loc.msg}` : '' }; };
 const totaux = (s = sim()) => {
-  const L = s.lignes.map(l => ({ l, ...CAT.calc(l) }));
-  const fin = L.filter(x => x.per === 'u' && x.p.fin), mat = fin.reduce((t, x) => t + x.total, 0), rach = estRachat(s) ? solde(s) : 0;
-  // Matériel à payer, rachat compris.
-  const brut = mat + rach, base = r2(brut);
-  const loc = s.fin.mode === 'loc' && base > 0 ? CAT.loyer(s.fin, base) : null, cp = CAT.copies(s.lignes, s.volumes, s.cpc);
+  const L = s.lignes.map(l => ({ l, ...CAT.calc(l) })), rach = estRachat(s) ? solde(s) : 0, cp = CAT.copies(s.lignes, s.volumes, s.cpc);
+  const toutes = OF().CLES.map(k => { const ll = L.filter(x => OF().offreDe(x.m) === k), fin = ll.filter(x => x.per === 'u' && x.p.fin);
+    return { k, mode: modeDe(s, k), nom: OF().OFFRES[k].nom, court: OF().OFFRES[k].court, metiers: OF().OFFRES[k].metiers, L: ll, fin, mat: fin.reduce((t, x) => t + x.total, 0), rach: 0 }; });
+  if (rach) { const k = offreRachat(s, toutes); toutes.find(o => o.k === k).rach = rach; }
   const parM = {}; C.METIERS.forEach(m => { parM[m] = { prop: 0, n: 0, unique: 0, touche: false }; });
-  L.forEach(x => { const o = parM[x.m]; o.n++; o.prop += recM(x); if (x.per === 'u' && (!x.p.fin || s.fin.mode === 'achat')) o.unique += x.total; if (x.fas) o.unique += x.fas.pv; });
-  // Le loyer se répartit entre métiers selon leur part du matériel à payer.
-  const part = m => brut ? (fin.filter(x => x.m === m).reduce((t, x) => t + x.total, 0) + (m === 'Copieurs' ? rach : 0)) / brut : 0;
-  C.METIERS.forEach(m => { const k = part(m); if (!k) return; parM[m].touche = true;
-    if (loc && loc.ok) parM[m].prop += loc.mois * k;
-    if (s.fin.mode === 'achat') parM[m].unique += m === 'Copieurs' ? rach : 0; });
+  toutes.forEach(o => { const achat = o.mode === 'achat';
+    o.L.forEach(x => { const p = parM[x.m]; p.n++; p.prop += recM(x); if (x.per === 'u' && (!x.p.fin || achat)) p.unique += x.total; if (x.fas) p.unique += x.fas.pv; });
+    // Matériel à payer, rachat compris ; le loyer se répartit entre les métiers de l'offre selon leur part.
+    o.brut = o.mat + o.rach; o.base = r2(o.brut); o.loc = !achat && o.base > 0 ? CAT.loyer(s.fin, o.base) : null;
+    const matDe = m => o.fin.filter(x => x.m === m).reduce((t, x) => t + x.total, 0), porteur = o.metiers.slice().sort((a, b) => matDe(b) - matDe(a))[0];
+    o.metiers.forEach(m => { const v = matDe(m) + (m === porteur ? o.rach : 0); if (!v || !o.brut) return; parM[m].touche = true;
+      if (o.loc && o.loc.ok) parM[m].prop += o.loc.mois * v / o.brut;
+      if (achat && m === porteur) parM[m].unique += o.rach; }); });
   parM.Copieurs.prop += cp.total;
-  const maint = cp.total + L.filter(x => x.p.maint).reduce((t, x) => t + recM(x), 0);
+  toutes.forEach(o => { o.maint = (o.k === 'copieur' ? cp.total : 0) + o.L.filter(x => x.p.maint).reduce((t, x) => t + recM(x), 0);
+    o.mois = o.metiers.reduce((t, m) => t + parM[m].prop, 0); o.unique = o.metiers.reduce((t, m) => t + parM[m].unique, 0); });
+  const offres = toutes.filter(o => o.L.length || o.rach), som = c => toutes.reduce((t, o) => t + o[c], 0), mat = som('mat'), brut = som('brut'), base = r2(brut), loc = cumulLoyers(offres), maint = som('maint');
   // Un nouvel équipement ne remplace rien : pas de dépense actuelle, donc pas de comparatif.
   const avecActuel = s.type !== 'creation', act = {}; C.METIERS.forEach(m => { act[m] = avecActuel ? s.actuel.filter(a => a.m === m).reduce((t, a) => t + (+a.v || 0), 0) : 0; });
   // Un métier sans ligne proposée garde sa dépense actuelle.
@@ -281,7 +297,7 @@ const totaux = (s = sim()) => {
   const margeU = U.reduce((t, x) => t + x.marge, 0) + fas.reduce((t, x) => t + x.fas.pv - x.fas.pa, 0), achatU = U.reduce((t, x) => t + x.achat, 0) + fas.reduce((t, x) => t + x.fas.pa, 0);
   const margeR = L.reduce((t, x) => t + CAT.parMois(x.marge, x.per) + x.rec.reduce((u, r) => u + CAT.parMois(r.pv - r.pa, r.per), 0), 0);
   const duree = loc ? s.fin.duree * 3 : 60;
-  const T = { L, mat, rach, brut, base, loc, cp, maint, parM, comp, actuel, propose, offre, unique, eco, eco5: eco * 60 - unique, margeU, achatU, pct: achatU ? margeU / achatU * 100 : 0, margeR, duree, retour: eco > 0 && unique > 0 ? Math.ceil(unique / eco) : eco > 0 ? 0 : null };
+  const T = { L, offres, mat, rach, brut, base, loc, cp, maint, parM, comp, actuel, propose, offre, unique, eco, eco5: eco * 60 - unique, margeU, achatU, pct: achatU ? margeU / achatU * 100 : 0, margeR, duree, retour: eco > 0 && unique > 0 ? Math.ceil(unique / eco) : eco > 0 ? 0 : null };
   T.alertes = alertes(s, T); return T;
 };
 // Règles du catalogue (requiert, incompatible, recommandé) : un produit ou une option présent dans la proposition.
@@ -302,7 +318,7 @@ const alertes = (s, T) => { const a = [], cp = T.cp;
     if (r.regle === 'requiert' && !cible) a.push(['bad', r.message || `${sujet} : à vendre avec ${c}`]);
     if (r.regle === 'incompatible' && cible) a.push(['bad', r.message || `${sujet} et ${c} ne vont pas ensemble`]);
     if (r.regle === 'recommande' && !cible) a.push(['info', r.message || `${sujet} : pense à ${c}`]); });
-  if (T.loc && !T.loc.ok) a.push(['bad', T.loc.msg]);
+  T.offres.filter(o => o.loc && !o.loc.ok).forEach(o => a.push(['bad', T.offres.length > 1 ? `${o.nom} : ${o.loc.msg}. Passe cette offre en achat, ou complète-la.` : o.loc.msg]));
   if (T.achatU && T.pct < CAT.margeCible) a.push(['warn', `Marge de ${Math.round(T.pct)} % : sous ton objectif de ${CAT.margeCible} %`]);
   if (cp.has && cp.forfait) a.push(['info', `Forfait SAV minimum appliqué : ${eur(cp.sav * 3)} par trimestre`]);
   else if (cp.has && (s.volumes.nb < cp.engNb || s.volumes.coul < cp.engCoul)) a.push(['info', `Engagement minimum : ${nf(cp.engNb * 3)} copies noir et ${nf(cp.engCoul * 3)} couleur par trimestre, facturées même si non faites`]);
@@ -347,7 +363,7 @@ const bilanHTML = (s, T) => { const cmp = T.actuel > 0 && T.L.length > 0;
   return `${tete}<dl class="bl">${dl.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
   <div class="mrg int"><div class="mh"><span>Ta marge</span><b>${eur(T.margeU)}, ${Math.round(T.pct)} %</b></div><div class="tgt" data-tip="Ton objectif : ${esc(CAT.margeCible)} % sur le prix d'achat" tabindex="0"><i class="${T.pct < CAT.margeCible ? 'lo' : ''}" style="width:${Math.max(0, Math.min(100, T.pct / ((CAT.margeCible || 25) * 2) * 100))}%"></i><em style="left:50%"></em></div><small class="sub">+ ${e2(T.margeR)} par mois sur les abonnements</small></div>
   ${T.alertes.length ? `<button class="alink int" data-simtab="offre" data-goal="alertes">${C.icon('alerte')}${T.alertes.length} point${pl(T.alertes.length)} de vigilance</button>` : ''}
-  <button class="btn sm bilan-r" data-offre ${T.L.length ? '' : 'disabled'}>${C.icon('doc')}Voir l'offre</button>`; };
+  <button class="btn sm bilan-r" data-offre ${T.L.length ? '' : 'disabled'}>${C.icon('doc')}${T.offres.length > 1 ? 'Voir les offres' : "Voir l'offre"}</button>`; };
 // Bandeau du résultat en bas de l'écran, quand le bilan n'est pas à côté (écran étroit, téléphone) : un appui mène au bilan.
 const barreHTML = (s, T) => { const a = T.alertes.filter(x => x[0] !== 'info').length, cmp = T.actuel > 0 && T.L.length > 0;
   return `<button class="sb" data-simbilan aria-label="Voir le bilan détaillé">${cmp ? `<span class="sb-e ${T.eco >= 0 ? '' : 'neg'}"><small>${T.eco >= 0 ? 'Économie client' : 'Surcoût client'}</small><b>${eur(Math.abs(T.eco))} par mois</b></span>` : `<span class="sb-e"><small>Ton offre</small><b>${eur(T.offre)} par mois</b></span>`}`
@@ -445,13 +461,16 @@ const ranger = L => L.slice().sort((a, b) => { const x = rang(a.p), y = rang(b.p
 const lignesMetier = L => { const plusieurs = new Set(L.map(x => x.p.f + '|' + x.p.g)).size > 1;
   return L.map((x, i) => `${plusieurs && (!i || L[i - 1].p.f + '|' + L[i - 1].p.g !== x.p.f + '|' + x.p.g) ? `<div class="ln-cat">${esc(x.p.g || 'Autres')}</div>` : ''}${ligneHTML(x)}`).join(''); };
 const sousTotal = (T, m) => { const o = T.parM[m]; return `${eur(o.prop)} par mois${o.unique ? ` + ${eur(o.unique)} à l'installation` : ''}`; };
-// Financement : matériel, rachat ajouté, puis le loyer ou le prix à la commande.
-const finInfo = (s, T) => { const l = [T.mat ? ['Matériel', T.mat] : null, T.rach ? [s.type === 'rachat2x' ? 'Rachat, 1re étape (loyers pris en charge)' : 'Rachat du contrat en cours', T.rach] : null].filter(Boolean);
+// Financement, offre par offre : matériel, rachat ajouté, puis le loyer ou le prix à la commande.
+const finOffre = (s, o) => { const l = [o.mat ? ['Matériel', o.mat] : null, o.rach ? [s.type === 'rachat2x' ? 'Rachat, 1re étape (loyers pris en charge)' : 'Rachat du contrat en cours', o.rach] : null].filter(Boolean);
   const det = l.length > 1 ? l.map(([a, v]) => `<div class="fi"><span>${a}</span><b>${v < 0 ? '−' : ''}${eur(Math.abs(v))}</b></div>`).join('') : '';
-  if (s.fin.mode === 'achat') return `${det}<div class="fi tot"><span>Payé à la commande</span><b>${eur(T.base)} HT</b></div>`;
-  if (!T.loc) return det + (T.brut > 0 ? '' : '<p class="empty">Aucun matériel à financer.</p>');
-  if (!T.loc.ok) return `${det}<div class="alerte bad">${C.icon('alerte')}<span>${esc(T.loc.msg)}</span></div>`;
-  return `${det}<div class="fi"><span>Montant financé</span><b>${eur(T.base)}</b></div><div class="fi"><span>Tranche ${T.loc.a == null ? 'à partir de ' + nf(T.loc.de) : nf(T.loc.de) + ' à ' + nf(T.loc.a)} €, coefficient</span><b>${T.loc.coef.toLocaleString('fr-FR')} %</b></div><div class="fi tot"><span>Loyer${s.fin.mandat ? `, +${pctF((T.loc.majoration - 1) * 100)} % mandat` : ''}</span><b>${e2(T.loc.trim)} HT par trimestre</b></div><p class="sub">soit ${e2(T.loc.trim * (1 + TVA))} TTC par trimestre</p>`; };
+  if (o.mode === 'achat') return `${det}<div class="fi tot"><span>Payé à la commande</span><b>${eur(o.base)} HT</b></div>`;
+  if (!o.loc) return det;
+  if (!o.loc.ok) return `${det}<div class="alerte bad">${C.icon('alerte')}<span>${esc(o.loc.msg)}</span></div>`;
+  return `${det}<div class="fi"><span>Montant financé</span><b>${eur(o.base)}</b></div><div class="fi"><span>Tranche ${o.loc.a == null ? 'à partir de ' + nf(o.loc.de) : nf(o.loc.de) + ' à ' + nf(o.loc.a)} €, coefficient</span><b>${o.loc.coef.toLocaleString('fr-FR')} %</b></div><div class="fi tot"><span>Loyer${s.fin.mandat ? `, +${pctF((o.loc.majoration - 1) * 100)} % mandat` : ''}</span><b>${e2(o.loc.trim)} HT par trimestre</b></div><p class="sub">soit ${e2(o.loc.trim * (1 + TVA))} TTC par trimestre, ${e2(o.loc.mois)} HT par mois</p>`; };
+const segMode = o => `<div class="seg" role="radiogroup" aria-label="Financement : ${esc(o.nom)}">${[['loc', 'Location'], ['achat', 'Achat']].map(([k, l]) => `<button role="radio" aria-checked="${o.mode === k}" data-finmode="${k}" data-finof="${o.k}">${l}</button>`).join('')}</div>`;
+const finInfo = (s, T) => { const L = T.offres.filter(o => o.brut > 0); if (!L.length) return '<p class="empty">Aucun matériel à financer.</p>';
+  return L.map(o => `${L.length > 1 ? `<div class="bandh fi-o"><h3>${esc(o.nom)}</h3>${segMode(o)}</div>` : ''}${finOffre(s, o)}`).join(''); };
 // Maintenance proposée : pages au coût copie et forfaits de maintenance, un contrat à part.
 const copInfo = (s, T) => { const r = [], cp = T.cp;
   if (cp.has) r.push([`${nf(cp.fNb)} pages noir + ${nf(cp.fCoul)} couleur par mois${cp.forfait ? ' (forfait SAV minimum)' : ''}`, cp.total]);
@@ -553,7 +572,7 @@ const rachatDetail = s => { const k = s.contrat, rc = rachatCalc(s), R = s.racha
       ...(rc.bailleur != null ? [[`Solde écrit du bailleur pour la location, retenu${Math.abs(ecart) >= 0.01 ? ` (${ecart > 0 ? '+' : '−'}${e2(Math.abs(ecart))} par rapport à l'estimation)` : ''}${rc.ext ? ` + ${e2(rc.ext)} d'autres postes` : ''}`, `${e2(rc.total)} HT`]] : []),
       ['Soit, TVA à 20 % comprise', `${e2(rc.total * (1 + TVA))} TTC`, 'ttc']])}
     ${datesHTML(k, rc, rc.manuel ? `Les ${rc.n} échéances, une par ${perMot(k.perLoyer)} à partir du rachat` : `Voir les ${rc.n} date${pl(rc.n)} d'échéance`)}
-    <p class="sub mt">${rc.total > 0 ? `Le rachat ${s.fin.mode === 'achat' ? 'est payé à la commande, avec le matériel' : 'entre dans le montant financé par la nouvelle location'} : ${eur(rc.total)} HT.` : 'Rien à racheter à cette date.'}</p>`; };
+    <p class="sub mt">${rc.total > 0 ? `Le rachat ${modeRachat(s) === 'achat' ? 'est payé à la commande, avec le matériel' : 'entre dans le montant financé par la nouvelle location'} : ${eur(rc.total)} HT.` : 'Rien à racheter à cette date.'}</p>`; };
 // Prix HT par période d'un groupe d'échéances : le loyer, ou de tel à tel loyer quand il augmente chaque année.
 const prixLoyers = (k, L, montants) => { const a = montants[0], b = montants[montants.length - 1];
   return montants.length && Math.abs(b - a) >= 0.005 ? `${e2(a)}<small>à ${e2(b)}, par ${perMot(k.perLoyer)}</small>` : `${e2(montants.length ? a : L)}<small>par ${perMot(k.perLoyer)}</small>`; };
@@ -568,7 +587,7 @@ const lignesArret = (k, e) => [
 const echeancier2x = (s, rc, d) => { const k = s.contrat, auj = midi(new Date()), deb = debutLoc(k), D = rc.D, D2 = d.D2, lignes = new Map();
   const ligne = x => { const c = O.jourISO(x); if (!lignes.has(c)) lignes.set(c, { d: x }); return lignes.get(c); };
   (echeancesDues(k, deb || D) || []).forEach((x, i) => { const l = ligne(x); l.n = deb ? i + 1 : null; l.v = loyerA(k, rc.L, debutPeriode(k, x), auj); l.st = x < D ? 'paye' : x < D2 ? 'nous' : 'arret'; });
-  const nC = s.fin.mode === 'loc' ? Math.max(0, Math.round(+s.fin.duree) || 0) : 0;
+  const nC = modeRachat(s) === 'loc' ? Math.max(0, Math.round(+s.fin.duree) || 0) : 0;
   for (let i = 0; i < nC; i++) { ligne(ajoutMois(D, 3 * i)).c1 = i + 1; ligne(ajoutMois(D2, 3 * i)).c2 = i + 1; }
   const L = [...lignes.values()].sort((a, b) => a.d - b.d), fin1 = nC ? ajoutMois(D, 3 * (nC - 1)) : null;
   // Repères du tableau : début de la prise en charge, arrêt du contrat, fin du contrat 1 (étude pour le renouvellement du parc).
@@ -674,30 +693,36 @@ const maintPropHTML = (s, T) => { const mp = produitMaint(), lm = mp && s.lignes
     ${T.cp.has ? `<div class="grid g2 mt"><label class="f">Prix page noir<span class="unit"><input type="number" step="0.0001" min="0" value="${s.cpc.nb}" data-cpc="nb"><i>€</i></span><small class="sub int">minimum ${cpcF(T.cp.minNb)}</small></label><label class="f">Prix page couleur<span class="unit"><input type="number" step="0.0001" min="0" value="${s.cpc.coul}" data-cpc="coul"><i>€</i></span><small class="sub int">minimum ${cpcF(T.cp.minCoul)}</small></label>
       <label class="f">Pages noir par mois<span class="unit"><input type="number" min="0" value="${s.volumes.nb}" data-vol="nb"><i>pages</i></span></label><label class="f">Pages couleur par mois<span class="unit"><input type="number" min="0" value="${s.volumes.coul}" data-vol="coul"><i>pages</i></span></label></div>` : ''}
     <div id="copinfo" class="mt">${copInfo(s, T)}</div></section>`; };
-const vueOffre = (s, T) => { const b = CAT.location[s.fin.bailleur], maj = b ? b.majoration || CAT.majoration : CAT.majoration, fin = T.mat > 0 || T.rach > 0, mt = maintPropHTML(s, T);
+const vueOffre = (s, T) => { const b = CAT.location[s.fin.bailleur], maj = b ? b.majoration || CAT.majoration : CAT.majoration, fin = T.mat > 0 || T.rach > 0, mt = maintPropHTML(s, T), avecL = T.offres.filter(o => o.L.length), finL = T.offres.filter(o => o.brut > 0);
   return `${s.retirees && s.retirees.length ? `<div class="alerte warn">${C.icon('alerte')}<span>${s.retirees.length > 1 ? `${s.retirees.length} produits ne sont plus` : 'Un produit n\'est plus'} au catalogue, retiré${pl(s.retirees.length)} de la proposition : ${esc(s.retirees.join(', '))}.</span></div>` : ''}
   <section class="card flush"><div class="bandh pad"><h2>Ta proposition</h2><button class="btn sm" id="catalogue">${C.icon('search')}Chercher un produit</button></div>
     ${C.METIERS.map(m => { const L = ranger(T.L.filter(x => x.m === m)), f = familleDe(m), a = T.comp.find(x => x.m === m), act = a ? a.act : 0; if (!f && !L.length) return '';
       return `<div class="grp-m${L.length ? '' : ' vide'}" data-grp="${esc(m)}"><div class="grp-h"><span class="met ${C.mc(m)}">${esc(m)}</span><span class="gst">${L.length ? sousTotal(T, m) : act ? `${eur(act)} par mois aujourd'hui, gardé tel quel` : 'rien de proposé'}</span>${f ? `<button class="btn sm${L.length ? ' ghost' : ''}" data-catouvre="${esc(f)}" aria-label="${L.length ? 'Ajouter' : 'Proposer'} : ${esc(m)}">${C.icon('ajout')}${L.length ? 'Ajouter' : 'Proposer'}</button>` : ''}</div>${lignesMetier(L)}</div>`; }).join('')}</section>
-  ${fin || mt ? `<div class="grid${fin && mt ? ' g2' : ''}">` : ''}${fin ? `<section class="card"><div class="bandh"><h2>Financement du matériel</h2><div class="seg" role="radiogroup" aria-label="Mode de financement">${[['loc', 'Location'], ['achat', 'Achat']].map(([k, l]) => `<button role="radio" aria-checked="${s.fin.mode === k}" data-finmode="${k}">${l}</button>`).join('')}</div></div>
-      ${s.fin.mode === 'loc' && b ? `<label class="f">Bailleur<select data-fin="bailleur">${Object.entries(CAT.location).map(([k, v]) => `<option value="${esc(k)}" ${k === s.fin.bailleur ? 'selected' : ''}>${esc(v.nom)}</option>`).join('')}</select></label>
+  ${fin || mt ? `<div class="grid${fin && mt ? ' g2' : ''}">` : ''}${fin ? `<section class="card"><div class="bandh"><h2>Financement du matériel</h2>${finL.length === 1 ? segMode(finL[0]) : '<span class="sub">un contrat par offre</span>'}</div>
+      ${finL.some(o => o.mode === 'loc') && b ? `<label class="f">Bailleur<select data-fin="bailleur">${Object.entries(CAT.location).map(([k, v]) => `<option value="${esc(k)}" ${k === s.fin.bailleur ? 'selected' : ''}>${esc(v.nom)}</option>`).join('')}</select></label>
       <div class="f mt"><span>Durée</span><div class="chips">${(CAT.durees || []).map(d => `<button class="chip" data-duree="${d}" aria-pressed="${d === s.fin.duree}" ${b.durees[d] ? '' : `disabled data-tip="${esc(b.nom)} ne finance pas sur ${d} trimestres"`}>${d} trim.</button>`).join('')}</div></div>
       <label class="check mt"><input type="checkbox" data-fin="mandat" ${s.fin.mandat ? 'checked' : ''}> Mandat administratif ou virement (+${pctF((maj - 1) * 100)} %)</label>` : ''}
+      ${T.rach && avecL.length > 1 ? `<label class="f mt">Rachat intégré à<select data-fin="rachat">${avecL.map(o => `<option value="${o.k}" ${o.rach ? 'selected' : ''}>${esc(o.nom)}</option>`).join('')}</select></label>` : ''}
       <div id="fininfo" class="mt">${finInfo(s, T)}</div></section>` : ''}${mt}${fin || mt ? '</div>' : ''}
   <section class="card int" id="alertes"><div class="bandh"><h2>Points de vigilance</h2></div><div id="alertes-l" class="alertes">${alertesHTML(T)}</div></section>
-  <div class="acts end"><button class="btn pri" data-simtab="fin">${T.actuel > 0 ? "Voir le comparatif et l'offre" : "Voir l'offre"} ${C.icon('fleche')}</button></div>`; };
+  <div class="acts end"><button class="btn pri" data-simtab="fin">${T.actuel > 0 ? 'Voir le comparatif et ' : 'Voir '}${T.offres.length > 1 ? 'les offres' : "l'offre"} ${C.icon('fleche')}</button></div>`; };
 
 // ---------- Étape 3 : comparatif (s'il y a une dépense actuelle) et offre ----------
 const affaire = s => s.oppId && St() && St().pret && (St().ligne('opportunites', s.oppId) || {}).deleted_at == null && St().ligne('opportunites', s.oppId);
-const chiffresOffre = (s, T) => [['Par mois', `${eur(T.offre)} HT`, `soit ${eur(T.offre * (1 + TVA))} TTC`],
-  T.loc && T.loc.ok ? ['Loyer', `${e2(T.loc.trim)} HT`, `par trimestre, sur ${s.fin.duree} trimestres`] : null,
-  T.maint ? ['Maintenance', `${eur(T.maint)} HT`, 'par mois, contrat distinct'] : null,
-  T.unique > 0 ? ["À l'installation", `${eur(T.unique)} HT`, 'une fois'] : null,
-  T.actuel > 0 ? [T.eco >= 0 ? 'Économie' : 'Surcoût', eur(Math.abs(T.eco) * 12), 'HT par an'] : null].filter(Boolean);
+// Chiffres d'une offre, sur sa carte.
+const chiffresOffre = (s, o) => [['Par mois', `${eur(o.mois)} HT`, `soit ${eur(o.mois * (1 + TVA))} TTC`],
+  o.loc ? o.loc.ok ? ['Loyer', `${e2(o.loc.trim)} HT`, `par trimestre, sur ${s.fin.duree} trimestres`] : ['Loyer', '<span class="pill red">à revoir</span>', 'voir les points de vigilance'] : null,
+  o.maint ? ['Maintenance', `${eur(o.maint)} HT`, o.k === 'copieur' ? 'par mois, contrat distinct' : 'par mois'] : null,
+  o.rach ? [s.type === 'rachat2x' ? 'Rachat, 1re étape' : 'Rachat', `${eur(o.rach)} HT`, o.mode === 'loc' ? 'compris dans le loyer' : 'compris dans le prix'] : null,
+  o.unique > 0 ? [o.mode === 'achat' ? 'À la commande' : "À l'installation", `${eur(o.unique)} HT`, 'une fois'] : null].filter(Boolean);
 const logoRegle = () => !!(C.pilotage && C.pilotage.logo && C.pilotage.logo());
+// Modèle d'offre de l'équipe (photos, partenaires, références, fiches) : importé une fois par un administrateur.
+const modeleAvis = () => C.estDemo() || OF().modele().importe ? '' : `<div class="alerte info mt">${C.icon('info')}<span>${C.isAdmin() ? "Le modèle d'offre de ton équipe n'est pas encore importé : l'offre sort avec des pages neutres, sans photos, partenaires ni références." : "Le modèle d'offre de ton équipe n'est pas encore importé : demande à ton administrateur de l'ajouter dans Administration."}</span>${C.isAdmin() ? `<button class="btn sm" id="ofmodele">${C.icon('import')}Importer le modèle</button>` : ''}</div>`;
 const logoAvis = () => logoRegle() || C.estDemo() ? '' : C.isAdmin()
-  ? `<div class="alerte info mt">${C.icon('info')}<span>Ton logo n'est pas encore réglé : il s'affichera en tête de l'offre et des documents remis au client.</span><button class="btn sm" id="oflogo">${C.icon('import')}Ajouter le logo</button><input type="file" id="oflogofile" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden></div>`
+  ? `<div class="alerte info mt">${C.icon('info')}<span>Ton logo n'est pas encore réglé : il s'affichera en tête du comparatif et des autres documents remis au client.</span><button class="btn sm" id="oflogo">${C.icon('import')}Ajouter le logo</button><input type="file" id="oflogofile" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden></div>`
   : `<div class="alerte info mt">${C.icon('info')}<span>Le logo de ta société n'est pas encore réglé : demande à ton administrateur de l'ajouter dans Administration.</span></div>`;
+const carteOffre = (s, o) => `<article class="of-carte" data-ofcarte="${o.k}"><b>${esc(o.nom)}</b><dl>${chiffresOffre(s, o).map(([k, v, sub]) => `<div><dt>${k}</dt><dd>${v}</dd><dt>${sub}</dt></div>`).join('')}</dl>
+  <div class="acts"><button class="btn pri" data-offre="${o.k}">${C.icon('doc')}Voir et imprimer</button><button class="btn" data-ofmail="${o.k}">${C.icon('mail')}Envoyer par email</button></div></article>`;
 const vueFin = (s, T) => { const cmp = T.actuel > 0 && T.L.length > 0;
   return `${cmp ? `<section class="card"><div class="bandh"><h2>Par métier, chaque mois</h2><button class="btn sm ghost twinb" data-twin="fig-db" aria-pressed="false">${C.icon('filtre')}Tableau</button></div>
     <div class="legend"><span><i class="dot-a"></i>Aujourd'hui</span><span><i class="dot-b"></i>Proposition</span></div>
@@ -705,10 +730,10 @@ const vueFin = (s, T) => { const cmp = T.actuel > 0 && T.L.length > 0;
     <div class="scroll twin" id="t-fig-db" hidden><table><thead><tr><th>Métier</th><th class="num">Aujourd'hui</th><th class="num">Proposition</th><th class="num">Écart</th></tr></thead><tbody>${T.comp.map(x => `<tr><td>${esc(x.m)}</td><td class="num">${e2(x.act)}</td><td class="num">${e2(x.prop)}</td><td class="num">${e2(x.prop - x.act)}</td></tr>`).join('')}</tbody></table></div></section>
   <section class="card"><div class="bandh"><h2>${T.eco > 0 ? (T.retour ? `Rentabilisé au ${T.retour}${T.retour === 1 ? 'er' : 'e'} mois, puis ${eur(T.eco)} gagnés chaque mois` : `${eur(T.eco)} gagnés dès le premier mois`) : 'Pas d\'économie avec cette proposition'}</h2></div>
     <div class="fig h240" id="fig-cumul"><svg role="img" aria-label="Économie cumulée pour le client sur la durée du contrat"></svg></div></section>` : ''}
-  <section class="card" id="simoffre"><div class="bandh"><h2>Ton offre</h2><span class="sub">${esc(TYPES_OFFRE[s.type].nom)}</span></div>
-    ${T.L.length ? `<div class="ofk">${chiffresOffre(s, T).map(([k, v, sub]) => `<div><small>${k}</small><b>${v}</b><small>${sub}</small></div>`).join('')}</div>` : '<p class="empty">Ajoute des produits dans « Ta proposition » pour générer l\'offre.</p>'}
-    ${logoAvis()}
-    <div class="acts"><button class="btn pri" data-offre ${T.L.length ? '' : 'disabled'}>${C.icon('doc')}Voir et imprimer l'offre</button><button class="btn" id="envoimail" ${T.L.length ? '' : 'disabled'}>${C.icon('mail')}Envoyer par email</button><button class="btn" id="creeraff" ${s.lignes.length ? '' : 'disabled'}>${C.icon('pipeline')}${affaire(s) ? 'Mettre à jour l\'affaire' : 'Créer l\'affaire'}</button></div></section>`; };
+  <section class="card" id="simoffre"><div class="bandh"><h2>${T.offres.length > 1 ? 'Tes offres' : 'Ton offre'}</h2><span class="sub">${esc(TYPES_OFFRE[s.type].nom)}${T.offres.length > 1 ? ', un document par métier' : ''}</span></div>
+    ${T.L.length ? `<div class="of-cartes">${T.offres.map(o => carteOffre(s, o)).join('')}</div>` : '<p class="empty">Ajoute des produits dans « Ta proposition » pour générer l\'offre.</p>'}
+    ${modeleAvis() || logoAvis()}
+    <div class="acts">${cmp ? `<button class="btn" id="simcompar">${C.icon('doc')}Comparatif pour le client</button>` : ''}<button class="btn" id="creeraff" ${s.lignes.length ? '' : 'disabled'}>${C.icon('pipeline')}${affaire(s) ? 'Mettre à jour l\'affaire' : 'Créer l\'affaire'}</button></div></section>`; };
 
 const drawDB = (W, H) => { const T = totaux(), l = W < 520 ? 96 : 124, r = 84, t = 8, mx = Math.max(...T.comp.flatMap(x => [x.act, x.prop]), 1) * 1.08, X = v => l + v / mx * (W - l - r), st = [50, 100, 200, 250, 500].find(s => mx / s <= 5) || 1000;
   let o = ''; for (let v = 0; v <= mx; v += st) o += `<line x1="${X(v)}" x2="${X(v)}" y1="${t}" y2="${H - 22}" class="${v ? 'grid' : 'axis'}"/><text x="${X(v)}" y="${H - 6}" text-anchor="middle">${nf(v)} €</text>`;
@@ -855,24 +880,79 @@ const catalogue = f => { S.catAj = {}; S.catOuv = {}; if (f) { S.catF = f; S.cat
   <div class="chips" role="group" aria-label="Familles">${CAT.familles.map(([k, l]) => `<button class="chip" data-catf="${esc(k)}" aria-pressed="${(S.catF || 'copieurs') === k && !S.catQ}">${esc(l)}</button>`).join('')}</div></div><div class="catlist${S.simCli ? ' cli' : ''}" id="catlist">${catListe()}</div>
   <div class="acts end"><button class="btn pri" data-close>Terminé</button></div>`, true); };
 
-// ---------- Offre remise au client (sans prix d'achat ni marge) ----------
-const param = k => { try { const st = St(), l = st && st.pret ? st.ligne('parametres', k) : null; return l && !l.deleted_at && l.valeur && typeof l.valeur === 'object' ? l.valeur : null; } catch (e) { return null; } };
-const OBJETS = {
-  creation: ["Proposition d'équipement", c => `Suite à notre échange, nous avons le plaisir de vous adresser notre proposition pour l'équipement de ${esc(c.nom)}.`],
-  remplacement: ['Proposition de remplacement de vos équipements et abonnements', () => 'Établie à partir de vos factures et contrats actuels, cette proposition compare ce que vous payez aujourd\'hui avec notre offre.'],
-  rachat: ['Proposition avec rachat de votre contrat de location en cours', (c, s) => `Nous soldons votre contrat de location actuel${s.contrat.bailleur ? ` auprès de ${esc(s.contrat.bailleur)}` : ''} et intégrons ce rachat à notre offre : vous n'avez plus qu'un seul contrat de location.`],
-  rachat2x: ['Proposition avec rachat en deux étapes de votre contrat de location', (c, s) =>
-    `Nous reprenons votre contrat de location actuel${s.contrat.bailleur ? ` auprès de ${esc(s.contrat.bailleur)}` : ''} en deux étapes : nous prenons d'abord vos loyers en charge, puis nous soldons le contrat. Le détail figure ci-dessous.`]
-};
-const nomLigne = x => `${esc(x.p.nom)}${x.l.opts.length ? `<small>${x.l.opts.map(o => esc((CAT.options[o] || {}).nom || '')).filter(Boolean).join(', ')}</small>` : ''}`;
-const tab = (tete, lignes, pied) => `<table class="rtab"><thead><tr>${tete.map((h, i) => `<th${i ? ' class="num"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${lignes.map(r => `<tr>${r.map((v, i) => `<td${i ? ' class="num"' : ''}>${v}</td>`).join('')}</tr>`).join('')}${pied ? `<tr class="rtot">${pied.map((v, i) => `<td${i ? ' class="num"' : ''}>${v}</td>`).join('')}</tr>` : ''}</tbody></table>`;
-// Domaine de la page de garde, d'après les lignes de l'offre ; société réglée dans Administration (jamais dans le code).
-const DOMAINES = { Copieurs: "Matériel d'impression", 'Téléphonie': 'Téléphonie', Internet: 'Accès internet', Informatique: 'Informatique' };
-const domaineOffre = T => { const d = C.METIERS.filter(m => T.L.some(x => x.m === m)).map(m => DOMAINES[m] || m);
-  const m = d.map((x, i) => (i ? x.charAt(0).toLowerCase() + x.slice(1) : x));
-  return m.length > 1 ? m.slice(0, -1).join(', ') + ' et ' + m[m.length - 1] : m[0] || 'Votre projet'; };
+// ---------- Offres remises au client (ni prix d'achat ni marge) ----------
+// Une offre par document, dans la mise en page des modèles de l'équipe (window.Offre) : ici, seulement son contenu.
 const societe = () => { try { return C.societe ? C.societe() : {}; } catch (e) { return {}; } };
-const paras = t => String(t || '').split(/\n{2,}/).map(p => p.trim()).filter(Boolean).map(p => `<p>${esc(p).replace(/\n/g, '<br>')}</p>`).join('');
+const MACHINES = ['copieur', 'traceur', 'videoprojecteur', 'materiel_occasion'];
+const estMachine = x => x.per === 'u' && OF().offreDe(x.m) === 'copieur' && (x.p.famille ? MACHINES.includes(x.p.famille) : !!(x.p.min || (x.p.opts || []).length));
+const enService = x => x.per === 'u' && !estMachine(x) && /livraison|installation|parametrage|mise en service|portabilite|formation|raccordement|frais d.?acces/.test(O.norm(x.p.nom));
+const montantHT = n => `${OF().euro(n)}HT`, prixPage = n => n.toLocaleString('fr-FR', { minimumFractionDigits: 3, maximumFractionDigits: 4 }) + ' €';
+const optsDe = x => Cfg().ordonner(x.l.opts).filter(o => CAT.options[o]).map(o => CAT.options[o].nom);
+const avecOpts = x => `${x.l.q}x ${x.p.nom}${x.l.opts.length ? ` (${optsDe(x).join(', ')})` : ''}`, avecQte = x => `${x.l.q > 1 ? x.l.q + 'x ' : ''}${x.p.nom}`;
+const caracteristiques = p => (p.specs && p.specs.length ? p.specs : String(p.d || '').split(/,\s+/)).map(t => String(t).trim()).filter(Boolean).map(t => t.charAt(0).toUpperCase() + t.slice(1));
+// Page d'une machine : sa fiche du modèle (sinon les caractéristiques du catalogue), puis les options choisies.
+const machineOffre = x => { const f = OF().ficheDe(x.p.nom), car = caracteristiques(x.p), o = optsDe(x), opts = o.length > 7 ? [...o.slice(0, 6), o.slice(6).join(', ')] : o;
+  const base = f && f.sections.length ? f.sections : car.length ? [{ titre: 'CARACTERISTIQUES', lignes: car }] : [], i = base.findIndex(z => z.titre === 'EQUIPEMENTS');
+  const ph = photo(x.p, x.l.opts), sections = !opts.length ? base : i < 0 ? [...base, { titre: 'EQUIPEMENTS', lignes: opts }] : base.map((z, j) => j === i ? { ...z, lignes: [...z.lignes, ...opts.filter(t => !z.lignes.includes(t))] } : z);
+  // La vue du constructeur avec le finisseur choisi passe avant la photo de la fiche.
+  return { nom: x.p.nom, q: x.l.q, fiche: f, sections, photo: visuel(x.p, x.l.opts), vue: !!(ph && x.p.image && ph.chemin !== x.p.image.chemin) }; };
+// Mise en service payée une fois, puis les autres prestations payées une fois.
+const conditionsService = (o, titre) => { const L = o.L.filter(enService), du = L.filter(x => !x.p.fin).reduce((t, x) => t + x.total, 0) + o.L.reduce((t, x) => t + (x.fas ? x.fas.pv : 0), 0);
+  return [du > 0 ? { t: titre, v: montantHT(du) } : L.length ? { t: titre, v: o.mode === 'loc' ? 'compris dans la location' : 'compris' } : null,
+    ...o.L.filter(x => x.per === 'u' && !x.p.fin && !enService(x)).map(x => ({ t: avecQte(x), v: montantHT(x.total) }))].filter(Boolean); };
+// Rachat : une phrase par étape, précédée du nom de la société ; « estimé » tant que le bailleur n'a pas écrit son solde.
+const phrasesRachat = (s, o) => { const rc = o.rach ? rachatCalc(s) : null; if (!rc) return []; const d = rc.deux, m = rc.maint ? ', engagement de maintenance compris' : '';
+  if (d && d.ok) return [`prend en charge vos loyers actuels jusqu’au ${fdate(d.D2)}, soit ${montantHT(d.total1)}${m}`, `solde votre contrat actuel le ${fdate(d.D2)}, ${d.bailleur2 != null ? 'soit' : 'pour un montant estimé à'} ${montantHT(d.total2)}`];
+  return [`prend en charge le solde de votre contrat actuel, ${rc.bailleur != null ? 'soit' : 'estimé à'} ${montantHT(o.rach)}${m}`]; };
+const loyerTxt = (o, per) => o.mode === 'achat' ? OF().euro(o.base) : o.loc && o.loc.ok ? OF().euro(o.loc[per]) : 'à confirmer';
+const contenuOffre = {
+  copieur: (s, o, T) => { const L = ranger(o.L), machines = L.filter(estMachine), cp = T.cp, loc = o.mode === 'loc', maintL = L.filter(x => x.p.maint);
+    const imprime = !machines.length || machines.some(x => x.p.min || !/projecteur/.test(O.norm(`${x.p.famille || ''} ${x.p.nom}`)));
+    const recs = L.flatMap(x => x.rec.map(r => ({ t: `${r.nom} (${x.p.nom})`, details: [], prix: `${OF().euro(r.pv)}/ ${PER_OPT[r.per]}` })));
+    return { garde: imprime ? '' : 'MATERIEL DE PROJECTION', entretien: o.maint > 0, machines: machines.map(machineOffre), solution: [], titreSolution: '', budget: {
+      materiel: [...(o.brut > 0 ? [{ t: loc ? `Location de matériel (${s.fin.duree} trimestres)` : 'Achat de matériel', details: o.fin.filter(x => !enService(x)).map(avecOpts), prix: loyerTxt(o, 'trim') }] : []),
+        ...L.filter(x => x.per !== 'u' && !x.p.maint).map(x => ({ t: avecQte(x), details: x.p.d ? [x.p.d] : [], prix: `${OF().euro(x.total)}/ ${PER_OPT[x.per]}` })), ...recs],
+      entretien: [...(cp.has ? [{ t: 'COUT COPIE N&B', prix: prixPage(s.cpc.nb), details: [] }, { t: 'COUT COPIES COULEURS', prix: prixPage(s.cpc.coul), details: [] }] : []),
+        ...maintL.map(x => ({ t: `PACK SAV PREMIUM${x.l.q > 1 ? ` (${x.l.q} copieurs)` : ''}`, prix: `${OF().euro(x.total)}/ ${PER_OPT[x.per] || 'mois'}`, details: ['Envoi automatique des consommables', 'Relevé automatique des compteurs', 'Prise en main à distance'] }))],
+      conditions: [...conditionsService(o, 'Livraison-installation-paramétrage'), ...(cp.has ? [{ t: 'Prix page supplémentaire', v: `${prixPage(s.cpc.nb)}HT en N&B et ${prixPage(s.cpc.coul)}HT en couleur` }] : [])] } }; },
+  // Téléphonie et informatique : la solution (matériel, standard, licences), puis le budget au mois.
+  mois: (s, o, k) => { const L = ranger(o.L), loc = o.mode === 'loc', tel = k === 'telephonie', groupes = new Map();
+    const montre = x => !enService(x) && (!tel || (x.per === 'u' ? !!x.p.fin : /^(ipbx|licence_annuelle|centrex_utilisateur)$/.test(x.p.famille || '') || /centrex|3cx|cloud|licence|softphon/.test(O.norm(x.p.nom))));
+    const image = x => { const v = OF().visuelDe(x.p.nom), ph = v ? null : photo(x.p, x.l.opts); return v ? `<img src="${v}" alt="">` : ph ? `<img data-cfgimg="${esc(ph.chemin)}" alt="" hidden>` : ''; };
+    L.filter(x => x.per !== 'u').forEach(x => { const g = `${x.p.f}|${x.p.g}`; if (!groupes.has(g)) groupes.set(g, []); groupes.get(g).push({ t: avecQte(x), details: x.p.d ? [x.p.d] : [], prix: OF().euro(CAT.parMois(x.total, x.per)) }); });
+    const recs = L.flatMap(x => x.rec.map(r => ({ t: `${r.nom} (${x.p.nom})`, details: [], prix: OF().euro(CAT.parMois(r.pv, r.per)) }))), abo = [...groupes.values(), ...(recs.length ? [recs] : [])];
+    return { garde: tel && o.L.length && o.L.every(x => x.m === 'Internet') ? 'INTERNET ET MOBILES' : '', entretien: false, machines: [],
+      titreSolution: tel ? 'MATERIEL FIXE ET RESEAU' : 'MATERIEL ET SERVICES INFORMATIQUES', solution: L.filter(montre).map(x => ({ q: x.l.q, t: x.p.nom, details: [...(x.p.d ? [x.p.d] : caracteristiques(x.p).slice(0, 3)), ...optsDe(x)], image: image(x) })),
+      budget: { sections: [...(o.brut > 0 ? [{ titre: 'MATERIEL', prix: loc ? 'PRIX MENSUEL HT' : 'PRIX HT', blocs: [[{ t: loc ? 'Location de matériel' : 'Achat de matériel', details: loc ? [`Durée de ${s.fin.duree * 3} mois`] : [], prix: loyerTxt(o, 'mois') }]] }] : []),
+        ...(abo.length ? [{ titre: tel ? 'ABONNEMENTS OPERATEUR' : 'SERVICES ET ABONNEMENTS', prix: 'PRIX MENSUEL HT', blocs: abo }] : [])],
+        conditions: [...conditionsService(o, `Livraison, installation, paramétrage${o.L.some(x => /portabilite/.test(O.norm(x.p.nom))) ? ', portabilité' : ''}`), ...(tel && s.type !== 'creation' && o.L.some(x => x.m === 'Téléphonie') ? [{ t: 'Conservation de vos numéros actuels' }] : [])] } }; }
+};
+const papierOffre = (c, s, T, k) => { const o = T.offres.find(x => x.k === k) || T.offres[0]; if (!o) return '';
+  const me = C.me(), d = new Date();
+  return OF().html({ type: o.k, client: c.nom, commercial: { nom: me.nom, tel: me.tel, email: me.email }, date: d, validite: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 30),
+    logo: C.logoHTML ? C.logoHTML() : '', exemple: !C.estDemo() && CAT.source === 'exemple', rachat: phrasesRachat(s, o), ...(o.k === 'copieur' ? contenuOffre.copieur(s, o, T) : contenuOffre.mois(s, o, o.k)) }); };
+// Fenêtre d'une offre : l'offre affichée est la seule imprimée ; les autres s'ouvrent d'un appui.
+const offre = k => { const s = sim(), T = totaux(s), c = C.compte(simId()), o = T.offres.find(x => x.k === k) || T.offres[0]; if (!o) return;
+  S.simOf = o.k;
+  C.modal(`<h2>${esc(o.nom)} : ${esc(court(c.nom))}</h2><p class="sub">À remettre au client : ni prix d'achat ni marge</p>
+    ${T.offres.length > 1 ? `<div class="chips of-choix" role="group" aria-label="Offre affichée">${T.offres.map(x => `<button class="chip" data-offre="${x.k}" aria-pressed="${x.k === o.k}">${esc(x.nom)}</button>`).join('')}</div>` : ''}${modeleAvis() || logoAvis()}${papierOffre(c, s, T, o.k)}
+    <div class="acts"><button class="btn pri" id="simimprimer">${C.icon('print')}Imprimer ou PDF</button><button class="btn" data-ofmail="${o.k}">${C.icon('mail')}Envoyer par email</button><button class="btn" data-close>Fermer</button></div>`, true);
+  Cfg().remplirImages(C.$('#sheet')); };
+// E-mail : résumé court dans la messagerie de l'ordinateur ; le PDF se joint à la main (bouton Imprimer ou PDF).
+const courriel = cle => { const s = sim(), T = totaux(s), c = C.compte(simId()), o = T.offres.find(x => x.k === cle) || T.offres[0], k = (c.contacts || []).find(x => x.email); if (!o) return;
+  const L = ['Bonjour,', '', `Suite à notre échange, voici le résumé de notre ${o.nom.toLowerCase()} pour ${c.nom} :`];
+  if (o.loc && o.loc.ok) L.push(`- location du matériel : ${e2(o.loc.trim)} HT par trimestre sur ${s.fin.duree} trimestres${o.rach ? ', rachat de votre contrat en cours compris' : ''}`);
+  else if (o.brut > 0 && o.mode === 'achat') L.push(`- achat du matériel : ${e2(o.base)} HT`);
+  const abo = o.mois - o.maint - (o.loc && o.loc.ok ? o.loc.mois : 0); if (abo > 0.004) L.push(`- abonnements et services : ${e2(abo)} HT par mois`);
+  if (o.maint) L.push(o.k === 'copieur' ? `- maintenance (contrat distinct) : ${e2(o.maint)} HT par mois` : `- maintenance : ${e2(o.maint)} HT par mois`);
+  const pose = o.unique - (o.mode === 'achat' ? o.base : 0); if (pose > 0.004) L.push(`- mise en service : ${e2(pose)} HT`);
+  const corps = [...L, '', 'Vous trouverez notre proposition détaillée en pièce jointe.', '', 'Bien cordialement,', C.me().nom].join('\n');
+  const url = `mailto:${k ? encodeURIComponent(k.email) : ''}?subject=${encodeURIComponent(`${o.nom} : ${c.nom}`)}&body=${encodeURIComponent(corps)}`;
+  window.Natif.ouvrirLien(url).then(() => C.toast("Joins le PDF de l'offre (Imprimer ou PDF) avant d'envoyer")).catch(e => C.toast(e.message)); };
+
+// ---------- Comparatif remis au client (à part des offres) : avant et après, rachat, montants HT et TTC ----------
+const ecart = v => `${v > 0.004 ? '+' : ''}${e2(v)}`;
+const tab = (tete, lignes, pied) => `<table class="rtab"><thead><tr>${tete.map((h, i) => `<th${i ? ' class="num"' : ''}>${h}</th>`).join('')}</tr></thead><tbody>${lignes.map(r => `<tr>${r.map((v, i) => `<td${i ? ' class="num"' : ''}>${v}</td>`).join('')}</tr>`).join('')}${pied ? `<tr class="rtot">${pied.map((v, i) => `<td${i ? ' class="num"' : ''}>${v}</td>`).join('')}</tr>` : ''}</tbody></table>`;
 // Paragraphe du rachat : en une fois (solde à la date du rachat) ou en deux fois (loyers pris en charge, puis solde).
 const texteRachat = (s, T, rc, soc, loc) => { const k = s.contrat, d = rc.deux, b = k.bailleur ? ` (${esc(k.bailleur)})` : '';
   const qui = soc.nom ? `${esc(soc.nom)} prend en charge` : 'Nous prenons en charge', maint = rc.maint ? ', engagement de maintenance restant compris' : '';
@@ -882,79 +962,26 @@ const texteRachat = (s, T, rc, soc, loc) => { const k = s.contrat, d = rc.deux, 
       <li><b>Le ${esc(fdate(d.D2))}</b> : arrêt du contrat par nos soins. ${qui} le solde restant, ${d.bailleur2 != null ? 'soit' : 'estimé à'} <b>${e2(d.total2)} HT</b>, financé par un second contrat${l2 && l2.ok ? ` d'environ ${e2(l2.trim)} HT par trimestre` : ''}.</li></ol>`; }
   return `<p>${qui} le solde de votre contrat de location actuel${b}, soit <b>${e2(T.rach)} HT</b>, ${rc.bailleur != null ? 'montant communiqué par votre bailleur' : `estimé au ${esc(fdate(rc.D))} sur ${restantTxt(rc, k.perLoyer)} de loyers`}${maint}, ${loc ? 'intégré au financement de la nouvelle location' : 'réglé à la commande'}.
     ${rc.maint ? 'Votre contrat de maintenance actuel, distinct, se résilie séparément.' : 'Votre contrat de maintenance actuel est distinct : il se résilie séparément, selon son préavis.'}</p>`; };
-// Offre : une page « Votre configuration » par machine qui a des options possibles : sa photo (ou son dessin), le modèle,
-// ses caractéristiques, chaque option choisie avec sa description, et les prix comme l'offre les montre (en location,
-// compris dans le loyer ; à l'achat, prix de vente HT). Jamais de prix d'achat ni de marge.
-const venteOpt = (l, id) => { const x = CAT.prixOption(P(l.ref), id); if (!x) return ''; if (x.inclus) return 'inclus';
-  const avec = CAT.calc({ ...l, opts: [id] }), sans = CAT.calc({ ...l, opts: [] });
-  if (x.per) { const r = avec.rec[0]; return r ? `${e2(r.pv / Math.max(1, l.q))} par ${PER_OPT[x.per]}` : ''; }
-  const d = avec.pvU - sans.pvU; return d > 0.004 ? e2(d) : 'inclus'; };
-const pagesConfig = (T, loc) => T.L.filter(x => x.per === 'u' && Cfg().optionsDe(x.p).length).map(x => { const p = x.p, l = x.l, opts = Cfg().ordonner(l.opts);
-  const specs = p.specs || String(p.d || '').split(/,\s*/).map(t => t.trim()).filter(Boolean), rec = x.rec.map(r => `${esc(r.nom)} : ${e2(r.pv)} HT par ${PER_OPT[r.per]}`);
-  const lignesO = opts.map(o => { const op = CAT.options[o], v = venteOpt(l, o), im = op.image && !C.estDemo() ? `<img class="of-cfg-oi" data-cfgimg="${esc(op.image.chemin)}" alt="" hidden>` : '';
-    return [`${im}<b>${esc(op.nom)}</b>${op.d ? `<small>${esc(op.d)}</small>` : ''}`, ...(loc && !CAT.options[o].per ? [] : [v])]; });
-  return `<section class="of-cfg"><h4 class="of-s">Votre configuration : ${esc(p.nom)}${l.q > 1 ? ` <small>(${l.q} machines)</small>` : ''}</h4>
-    <div class="of-cfg-g"><figure class="of-cfg-im">${visuel(p, opts)}${credit(p, opts, h => `<figcaption data-cfgsrc hidden>Photo du constructeur (${esc(h)})</figcaption>`)}</figure>
-      <div class="of-cfg-d"><b>${esc(p.nom)}</b>${specs.length ? `<ul>${specs.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
-        <p>${opts.length ? esc(Cfg().resume(p, opts)) : 'Configuration de base, sans option.'}</p></div></div>
-    ${opts.length ? tab(loc ? ['Option'] : ['Option', 'Prix HT'], lignesO) : ''}
-    <p class="of-n">${loc ? `Machine et options comprises dans la location décrite plus haut (« Budget proposé »).` : `Prix de la machine ainsi configurée : <b>${e2(x.pvU)} HT</b>${l.q > 1 ? ` l'unité, ${e2(x.total)} HT pour ${l.q}` : ''}.`}${rec.length ? ` En plus : ${rec.join(', ')}.` : ''}</p></section>`; }).join('');
-const papierOffre = (c, s, T) => {
-  const loc = s.fin.mode === 'loc', cmp = T.actuel > 0 && T.L.length > 0, me = C.me(), soc = societe(), k0 = (c.contacts || [])[0];
-  const now = new Date(), val = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 30), ref = `OF-${O.jourISO(now).replace(/-/g, '')}-${String(s.rowId).replace(/[^0-9a-z]/gi, '').slice(0, 4).toUpperCase()}`;
-  const [objet, intro] = OBJETS[s.type] || OBJETS.creation;
-  const mat = T.L.filter(x => x.per === 'u' && x.p.fin), abo = T.L.filter(x => x.per !== 'u' && !x.p.maint), maintL = T.L.filter(x => x.p.maint), mes = T.L.filter(x => x.per === 'u' && !x.p.fin);
-  const optsMois = T.L.filter(x => x.per === 'u' && x.rec.length).map(x => [`Options mensuelles : ${esc(x.p.nom)}`, x.rec.reduce((t, r) => t + CAT.parMois(r.pv, r.per), 0)]);
-  const fasL = T.L.filter(x => x.fas).map(x => [`Frais d'accès : ${esc(x.p.nom)}`, x.fas.pv]);
-  const rc = T.rach ? rachatCalc(s) : null, unique = T.unique, deux = rc && rc.deux && rc.deux.ok;
-  const fig = chiffresOffre(s, T), mesT = mes.reduce((t, x) => t + x.total, 0), mois = loc && T.loc && T.loc.ok ? s.fin.duree * 3 : 0;
-  const qte = x => x.l.q > 1 ? x.l.q : 1, cp = [soc.cp, soc.ville].filter(Boolean).join(' ');
-  const pied = [soc.nom, [soc.adresse, cp].filter(Boolean).join(', '), soc.telephone, soc.email, soc.site, soc.siret ? `SIRET ${soc.siret}` : ''].filter(Boolean);
+const papierComparatif = (c, s, T) => { const loc = modeRachat(s) === 'loc', me = C.me(), soc = societe(), k0 = (c.contacts || [])[0], rc = T.rach ? rachatCalc(s) : null, mois = T.loc && T.loc.ok ? s.fin.duree * 3 : 0;
+  const cp = [soc.cp, soc.ville].filter(Boolean).join(' '), pied = [soc.nom, [soc.adresse, cp].filter(Boolean).join(', '), soc.telephone, soc.email, soc.site, soc.siret ? `SIRET ${soc.siret}` : ''].filter(Boolean), ttc = v => [e2(v), e2(v * TVA), e2(v * (1 + TVA))];
   return `<div class="paper rapport offre">
-  <div class="of-garde">
-    <div class="of-h"><div class="of-logo">${C.logoHTML ? C.logoHTML() : ''}</div><div class="of-ref"><span>N° ${esc(ref)}</span><span>Le ${esc(C.fdate(now))}</span><span>Valable jusqu'au ${esc(C.fdate(val))}</span></div></div>
-    <div class="of-titre"><small>Proposition commerciale</small><b>${esc(domaineOffre(T))}</b><span>${objet}</span></div>
-    ${!C.estDemo() && CAT.source === 'exemple' ? '<p class="rpied"><b>Prix du catalogue d\'exemple : document de test, à ne pas remettre à un client.</b></p>' : ''}
-    <div class="of-parties"><div><small>À l'attention de</small><b>${esc(c.nom)}</b>${k0 ? `<span>${esc(k0.nom)}${k0.fonction ? `, ${esc(k0.fonction)}` : ''}</span>` : ''}${c.adresse ? `<span>${esc(c.adresse)}</span>` : c.ville ? `<span>${esc(c.ville)}</span>` : ''}</div>
-      <div><small>Présenté par</small><b>${esc(me.nom)}</b>${soc.nom ? `<span>${esc(soc.nom)}</span>` : ''}${me.tel ? `<span>${esc(me.tel)}</span>` : ''}${me.email ? `<span>${esc(me.email)}</span>` : ''}</div></div>
-    ${C.logosHTML ? C.logosHTML('bande') : ''}
-  </div>
-  ${soc.presentation ? `<h4 class="of-s">Présentation de notre entreprise</h4><div class="of-pres">${paras(soc.presentation)}</div>` : ''}
-  <h4 class="of-s">Notre proposition</h4>
-  <p class="of-intro">${intro(c, s)}</p>
-  <div class="of-k">${fig.map(([k, v, sub]) => `<div><small>${k}</small><b>${v}</b><small>${sub}</small></div>`).join('')}</div>
-  ${cmp ? `<h4 class="of-s">Ce que vous payez aujourd'hui et avec notre offre</h4>${tab(['Poste, par mois HT', "Aujourd'hui", 'Avec notre offre', 'Écart'], T.comp.map(x => [esc(x.m), e2(x.act), e2(x.prop), x.change ? e2(x.prop - x.act) : 'inchangé']), ['Total par mois HT', e2(T.actuel), e2(T.propose), e2(T.propose - T.actuel)])}
-    <p class="of-n">Soit ${eur(Math.abs(T.eco) * 12)} HT ${T.eco >= 0 ? "d'économies" : 'de plus'} par an (${eur(Math.abs(T.eco) * 12 * (1 + TVA))} TTC)${mois && T.eco > 0 ? `, et <b>${eur(T.eco * mois * (1 + TVA))} TTC d'économies sur la durée du contrat</b> (${mois} mois)` : ''}.</p>` : ''}
-  ${mat.length ? `<h4 class="of-s">Matériel proposé</h4>${loc ? tab(['Désignation', 'Quantité'], mat.map(x => [nomLigne(x), qte(x)])) : tab(['Désignation', 'Quantité', 'Prix HT'], mat.map(x => [nomLigne(x), qte(x), e2(x.total)]), ['Total HT', '', e2(T.mat)])}` : ''}
+  <div class="of-h"><div class="of-logo">${C.logoHTML ? C.logoHTML() : ''}</div><div class="of-ref"><span>Le ${esc(C.fdate(new Date()))}</span></div></div>
+  <div class="of-titre"><small>Comparatif</small><b>Vos dépenses, avant et après</b><span>Établi à partir de vos factures et contrats actuels</span></div>
+  ${!C.estDemo() && CAT.source === 'exemple' ? '<p class="rpied"><b>Prix du catalogue d\'exemple : document de test, à ne pas remettre à un client.</b></p>' : ''}
+  <div class="of-parties"><div><small>À l'attention de</small><b>${esc(c.nom)}</b>${k0 ? `<span>${esc(k0.nom)}${k0.fonction ? `, ${esc(k0.fonction)}` : ''}</span>` : ''}${c.adresse ? `<span>${esc(c.adresse)}</span>` : c.ville ? `<span>${esc(c.ville)}</span>` : ''}</div>
+    <div><small>Présenté par</small><b>${esc(me.nom)}</b>${soc.nom ? `<span>${esc(soc.nom)}</span>` : ''}${me.tel ? `<span>${esc(me.tel)}</span>` : ''}${me.email ? `<span>${esc(me.email)}</span>` : ''}</div></div>
+  <h4 class="of-s">Ce que vous payez aujourd'hui et avec nos offres</h4>${tab(['Poste, par mois HT', "Aujourd'hui", 'Avec nos offres', 'Écart'], T.comp.map(x => [esc(x.m), e2(x.act), e2(x.prop), x.change ? ecart(x.prop - x.act) : 'inchangé']), ['Total par mois HT', e2(T.actuel), e2(T.propose), ecart(T.propose - T.actuel)])}
+  <p class="of-n">Soit ${eur(Math.abs(T.eco) * 12)} HT ${T.eco >= 0 ? "d'économies" : 'de plus'} par an (${eur(Math.abs(T.eco) * 12 * (1 + TVA))} TTC)${mois && T.eco > 0 ? `, et <b>${eur(T.eco * mois * (1 + TVA))} TTC d'économies sur la durée du contrat</b> (${mois} mois)` : ''}.</p>
   ${rc ? `<h4 class="of-s">Rachat de votre contrat de location</h4>${texteRachat(s, T, rc, soc, loc)}` : ''}
-  ${T.brut > 0 ? `<h4 class="of-s">Budget proposé</h4><p>${loc && T.loc && T.loc.ok ? `Location du matériel sur ${s.fin.duree} trimestres (${mois} mois) : <b>${e2(T.loc.trim)} HT par trimestre</b>, soit ${e2(T.loc.trim * (1 + TVA))} TTC. Montant financé : ${e2(T.base)} HT${T.rach ? ` (matériel, ${deux ? '1re étape du rachat' : 'rachat'} compris)` : ''}.` : loc ? 'Location : loyer à confirmer.' : `Achat : <b>${e2(T.base)} HT</b> à la commande, soit ${e2(T.base * (1 + TVA))} TTC${T.rach ? ' (matériel, rachat compris)' : ''}.`}</p>` : ''}
-  ${abo.length || optsMois.length ? `<h4 class="of-s">Abonnements et services</h4>${tab(['Désignation', 'Quantité', 'Par mois HT'], [...abo.map(x => [nomLigne(x), qte(x), e2(recM(x))]), ...optsMois.map(([l, v]) => [l, '', e2(v)])])}` : ''}
-  ${T.maint ? `<h4 class="of-s">Contrat d'entretien : un contrat distinct de la location</h4>${tab(['Prestation', 'Par mois HT'], [...maintL.map(x => [`${x.l.q > 1 ? x.l.q + ' × ' : ''}${esc(x.p.nom)}`, e2(recM(x))]), ...(T.cp.has ? [[`Coût copie : ${cpcF(s.cpc.nb)} HT la page noir, ${cpcF(s.cpc.coul)} HT la page couleur, sur ${nf(T.cp.fNb)} pages noir et ${nf(T.cp.fCoul)} couleur par mois${T.cp.forfait ? ' (forfait minimum)' : ''}`, e2(T.cp.total)]] : [])], ['Entretien estimé par mois HT', e2(T.maint)])}<p class="of-n">Les pages sont facturées au réel, selon les compteurs.</p>` : ''}
-  ${mes.length || fasL.length ? `<h4 class="of-s">Mise en service</h4>${tab(['Désignation', 'Une fois HT'], [...mes.map(x => [nomLigne(x), e2(x.total)]), ...fasL.map(([l, v]) => [l, e2(v)])])}` : ''}
-  <h4 class="of-s">Récapitulatif du budget</h4>${tab(['', 'HT', 'TVA 20 %', 'TTC'], [['Par mois', e2(T.offre), e2(T.offre * TVA), e2(T.offre * (1 + TVA))], ...(loc && T.loc && T.loc.ok ? [['Dont loyer, par trimestre', e2(T.loc.trim), e2(T.loc.trim * TVA), e2(T.loc.trim * (1 + TVA))]] : []), ...(unique > 0 ? [["À l'installation", e2(unique), e2(unique * TVA), e2(unique * (1 + TVA))]] : [])])}
-  <div class="of-cond"><b>Conditions contractuelles</b><ul><li>Prix en euros hors taxes, TVA au taux en vigueur (20 %) en sus.</li><li>Offre valable 30 jours, jusqu'au ${esc(C.fdate(val))}.</li>${mesT > 0 ? `<li>Livraison, installation et paramétrage : ${e2(mesT)} HT.</li>` : ''}${loc && T.brut > 0 ? '<li>Location sous réserve d\'acceptation du dossier par l\'organisme financier.</li>' : ''}${rc ? `<li>Rachat ${rc.bailleur != null ? 'selon le solde communiqué par votre bailleur' : `estimé pour le ${esc(fdate(rc.D))}, sous réserve du solde confirmé par écrit par votre bailleur`}${deux ? ` ; seconde étape au ${esc(fdate(rc.deux.D2))}, selon le solde confirmé à cette date` : ''}.</li>` : ''}${T.cp.has ? `<li>Pages imprimées facturées au réel : ${cpcF(s.cpc.nb)} HT la page noir, ${cpcF(s.cpc.coul)} HT la page couleur.</li>` : ''}${T.maint ? '<li>Le contrat d\'entretien est distinct du contrat de location.</li>' : ''}</ul></div>
-  <div class="of-sign"><div><b>Bon pour accord</b><span>Pour ${esc(c.nom)}</span><span>Date :</span><span>Nom et qualité :</span><span class="sig">Signature et cachet</span></div><div><b>Votre interlocuteur</b><span>${esc(me.nom)}</span>${soc.nom ? `<span>${esc(soc.nom)}</span>` : ''}<span class="sig">Signature</span></div></div>
-  ${pied.length ? `<p class="of-pied">${pied.map(esc).join(' · ')}</p>` : ''}
-  ${pagesConfig(T, loc)}
-  </div>`; };
-const offre = () => { const s = sim(), T = totaux(s), c = C.compte(simId());
-  setTimeout(() => Cfg().remplirImages(C.$('#sheet')), 0);
-  C.modal(`<h2>Offre pour ${esc(court(c.nom))}</h2><p class="sub">À remettre au client : ni prix d'achat ni marge</p>${logoAvis()}${papierOffre(c, s, T)}
-    <div class="acts"><button class="btn pri" id="simimprimer">${C.icon('print')}Imprimer ou PDF</button><button class="btn" id="envoimail">${C.icon('mail')}Envoyer par email</button><button class="btn" data-close>Fermer</button></div>`, true); };
-// E-mail : résumé court dans la messagerie de l'ordinateur ; le PDF se joint à la main (bouton Imprimer ou PDF).
-const courriel = () => { const s = sim(), T = totaux(s), c = C.compte(simId()), k = (c.contacts || []).find(x => x.email), cmp = T.actuel > 0 && T.L.length > 0;
-  const L = ['Bonjour,', '', `Suite à notre échange, voici le résumé de notre proposition pour ${c.nom} :`];
-  if (cmp) L.push(`- aujourd'hui : ${e2(T.actuel)} HT par mois`, `- avec notre offre : ${e2(T.propose)} HT par mois`, T.eco > 0 ? `- économie : ${eur(T.eco * 12)} HT par an` : '');
-  else L.push(`- notre offre : ${e2(T.offre)} HT par mois`);
-  if (T.loc && T.loc.ok) L.push(`- location du matériel : ${e2(T.loc.trim)} HT par trimestre sur ${s.fin.duree} trimestres${T.rach ? ', rachat de votre contrat en cours compris' : ''}`);
-  if (T.maint) L.push(`- maintenance (contrat distinct) : ${e2(T.maint)} HT par mois`);
-  if (T.unique > 0) L.push(`- mise en service : ${eur(T.unique)} HT`);
-  const corps = [...L.filter(Boolean), '', 'Vous trouverez notre proposition détaillée en pièce jointe.', '', 'Bien cordialement,', C.me().nom].join('\n');
-  const url = `mailto:${k ? encodeURIComponent(k.email) : ''}?subject=${encodeURIComponent(`Proposition commerciale : ${c.nom}`)}&body=${encodeURIComponent(corps)}`;
-  window.Natif.ouvrirLien(url).then(() => C.toast("Joins le PDF de l'offre (Imprimer ou PDF) avant d'envoyer")).catch(e => C.toast(e.message)); };
+  <h4 class="of-s">Montants de chaque offre</h4><div class="of-mt">${T.offres.map(o => tab([esc(o.nom), 'HT', 'TVA 20 %', 'TTC'], [['Par mois', ...ttc(o.mois)], ...(o.loc && o.loc.ok ? [['Dont loyer, par trimestre', ...ttc(o.loc.trim)]] : []), ...(o.maint ? [[o.k === 'copieur' ? 'Dont entretien, par mois (contrat distinct de la location)' : 'Dont maintenance, par mois', ...ttc(o.maint)]] : []), ...(o.unique > 0 ? [[o.mode === 'achat' ? 'À la commande' : "À l'installation", ...ttc(o.unique)]] : [])])).join('')}</div>
+  ${T.cp.has ? `<p class="of-n">Entretien des copieurs estimé sur ${nf(T.cp.fNb)} pages noir et ${nf(T.cp.fCoul)} couleur par mois${T.cp.forfait ? ' (forfait minimum)' : ''}, à ${cpcF(s.cpc.nb)} HT la page noir et ${cpcF(s.cpc.coul)} HT la page couleur : les pages sont facturées selon les compteurs.</p>` : ''}
+  ${pied.length ? `<p class="of-pied">${pied.map(esc).join(' · ')}</p>` : ''}</div>`; };
+const comparatif = () => { const s = sim(), T = totaux(s), c = C.compte(simId());
+  C.modal(`<h2>Comparatif : ${esc(court(c.nom))}</h2><p class="sub">À joindre aux offres si tu le souhaites : ni prix d'achat ni marge</p>${papierComparatif(c, s, T)}
+    <div class="acts"><button class="btn pri" id="simimprimer">${C.icon('print')}Imprimer ou PDF</button><button class="btn" data-close>Fermer</button></div>`, true); };
 // Logo réglé depuis l'offre (administrateur) : même enregistrement que dans Administration.
 const prendreLogo = fi => { const P = C.pilotage; if (!P || !P.preparerLogo || !P.definirLogo) { C.toast('Règle le logo dans Administration'); return; }
-  P.preparerLogo(fi).then(P.definirLogo).then(() => { C.toast('Logo enregistré : il figure sur les documents remis au client'); if (C.$('#sheet .offre')) offre(); else redessiner(); }).catch(e => C.toast(e.message || String(e))); };
+  P.preparerLogo(fi).then(P.definirLogo).then(() => { C.toast('Logo enregistré : il figure sur les documents remis au client'); if (C.$('#sheet .paper.ofd')) offre(S.simOf); else if (C.$('#sheet .offre')) comparatif(); else redessiner(); }).catch(e => C.toast(e.message || String(e))); };
 
 // ---------- Affaire ----------
 const creerAffaire = async () => { const s = sim(), T = totaux(s), c = C.compte(simId());
@@ -962,7 +989,7 @@ const creerAffaire = async () => { const s = sim(), T = totaux(s), c = C.compte(
   const champs = { montant: r2(T.propose * 12 + T.unique), marge: r2(T.margeU + T.margeR * 12) }, deja = affaire(s);
   try {
     if (deja) await St().enregistrer('opportunites', { id: deja.id, ...champs });
-    else { const id = O.uuid(); await St().enregistrer('opportunites', { id, compte_id: c.id, titre: ('Offre globale ' + court(c.nom)).slice(0, 200), metier: METIER_DB[parMetier[0].m] || 'autre', etape: 'proposition', ...champs, source: 'simulateur' }); s.oppId = id; }
+    else { const id = O.uuid(); await St().enregistrer('opportunites', { id, compte_id: c.id, titre: (`${T.offres.length > 1 ? 'Offres' : 'Offre'} ${T.offres.map(o => o.court).join(', ').replace(/, ([^,]*)$/, ' et $1')} : ${court(c.nom)}`).slice(0, 200), metier: METIER_DB[parMetier[0].m] || 'autre', etape: 'proposition', ...champs, source: 'simulateur' }); s.oppId = id; }
     s.statut = 'proposee'; modifie(s); sauver(simId());
     C.toast(`${deja ? 'Affaire mise à jour' : 'Affaire créée en « Proposition »'} : ${eur(champs.montant)} sur un an`);
     redessiner('#creeraff');
@@ -1245,7 +1272,9 @@ document.addEventListener('click', e => {
   if (t.dataset.catplus) { const el = C.$('#catlist'), y = el.scrollTop; (S.catOuv || (S.catOuv = {}))[t.dataset.catplus] = t.dataset.tout ? 'tout' : 'ouvert'; el.innerHTML = catListe(); el.scrollTop = y; }
   if (t.dataset.catf) { S.catF = t.dataset.catf; S.catQ = ''; C.$('#catq').value = ''; document.querySelectorAll('[data-catf]').forEach(b => b.setAttribute('aria-pressed', b.dataset.catf === S.catF)); C.$('#catlist').innerHTML = catListe(); }
   if (t.dataset.catadd) { const p = P(t.dataset.catadd), ex = s.lignes.find(x => x.ref === p.id && !p.opts); if (ex) ex.q++; else { const nl = ligne(p.id); s.lignes.push(nl); } s.retirees = []; S.catAj[p.id] = (S.catAj[p.id] || 0) + 1; C.$('#catlist').innerHTML = catListe(); const b = C.$(`[data-catadd="${CSS.escape(p.id)}"]`); if (b) b.focus(); modifie(s); redessinerFond(); }
-  if (t.dataset.finmode) { s.fin.mode = t.dataset.finmode; modifie(s); redessiner(`[data-finmode="${s.fin.mode}"]`); }
+  if (t.dataset.finmode) { const v = t.dataset.finmode, k = t.dataset.finof, seule = totaux(s).offres.filter(o => o.brut > 0).length < 2;
+    s.fin.modes = { ...(s.fin.modes || {}), [k]: v }; if (seule) s.fin.mode = v;
+    modifie(s); redessiner(`[data-finof="${k}"][data-finmode="${v}"]`); }
   if (t.dataset.duree) { s.fin.duree = +t.dataset.duree; modifie(s); redessiner(`[data-duree="${s.fin.duree}"]`); }
   if (t.dataset.adel) { const id = t.dataset.adel;
     if (id === AUTO.loyer) s.contrat.loyer = null; else if (id === AUTO.copies) { s.contrat.cpcNb = null; s.contrat.cpcCoul = null; } else if (id === AUTO.maint) s.contrat.maintenance = null;
@@ -1261,12 +1290,14 @@ document.addEventListener('click', e => {
   if (t.id === 'simfile') importerDocs().catch(err => { S.simImport = null; C.toast(err.message); redessiner(); });
   if (t.dataset.docouvrir) { const d = s.docs.find(x => x.id === t.dataset.docouvrir); if (d && d.chemin) window.Supa.lienSigne(d.chemin).then(u => u ? window.Natif.ouvrirLien(u) : C.toast('Document introuvable')).catch(err => C.toast(err.message)); }
   if (t.id === 'simtarifs' && window.Copro.tarifs) window.Copro.tarifs.ouvrirImport();
-  if (t.id === 'rapportcli' || t.hasAttribute('data-rapport') || t.hasAttribute('data-offre')) offre();
+  if (t.hasAttribute('data-offre')) { const dans = !!t.closest('#sheet'); offre(t.dataset.offre || S.simOf); if (dans) { const b = C.$(`#sheet [data-offre="${S.simOf}"]`); if (b) b.focus({ preventScroll: true }); } }
+  if (t.id === 'simcompar') comparatif();
+  if (t.id === 'ofmodele') OF().ouvrirImport({ retour: () => { C.close(); redessiner(); } });
   if (t.id === 'oflogo') { const i = C.$('#oflogofile'); if (i) i.click(); }
   if (t.id === 'rachadd') { const id = 'a' + O.uuid().slice(0, 8); s.rachat.autres = [...(s.rachat.autres || []), { id, l: '', prix: null, qte: null, pct: null }]; modifie(s); redessiner(`[data-ral="${id}"]`); }
   if (t.dataset.radel) { s.rachat.autres = (s.rachat.autres || []).filter(x => x.id !== t.dataset.radel); modifie(s); redessiner('#rachadd'); }
   if (t.id === 'simimprimer') window.Natif.imprimer().catch(err => C.toast(err.message));
-  if (t.id === 'envoimail') courriel();
+  if (t.dataset.ofmail) courriel(t.dataset.ofmail);
   if (t.id === 'creeraff') creerAffaire();
 });
 // Le fond (simulateur) se met à jour pendant que le catalogue reste ouvert.
@@ -1316,6 +1347,7 @@ document.addEventListener('change', e => { const el = e.target; if (!C.$('#view 
     if (el.checked) { if (!s.lignes.some(l => l.ref === mp.id)) s.lignes.push(ligne(mp.id, nbCopieurs(s))); } else s.lignes = s.lignes.filter(l => l.ref !== mp.id);
     modifie(s); redessiner('[data-maint]'); }
   if (el.dataset.fin === 'bailleur') { s.fin.bailleur = el.value; normaliserFin(s); modifie(s); redessiner('[data-fin="bailleur"]'); }
+  if (el.dataset.fin === 'rachat') { s.rachat.offre = el.value; modifie(s); redessiner('[data-fin="rachat"]'); }
   if (el.dataset.fin === 'mandat') { s.fin.mandat = el.checked; maj(); modifie(s); }
   if (el.dataset.k && el.tagName === 'SELECT') { s.contrat[el.dataset.k] = el.value; majContrat(s); majRachatChamps(s); modifie(s); if (['taxe', 'taxeM', 'perLoyer', 'perMaint'].includes(el.dataset.k)) redessiner(`[data-k="${el.dataset.k}"]`); }
   if (el.dataset.r === 'decompte') { s.rachat.decompte = el.value === 'prorata' ? 'prorata' : 'echeances'; s.rachat.n = null; modifie(s); redessiner('[data-r="decompte"]'); }
@@ -1323,6 +1355,6 @@ document.addEventListener('change', e => { const el = e.target; if (!C.$('#view 
 });
 // Pour l'assistant et les tests : enregistrement immédiat, lecture d'un document, valeurs proposées à partir d'une extraction.
 C.simulateur = { enregistrer: async id => { const s = S.sims[id]; if (!s) return; s.sale = true; await sauver(id); }, syncContrat, totaux, lireIA, lireTableur, messageLecture, propositions, choixListe,
-  papierOffre, rachatCalc, echeancier2x, echeancesDues, finLoc, datedifM, TYPES_OFFRE, supprimer: supprimerSim,
+  papierOffre, papierComparatif, rachatCalc, echeancier2x, echeancesDues, finLoc, datedifM, TYPES_OFFRE, supprimer: supprimerSim,
   configurer: uid => { const l = sim().lignes.find(x => x.uid === uid); if (l) configurer(l); }, cfgChoisir, cfgAppliquer };
 }

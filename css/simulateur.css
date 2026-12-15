@@ -180,24 +180,16 @@ button.doc.add:disabled{opacity:.55;cursor:default}
 /* Reprise : une ligne par matériel repris. */
 .unit.q{max-width:92px}
 
-/* Ton offre : chiffres clés avant de générer le document. */
-.ofk{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
-.ofk>div{display:grid;gap:2px;padding:12px 14px;border:1px solid var(--line);border-radius:12px}
-.ofk small{font-size:13px;color:var(--ink2)}
-.ofk b{font:600 20px/1.2 var(--disp);font-variant-numeric:tabular-nums}
 
-/* Offre remise au client : lisible à l'écran, tient en peu de pages à l'impression. */
+/* Comparatif remis au client (les offres ont leur mise en page : offre.css). */
 .offre{font-size:13.5px;line-height:1.45}
 .of-h{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding-bottom:12px;border-bottom:2px solid #14161a}
 .of-logo .logo-doc{max-width:200px;max-height:60px}
 .of-ref{display:grid;justify-items:end;gap:1px;font-size:12.5px;color:#3b4148;text-align:right}
-.of-garde{display:grid;gap:4px}
 .of-titre{display:grid;gap:4px;margin:22px 0 8px}
 .of-titre small{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--brand)}
 .of-titre b{font:700 26px/1.15 var(--disp);color:#14161a;text-transform:uppercase;letter-spacing:.01em}
 .of-titre span{font-size:15px;color:#3b4148}
-.of-garde .logos-bande{margin-top:6px;border-top:1px solid var(--line)}
-.of-pres p{margin:0 0 8px;color:#22262b}
 .of-etapes{margin:6px 0 0;padding-left:20px}
 .of-etapes li{margin-bottom:6px}
 .of-pied{margin:18px 0 0;padding-top:8px;border-top:1px solid var(--line);font-size:11px;color:#5b6366;text-align:center}
@@ -205,33 +197,19 @@ button.doc.add:disabled{opacity:.55;cursor:default}
 .of-parties>div{display:grid;gap:1px;padding:10px 12px;border:1px solid var(--line);border-radius:6px}
 .of-parties small{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#5b6366}
 .of-parties b{font-size:14.5px}
-.offre .rt{margin:12px 0 4px;font-size:19px}
-.of-intro{margin:0 0 12px;color:#3b4148}
-.of-k{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:0 0 6px}
-.of-k>div{display:grid;gap:1px;padding:8px 10px;border-left:3px solid var(--brand);background:#f4f6fa}
-.of-k small{font-size:11px;color:#5b6366}
-.of-k b{font:700 16px/1.2 var(--disp);font-variant-numeric:tabular-nums}
 .of-s{margin:16px 0 6px;padding-bottom:3px;border-bottom:1.5px solid var(--brand);font:700 12px/1.2 var(--disp);letter-spacing:.05em;text-transform:uppercase;color:var(--brand)}
 .offre .rtab{width:100%;margin:4px 0}
+.of-mt .rtab{table-layout:fixed}.of-mt .rtab th:first-child{width:46%}
 .offre .rtab td.num,.offre .rtab th.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .offre .rtab td small{display:block;font-size:11.5px;color:#5b6366}
 .of-n{margin:4px 0 0;font-size:12.5px;color:#3b4148}
-.of-cond{margin-top:16px;padding:10px 12px;background:#f4f6fa;font-size:12px}
-.of-cond ul{margin:4px 0 0}
-.of-sign{display:grid;grid-template-columns:1.4fr 1fr;gap:16px;margin-top:16px}
-.of-sign>div{display:grid;align-content:start;gap:6px;min-height:120px;padding:10px 12px;border:1px solid var(--line);border-radius:6px;font-size:12.5px}
-.of-sign .sig{margin-top:auto;color:#5b6366}
 @media print{
   .offre{font-size:10pt}
-  .of-h,.of-parties,.of-k,.of-sign,.offre .rtab tr{break-inside:avoid}
+  .of-h,.of-parties,.offre .rtab tr{break-inside:avoid}
   .of-s{break-after:avoid}
-  .of-garde{display:flex;flex-direction:column;min-height:247mm;break-after:page}
-  .of-garde .of-titre{margin:60mm 0 18mm}
-  .of-garde .of-titre b{font-size:28pt}
-  .of-garde .logos-bande{margin-top:auto;padding-top:14px}
 }
 @media (max-width:700px){
-  .of-parties,.of-sign{grid-template-columns:1fr}
+  .of-parties{grid-template-columns:1fr}
 }
 
 /* ---------- Configurateur de matériel ---------- */
@@ -310,18 +288,6 @@ button.doc.add:disabled{opacity:.55;cursor:default}
   .cfg-pied .acts{flex:1;justify-content:flex-end}
 }
 
-/* Offre : page « Votre configuration ». */
-.of-cfg-g{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:18px;align-items:center;margin:6px 0 10px}
-.of-cfg-im{margin:0;display:grid;place-items:center;padding:8px;border:1px solid #e3e6e9;border-radius:8px;background:#fff}
-.of-cfg-im .mc{max-width:260px}.of-cfg-im img{max-width:100%;max-height:240px;object-fit:contain}
-.of-cfg-d b{font:700 15px/1.25 var(--disp)}
-.of-cfg-d ul{margin:6px 0;padding-left:18px;font-size:12.5px}
-.of-cfg-d p{margin:6px 0 0;font-size:12.5px;color:#3b4148}
-.of-cfg .rtab td small{display:block;font-size:11.5px;color:#5b626a}
-@media print{.of-cfg{break-before:page}.of-cfg-g{break-inside:avoid}.mc-n{animation:none}}
-@media (max-width:700px){.of-cfg-g{grid-template-columns:1fr}}
-.of-cfg-im figcaption{margin-top:6px;font-size:11px;color:#5b626a}
-.of-cfg .rtab td .of-cfg-oi{float:left;width:46px;height:38px;margin:0 10px 0 0;object-fit:contain;background:#fff}
 /* Import groupé des photos du catalogue (administrateur) */
 .imp h2{margin:0 0 4px}
 .imp-ch{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0 8px}

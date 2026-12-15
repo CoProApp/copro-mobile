@@ -3,7 +3,6 @@ const C = window.Copro, S = C.S, esc = C.esc;
 const eur = C.eur, e2 = C.eur2;
 const court = n => n.replace(/^Mairie d(e |')/, '');
 const hm = h => h.replace(':', 'h').replace(/^0/, '');
-const cpc = n => n.toLocaleString('fr-FR', { minimumFractionDigits: 4, maximumFractionDigits: 4 }) + ' €';
 const anime = () => !matchMedia('(prefers-reduced-motion: reduce)').matches;
 S.chat = S.chat || { msgs: [], titre: '' };
 S.chatPj = S.chatPj || [];
@@ -37,24 +36,7 @@ const papierPrep = (c, a, r, obj) => { const k = c.contacts[0];
   <div class="pb">Contrats en place</div>${c.contrats.length ? `<ul>${c.contrats.map(x => `<li><b>${esc(x.type)}</b> : ${esc(x.prestataire)}, ${esc(x.detail)}${x.fin ? `, fin le ${C.fdate(C.rel(x.fin))}` : ''}</li>`).join('')}</ul>` : '<p class="pp">Aucun contrat connu.</p>'}
   <div class="pb">À demander</div><ol>${a.questions.map(q => `<li>${esc(q)}</li>`).join('')}</ol>
   <div class="pb">Objections</div><table class="rtab"><tbody>${obj.map(([o, rep]) => `<tr><td><b>« ${esc(o)} »</b></td><td>${esc(rep)}</td></tr>`).join('')}</tbody></table></div>`; };
-// Proposition : le document d'offre du simulateur (le même que celui remis depuis le simulateur).
-const papierProp = (c, s, T) => C.simulateur && C.simulateur.papierOffre ? C.simulateur.papierOffre(c, s, T) : papierPropSimple(c, s, T);
-const papierPropSimple = (c, s, T) => {
-  const loc = s.fin.mode === 'loc', fin = T.L.filter(x => x.per === 'u' && x.p.fin && loc), abo = T.L.filter(x => x.per !== 'u'), mes = T.L.filter(x => x.per === 'u' && !(x.p.fin && loc));
-  const nom = x => `${x.l.q > 1 ? x.l.q + ' × ' : ''}${esc(x.p.nom)}${x.l.opts.length ? ' (' + x.l.opts.map(o => esc(window.CAT.options[o].nom.toLowerCase())).join(', ') + ')' : ''}`;
-  return `<div class="paper rapport">${C.entete('Proposition commerciale', C.fdate(new Date()), true)}
-  <h3 class="rt">${esc(c.nom)} : ${T.eco > 0 ? `${eur(T.eco * 12)} d'économies par an` : 'notre proposition'}</h3>
-  <p class="pp">Madame, Monsieur, à partir de vos factures et de votre contrat actuel, nous vous proposons de regrouper ${T.comp.filter(x => x.change).map(x => x.m.toLowerCase()).join(', ').replace(/, ([^,]*)$/, ' et $1')} chez un seul interlocuteur, avec un suivi sur place.</p>
-  <div class="pb">Ce que nous installons</div>
-  ${fin.length ? `<p class="pp"><b>Matériel en location</b>${T.loc && T.loc.ok ? ` : ${e2(T.loc.trim)} HT par trimestre sur ${s.fin.duree} trimestres${T.rach ? ', rachat du contrat en cours compris' : ''}` : ''}</p><ul>${fin.map(x => `<li>${nom(x)}</li>`).join('')}</ul>` : ''}
-  ${T.cp.has ? `<p class="pp"><b>Coût copie</b> : ${cpc(s.cpc.nb)} HT la page noir, ${cpc(s.cpc.coul)} HT la page couleur.</p>` : ''}
-  ${abo.length ? `<table class="rtab"><thead><tr><th>Abonnements</th><th>Par mois HT</th></tr></thead><tbody>${abo.map(x => `<tr><td>${nom(x)}</td><td>${e2(x.per === 'an' ? x.total / 12 : x.total)}</td></tr>`).join('')}</tbody></table>` : ''}
-  ${mes.length ? `<table class="rtab"><thead><tr><th>Mise en service</th><th>Une fois HT</th></tr></thead><tbody>${mes.map(x => `<tr><td>${nom(x)}</td><td>${e2(x.total)}</td></tr>`).join('')}</tbody></table>` : ''}
-  <div class="pb">Ce que vous économisez</div>
-  <table class="rtab"><thead><tr><th>Poste</th><th>Aujourd'hui</th><th>Avec nous</th><th>Écart</th></tr></thead><tbody>${T.comp.map(x => `<tr><td>${x.m}</td><td>${e2(x.act)}</td><td>${e2(x.prop)}</td><td><b>${x.change ? e2(x.prop - x.act) : 'inchangé'}</b></td></tr>`).join('')}
-    <tr class="rtot"><td>Total par mois</td><td>${e2(T.actuel)}</td><td>${e2(T.propose)}</td><td><b>${e2(T.propose - T.actuel)}</b></td></tr></tbody></table>
-  <div class="pb">Prochaines étapes</div><ol><li>Validation de la proposition</li><li>Visite technique et demande de portabilité des numéros</li><li>Installation et formation des agents sur place</li></ol>
-  <p class="rpied">Prix HT, valables 30 jours. Proposition établie à partir des factures et contrats fournis.</p></div>`; };
+// Propositions : les documents du simulateur, une offre par métier (les mêmes que ceux remis depuis le simulateur).
 const papierMemoire = (c, m) => `<div class="paper">${C.entete('Mémoire technique', esc(court(c.nom)), true)}
   <h3 class="rt">${esc(m.titre)}</h3><p class="pm">Trame à compléter : les passages entre crochets sont à adapter après la visite.</p>
   <div class="pb">1. Votre besoin</div><p class="pp">[Sites, lignes et postes relevés lors de la visite.] La commune souhaite regrouper la téléphonie fixe, les mobiles et l'accès internet, et quitter les lignes cuivre avant leur fermeture.</p>
@@ -96,19 +78,19 @@ const FLUX = {
   prop(id) { const c = C.compte(id || 'valjoli'), { s, T } = C.simPour(c.id), base = { titre: `Proposition : ${court(c.nom)}`, question: `Rédige la proposition pour ${court(c.nom)}` };
     if (!T.L.length) return { ...base, trace: [['simulation', 'aucun produit dans la simulation']],
       blocs: [`<p>La simulation de ${esc(c.nom)} est vide. Ajoute les produits dans le simulateur, puis redemande-moi : je rédige la proposition à partir des chiffres.</p>`, `<div class="acts"><button class="btn" data-sim="${c.id}">${C.icon('simulateur')}Ouvrir le simulateur</button></div>`] };
-    const doc = enregistrer('prop-' + c.id, `Proposition commerciale : ${c.nom}`, "Pour le client, sans prix d'achat ni marge", () => papierProp(c, s, T)), bad = T.alertes.filter(x => x[0] === 'bad');
-    return { ...base, trace: [['simulation', `${s.docs.length} documents lus, ${s.lignes.length} lignes proposées`], ['calcul', T.loc && T.loc.ok ? `loyer de ${e2(T.loc.trim)} par trimestre, coût copie, économies` : 'abonnements et économies'], ['document', 'Modèle de proposition, logo de ta société']],
-      blocs: [`<p>Voici la proposition pour ${esc(c.nom)}. Elle part de ses factures et ne montre ni prix d'achat ni marge.</p>`,
+    const docs = T.offres.map(o => enregistrer(`prop-${c.id}-${o.k}`, `${o.nom} : ${c.nom}`, "Pour le client, sans prix d'achat ni marge", () => C.simulateur.papierOffre(c, s, T, o.k))), bad = T.alertes.filter(x => x[0] === 'bad'), n = docs.length;
+    return { ...base, trace: [['simulation', `${s.docs.length} documents lus, ${s.lignes.length} lignes proposées`], ['calcul', T.loc && T.loc.ok ? `${T.loc.plusieurs ? 'loyers' : 'loyer'} de ${e2(T.loc.trim)} par trimestre${T.loc.plusieurs ? ' en tout' : ''}, économies` : 'abonnements et économies'], ['document', "Modèle d'offre de ton équipe"]],
+      blocs: [`<p>${n > 1 ? `Voici les ${n} offres pour ${esc(c.nom)}, une par métier. Elles partent de ses factures et ne montrent` : `Voici l'offre pour ${esc(c.nom)}. Elle part de ses factures et ne montre`} ni prix d'achat ni marge.</p>`,
         `<div class="k3"><div><small>Aujourd'hui</small><b>${eur(T.actuel)}</b><small>par mois</small></div><div><small>Proposition</small><b>${eur(T.propose)}</b><small>par mois</small></div><div class="hi"><small>${T.eco >= 0 ? 'Économie' : 'Surcoût'}</small><b>${eur(Math.abs(T.eco) * 12)}</b><small>par an</small></div></div>`,
-        docCarte(doc),
+        ...docs.map(docCarte),
         bad.length ? `<div class="alerte bad">${C.icon('alerte')}<span>À régler avant l'envoi : ${bad.map(x => esc(x[1])).join(' ; ')}</span></div>` : `<div class="alerte ok">${C.icon('check')}<span>Aucun point bloquant dans le simulateur.</span></div>`],
       suite: [["Écris le mail d'envoi", 'mailprop', c.id], ['Prépare le rendez-vous', 'rdv', c.id]] };
   },
   mailprop(id) { const c = C.compte(id || 'valjoli'), { s, T } = C.simPour(c.id), k = c.contacts[0], porta = s.lignes.some(l => l.ref === 'porta');
-    return { titre: `Proposition : ${court(c.nom)}`, question: "Écris le mail d'envoi", trace: [['document', `Proposition commerciale : ${c.nom}`], ['compte', k ? `${k.nom}, ${k.fonction.toLowerCase()}` : c.nom]],
-      blocs: ['<p>Court, avec le chiffre qui compte en premier. La proposition part en pièce jointe.</p>',
+    return { titre: `Proposition : ${court(c.nom)}`, question: "Écris le mail d'envoi", trace: [['document', T.offres.map(o => o.nom).join(', ') || 'Proposition'], ['compte', k ? `${k.nom}, ${k.fonction.toLowerCase()}` : c.nom]],
+      blocs: [`<p>Court, avec le chiffre qui compte en premier. ${T.offres.length > 1 ? 'Joins une offre par métier.' : "L'offre part en pièce jointe."}</p>`,
         mailBloc(k, T.eco > 0 ? `Votre étude : ${eur(T.eco * 12)} d'économies par an` : 'Notre proposition', ['Comme convenu, voici notre proposition, établie à partir de vos factures et de votre contrat actuel.',
-          `En résumé : ${T.eco > 0 ? eur(T.eco * 12) + " d'économies par an" : 'un seul interlocuteur pour tout'}${T.loc && T.loc.ok ? ', un seul loyer pour le matériel' + (T.rach ? ', rachat du contrat en cours compris' : '') : ''}${porta ? ', et vos numéros conservés' : ''}.`,
+          `En résumé : ${T.eco > 0 ? eur(T.eco * 12) + " d'économies par an" : 'un seul interlocuteur pour tout'}${T.loc && T.loc.ok ? (T.loc.plusieurs ? ', un loyer fixe par offre' : ', un seul loyer pour le matériel') + (T.rach ? ', rachat du contrat en cours compris' : '') : ''}${porta ? ', et vos numéros conservés' : ''}.`,
           'Je vous propose d\'en parler 15 minutes cette semaine pour répondre à vos questions.'])],
       suite: [['Prépare le rendez-vous', 'rdv', c.id]] };
   },
@@ -469,8 +451,9 @@ const lancer = (f, arg, texte) => {
   if (m.done) statut(); else avancer(m);
 };
 const envoyer = () => { const el = C.$('#askin'); if (!el) return; const v = el.value.trim(); if (!v && !S.chatPj.length) { el.focus(); return; } const [f, a] = v ? router(v) : ['libre']; lancer(f, a, v); };
-const ouvrirDoc = id => { const d = S.chatDocs[id];
-  C.modal(`<h2>${esc(d.titre)}</h2><p class="sub">${esc(d.sous)}</p>${d.html()}<div class="acts"><button class="btn pri" id="lancerimpression">${C.icon('print')}Imprimer ou PDF</button><button class="btn" id="exportword">${C.icon('doc')}Exporter en Word</button><button class="btn" data-close>Fermer</button></div>`, true); };
+const ouvrirDoc = id => { const d = S.chatDocs[id], offre = id.startsWith('prop-');
+  C.modal(`<h2>${esc(d.titre)}</h2><p class="sub">${esc(d.sous)}</p>${d.html()}<div class="acts"><button class="btn pri" id="lancerimpression">${C.icon('print')}Imprimer ou PDF</button>${offre ? '' : `<button class="btn" id="exportword">${C.icon('doc')}Exporter en Word</button>`}<button class="btn" data-close>Fermer</button></div>`, true);
+  if (offre && window.Config) window.Config.remplirImages(C.$('#sheet')); };
 
 document.addEventListener('click', e => {
   const t = e.target.closest('button,a'); if (!t) return;

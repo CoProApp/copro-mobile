@@ -97,7 +97,7 @@ const resume = (p, opts) => { const l = ordonner(opts).map(o => opt(o).nom); ret
 // Vue de face, modules ajoutés selon les options : socle ou meuble (tiroirs), magasin grande capacité, finisseur
 // interne ou externe (brochure), carte fax, lecteur de badges, Wi-Fi. Les classes de couleur sont dans simulateur.css.
 const genre = p => { const t = `${p.nom || ''} ${p.g || ''} ${p.d || ''}`;
-  if (/traceur|grand format|plotter/i.test(t)) return 'traceur'; if (/projecteur/i.test(t)) return 'projecteur';
+  if (/projecteur/i.test(p.nom || '')) return 'projecteur'; if (/traceur|grand format|plotter/i.test(t)) return 'traceur'; if (/projecteur/i.test(t)) return 'projecteur';
   if (p.f === 'copieurs' || /copieur|multifonction|imprimante/i.test(t)) return /\bA4\b/.test(t) ? 'a4' : 'a3';
   return 'autre'; };
 const modulesDe = opts => { const m = { tiroirs: 0, meuble: false, grand: false, lct: false, fin: null, fax: false, badge: false, wifi: false, bacs: 0 };

@@ -172,7 +172,7 @@ function lignes() {
     offre: { type: 'rachat',
       lignes: [{ ref: 'imc2510', q: 1, opts: ['socle1', 'agrint'] }, { ref: 'livr' }, { ref: 'reprise' }, { ref: 'centrex', q: 3 }, { ref: 'fas_centrex', q: 3 },
         { ref: 't34w', q: 3, mv: 30 }, { ref: 'porta', q: 3 }, { ref: 'inst3' }, { ref: 'ftth1' }, { ref: 'fas_ftth' }],
-      fin: { mode: 'loc', bailleur: 'A', duree: 20, rachat: true }, cpc: { nb: 0.0042, coul: 0.042 } } }));
+      fin: { mode: 'loc', modes: { telephonie: 'achat' }, bailleur: 'A', duree: 20, rachat: true }, cpc: { nb: 0.0042, coul: 0.042 } } }));
   ANALYSES.forEach((a, i) => {
     // Sources numérotées comme dans la fonction serveur ; chaque fait renvoie à au moins une source.
     const quand = rel({ j: a.jours }).toISOString(), sources = [];

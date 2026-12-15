@@ -892,10 +892,12 @@ ol.qs li::marker{font-weight:700;color:var(--brand-t)}
 /* Fiches jointes à la feuille de route : imprimées seulement (case « Joindre une fiche »). */
 @media screen{.paper.fr-fiche{display:none}}
 @media print{
+html,body{background:#fff!important}
 .fab-ia{display:none!important}
 body:has(#modal:not([hidden]) .paper) #root,.toast,.tip{display:none!important}
-#modal:has(.paper){position:static;display:block;padding:0;background:none}
-.sheet:has(.paper){max-width:none;max-height:none;padding:0;border-radius:0;box-shadow:none;overflow:visible}
+#modal:has(.paper){position:static;display:block;padding:0;background:none;animation:none!important;opacity:1}
+.sheet:has(.paper){max-width:none;max-height:none;padding:0;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible;animation:none!important;transform:none;opacity:1}
+.sheet>.paper:not(.paper~.paper){margin-top:0}
 .sheet:has(.paper)>:not(.paper){display:none}
 .paper{padding:0;border:0;font-size:10.5pt}
 .pq,.rtab tr,.fr tr{break-inside:avoid}
