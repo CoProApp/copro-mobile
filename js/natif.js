@@ -154,5 +154,15 @@ const maj = {
   }
 };
 
-window.Natif = { estTauri, estMobile, invoke, config, secret, lienAutorise, ouvrirLien, choisirFichier, choisirFichiers, nomFichier, lireFichier, enregistrerFichier, ouvrirFichier, notificationsPossibles, notifier, sql, imprimer, maj };
+// Fenêtre des plateformes de marchés publics (src-tauri/src/plateforme.rs) : l'utilisateur y télécharge le dossier de
+// consultation ; chaque fichier reçu est annoncé ({ etat, id, nom, dossier }), lu une fois, puis effacé du disque.
+const plateforme = {
+  disponible: estTauri,
+  ouvrir: (url, dossier) => invoke('plateforme_ouvrir', { url, dossier: String(dossier) }),
+  async lire(id) { return new Uint8Array(await invoke('plateforme_lire', { id })); },
+  titre: texte => invoke('plateforme_titre', { texte: String(texte) }),
+  surFichier: fn => T.event.listen('plateforme', e => fn(e.payload))
+};
+
+window.Natif = { estTauri, estMobile, invoke, config, secret, lienAutorise, ouvrirLien, choisirFichier, choisirFichiers, nomFichier, lireFichier, enregistrerFichier, ouvrirFichier, notificationsPossibles, notifier, sql, imprimer, maj, plateforme };
 }

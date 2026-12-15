@@ -88,8 +88,19 @@ const contenuJeton = () => {
 };
 
 // ---------- Requête ----------
+// Durée maximale d'un appel, lecture de la réponse comprise. Sans elle, une requête suspendue par la mise en veille
+// du poste ne répond jamais, et tout ce qui l'attend (la synchronisation en premier) reste bloqué jusqu'au redémarrage.
+const DELAIS = { defaut: 60e3, fonction: 200e3, fichier: 300e3, silence: 120e3 };
+const delaiDe = chemin => (chemin.startsWith('/functions/') ? DELAIS.fonction : chemin.startsWith('/storage/v1/object/') ? DELAIS.fichier : DELAIS.defaut);
+// Attend une promesse au plus « ms » ; au-delà, coupe la requête (surDelai) et rend une erreur de réseau.
+const auPlus = (promesse, ms, surDelai) => {
+  let minuterie;
+  const echeance = new Promise((_, ko) => { minuterie = setTimeout(() => { try { surDelai(); } catch (e) { /* déjà coupée */ } ko(new ErreurSupa(0, 'delai', MESSAGES.reseau)); }, ms); });
+  return Promise.race([promesse, echeance]).finally(() => clearTimeout(minuterie));
+};
+const REFAIRE = {};
 const requete = async (chemin, opts = {}) => {
-  const { methode = 'GET', corps, entetes = {}, auth = true, brut = false, nouvelEssai = true, signal } = opts;
+  const { methode = 'GET', corps, entetes = {}, auth = true, brut = false, nouvelEssai = true, signal, delai = delaiDe(chemin) } = opts;
   if (!url) throw new ErreurSupa(0, 'non_configure', MESSAGES.non_configure);
   if (auth && session && expireBientot()) { try { await rafraichir(); } catch (e) { if (!session) throw e; } }
   const h = { apikey: cle, ...entetes };
@@ -98,18 +109,23 @@ const requete = async (chemin, opts = {}) => {
   if (corps !== undefined && corps !== null && !(corps instanceof Uint8Array) && !(corps instanceof ArrayBuffer) && !(corps instanceof Blob) && typeof corps !== 'string') {
     body = JSON.stringify(corps); if (!h['Content-Type']) h['Content-Type'] = 'application/json';
   }
-  let r;
-  try { r = await fetch(url + chemin, { method: methode, headers: h, body, signal }); }
-  catch (e) { if (e && e.name === 'AbortError') throw e; throw new ErreurSupa(0, 'reseau', MESSAGES.reseau); }
-  if (r.status === 401 && auth && session && nouvelEssai) {
+  const arret = new AbortController();
+  if (signal) { if (signal.aborted) arret.abort(); else signal.addEventListener('abort', () => arret.abort(), { once: true }); }
+  const rep = await auPlus((async () => {
+    try {
+      const r = await fetch(url + chemin, { method: methode, headers: h, body, signal: arret.signal });
+      if (r.status === 401 && auth && session && nouvelEssai) return REFAIRE;
+      if (!r.ok) throw await erreurDe(r);
+      return brut ? r : await r.text();
+    } catch (e) { if (e instanceof ErreurSupa || (e && e.name === 'AbortError')) throw e; throw new ErreurSupa(0, 'reseau', MESSAGES.reseau); }
+  })(), delai, () => arret.abort());
+  if (rep === REFAIRE) {
     await rafraichir();
     return requete(chemin, { ...opts, nouvelEssai: false });
   }
-  if (!r.ok) throw await erreurDe(r);
-  if (brut) return r;
-  const t = await r.text();
-  if (!t) return null;
-  try { return JSON.parse(t); } catch (e) { return t; }
+  if (brut) return rep;
+  if (!rep) return null;
+  try { return JSON.parse(rep); } catch (e) { return rep; }
 };
 
 // Un seul rafraîchissement à la fois. Jeton refusé : la session est fermée.
@@ -133,7 +149,7 @@ const filtreCle = (colonne, valeur) => `${colonne}=eq.${encodeURIComponent(valeu
 const cheminStockage = chemin => String(chemin).split('/').map(encodeURIComponent).join('/');
 
 const Supa = {
-  ErreurSupa,
+  ErreurSupa, DELAIS,
   configurer(c) { url = String(c.url || '').replace(/\/+$/, ''); cle = c.cleAnon; },
   get configure() { return !!url; },
   get session() { return session; },
@@ -237,7 +253,7 @@ const Supa = {
       if (surEvenement) surEvenement(ev, d);
     };
     for (;;) {
-      const { value, done } = await lecteur.read();
+      const { value, done } = await auPlus(lecteur.read(), DELAIS.silence, () => lecteur.cancel().catch(() => {})); // le serveur écrit au moins toutes les 15 s
       if (done) break;
       tampon += dec.decode(value, { stream: true });
       let k; while ((k = tampon.search(/\r?\n\r?\n/)) >= 0) { const m = tampon.match(/\r?\n\r?\n/); bloc(tampon.slice(0, k)); tampon = tampon.slice(k + m[0].length); }

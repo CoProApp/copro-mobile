@@ -152,7 +152,8 @@ const imageDonnees = async chemin => { if (donnees.has(chemin)) return donnees.g
   try { const b = await (await fetch(url)).blob(); const d = await new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = ko; r.readAsDataURL(b); }); donnees.set(chemin, d); return d; } catch (e) { return url; } };
 // Images marquées data-cfgimg="chemin" dans une zone : remplies quand le lien arrive ; sans photo, le dessin reste.
 const remplirImages = async zone => { if (!zone) return; await Promise.all([...zone.querySelectorAll('img[data-cfgimg]')].map(async img => {
-  const d = await imageDonnees(img.dataset.cfgimg); if (!d || !img.isConnected) return; img.src = d; img.hidden = false; const alt = img.parentNode.querySelector('.mc'); if (alt && img.dataset.remplace !== undefined) alt.hidden = true; })); };
+  const d = await imageDonnees(img.dataset.cfgimg); if (!d || !img.isConnected) return; img.src = d; img.hidden = false; const alt = img.parentNode.querySelector('.mc'); if (alt && img.dataset.remplace !== undefined) alt.hidden = true;
+  const fig = img.closest('figure'), src = fig && fig.querySelector('[data-cfgsrc]'); if (src) src.hidden = false; })); };
 // Photo envoyée par un administrateur : réduite (1 200 px au plus, JPEG sur fond blanc), déposée, reliée au produit.
 const preparerPhoto = fichier => new Promise((ok, ko) => { if (!/^image\/(jpeg|png|webp)$/.test(fichier.type)) return ko(new Error('Photo en JPEG, PNG ou WebP'));
   if (fichier.size > 15e6) return ko(new Error('Photo trop lourde (15 Mo au plus)'));
@@ -170,5 +171,115 @@ const deposerPhoto = async (produitId, fichier, source) => { const St = window.S
   await St.enregistrer('catalogue_produits', { id: String(produitId), attributs: { ...a, image: { chemin, source: src, le: window.Outils.jourISO(new Date()) } } });
   return chemin; };
 
-window.Config = { NATURES: NOM_NATURE, natureDe, ordonner, optionsDe, etat, basculer, aucun, normaliser, resume, modulesDe, dessin, lienImage, imageDonnees, remplirImages, preparerPhoto, deposerPhoto };
+// ---------- Vues avec finisseur ----------
+// attributs.vues d'un modèle : [{ chemin, source, finition: 'interne' | 'externe' | 'brochure' }]. La photo montrée suit
+// le finisseur choisi ; un finisseur externe prend la vue « brochure » à défaut (même module posé à côté), sinon la photo du modèle.
+const VUES = ['interne', 'externe', 'brochure'];
+const attrs = r => (r && r.attributs && typeof r.attributs === 'object' && !Array.isArray(r.attributs) ? r.attributs : {});
+const vuesDe = id => { const St = window.Store, r = St && St.ligne ? St.ligne('catalogue_produits', String(id)) : null, v = attrs(r).vues;
+  return Array.isArray(v) ? v.filter(x => x && typeof x.chemin === 'string' && x.chemin && VUES.includes(x.finition)) : []; };
+const photoDe = (p, opts) => { if (!p) return null; const fin = modulesDe(opts).fin, v = fin ? vuesDe(p.id) : [];
+  const x = v.find(y => y.finition === fin) || (fin === 'externe' || fin === 'brochure' ? v.find(y => y.finition !== 'interne') : null);
+  return x ? { chemin: x.chemin, source: String(x.source || ''), vue: x.finition } : p.image || null; };
+
+// ---------- Import groupé des photos ----------
+// Un dossier préparé : les photos et manifeste.json, { photos: [{ fichier, type: 'modele' | 'option', cles: [...],
+// source: 'https://… (page du constructeur)', vue?: 'interne' | 'externe' | 'brochure' }] }. Une clé est un modèle ou un
+// code d'option, comparé à une suite de mots du libellé sans espaces ni tirets : « IM C2010 » trouve « Ricoh IMC 2010 »
+// et « Ricoh IM C2010 », pas « Ricoh IMC 2010A » ; « TA-20 » trouve « TA 20/24' » ; « SR3310 » trouve « FINISSEUR INTERNE SR3310 ».
+const compact = s => String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const mots = t => String(t == null ? '' : t).split(/[\s/()[\],;:+*]+/).map(compact).filter(Boolean);
+const correspond = (texte, cle) => { const k = compact(cle), m = mots(texte); if (!k) return false;
+  for (let i = 0; i < m.length; i++) { let s = ''; for (let j = i; j < m.length && s.length < k.length; j++) { s += m[j]; if (s === k) return true; } }
+  return false; };
+const PHOTO = /\.(jpe?g|png|webp)$/i, MATERIEL = ['copieur', 'traceur', 'videoprojecteur', 'materiel_occasion'];
+const lireManifeste = brut => { let d; try { d = typeof brut === 'string' ? JSON.parse(brut) : brut; } catch (e) { throw new Error('manifeste.json illisible'); }
+  if (!d || !Array.isArray(d.photos)) throw new Error('manifeste.json : la liste « photos » manque');
+  const photos = [], ecarts = [];
+  d.photos.slice(0, 500).forEach((x, i) => { x = x && typeof x === 'object' ? x : {};
+    const fichier = String(x.fichier || ''), source = String(x.source || '').trim(), vue = x.vue ? String(x.vue) : null;
+    const cles = Array.isArray(x.cles) ? x.cles.map(c => String(c).trim()).filter(c => c && c.length <= 60 && compact(c).length >= 3).slice(0, 20) : [];
+    if (!PHOTO.test(fichier) || /[\\/]|^\./.test(fichier) || fichier.length > 120) return ecarts.push(`Photo ${i + 1} : nom de fichier refusé`);
+    if (x.type !== 'modele' && x.type !== 'option') return ecarts.push(`${fichier} : type « modele » ou « option » attendu`);
+    if (!cles.length) return ecarts.push(`${fichier} : aucun modèle ni code d'option`);
+    if (!/^https:\/\/[^\s]+$/i.test(source) || source.length > 500) return ecarts.push(`${fichier} : page source https:// manquante`);
+    if (vue && (x.type !== 'modele' || !VUES.includes(vue))) return ecarts.push(`${fichier} : vue inconnue`);
+    photos.push({ fichier, type: x.type, cles, source, vue }); });
+  return { photos, ecarts }; };
+// Modèle (matériel) ou option : les autres produits (abonnements, services…) n'ont pas de photo.
+const genreLigne = r => (r.famille === 'option_copieur' || attrs(r).option === true ? 'option' : MATERIEL.includes(r.famille) ? 'modele' : null);
+// Plan : pour chaque photo, son fichier et les produits qu'elle illustre. Une photo déjà en place est gardée, sauf « remplacer ».
+const planPhotos = (manifeste, fichiers, lignes, { remplacer = false } = {}) => {
+  const parNom = new Map([...(fichiers || [])].filter(f => PHOTO.test(f.name)).map(f => [f.name.toLowerCase(), f]));
+  const prods = (lignes || []).filter(r => r && !r.deleted_at && r.actif !== false && String(r.libelle || '').trim() && genreLigne(r));
+  const plan = manifeste.photos.map(ph => { const file = parNom.get(ph.fichier.toLowerCase()) || null;
+    const cibles = prods.filter(r => genreLigne(r) === ph.type && ph.cles.some(k => correspond(r.libelle, k) || correspond(r.modele, k))).map(r => { const a = attrs(r);
+      const deja = ph.vue ? Array.isArray(a.vues) && a.vues.some(v => v && v.finition === ph.vue) : !!(a.image && a.image.chemin);
+      return { id: String(r.id), nom: String(r.libelle), deja, garde: deja && !remplacer }; });
+    return { ...ph, file, cibles }; });
+  const couverts = new Set(plan.filter(x => x.file && !x.vue).flatMap(x => x.cibles.map(c => c.id)));
+  const sans = prods.filter(r => genreLigne(r) === 'modele' && r.famille !== 'materiel_occasion' && !(attrs(r).image && attrs(r).image.chemin) && !couverts.has(String(r.id))).map(r => String(r.libelle));
+  return { lignes: plan, sans, ecarts: manifeste.ecarts || [] }; };
+// Envoi : chaque photo est réduite et déposée une fois, puis reliée à ses produits (photo du modèle ou vue avec finisseur).
+const importerPhotos = async (plan, progres = () => {}) => { const St = window.Store, faits = new Set(), erreurs = [];
+  const aFaire = plan.lignes.filter(x => x.file && x.cibles.some(c => !c.garde));
+  for (let i = 0; i < aFaire.length; i++) { const x = aFaire[i]; progres(i, aFaire.length, x.fichier);
+    try { const b = await preparerPhoto(x.file), chemin = `produits/import/${window.Outils.uuid()}.jpg`, le = window.Outils.jourISO(new Date());
+      await window.Supa.deposer(chemin, b, 'image/jpeg', SEAU);
+      for (const c of x.cibles.filter(y => !y.garde)) { const r = St.ligne('catalogue_produits', c.id); if (!r) continue; const a = attrs(r);
+        const att = x.vue ? { ...a, vues: [...(Array.isArray(a.vues) ? a.vues.filter(v => v && v.finition !== x.vue) : []), { chemin, source: x.source, finition: x.vue, le }] }
+          : { ...a, image: { chemin, source: x.source, le } };
+        await St.enregistrer('catalogue_produits', { id: c.id, attributs: att }); faits.add(c.id); } }
+    catch (e) { erreurs.push(`${x.fichier} : ${e.message || 'non importée'}`); } }
+  progres(aFaire.length, aFaire.length, '');
+  return { photos: aFaire.length - erreurs.length, produits: faits.size, erreurs }; };
+
+// Fenêtre d'import (administrateur) : choix du dossier, aperçu photo par photo, puis envoi. retour() rouvre l'écran d'avant.
+const ouvrirImport = ({ retour } = {}) => { const C = window.Copro; if (!C || !C.isAdmin() || C.estDemo()) return;
+  let manifeste = null, fichiers = [], plan = null, urls = [], occupe = false;
+  const $ = s => document.querySelector(`#imp ${s}`), liberer = () => { urls.forEach(u => URL.revokeObjectURL(u)); urls = []; };
+  const zone = h => { const z = $('#impz'); if (z) z.innerHTML = h; };
+  const hote = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
+  const nbAEnvoyer = () => (plan ? plan.lignes.filter(x => x.file && x.cibles.some(c => !c.garde)).length : 0);
+  const afficher = () => { liberer(); const L = plan.lignes, n = nbAEnvoyer(), prods = new Set(L.filter(x => x.file).flatMap(x => x.cibles.filter(c => !c.garde).map(c => c.id))).size;
+    const sansProd = L.filter(x => x.file && !x.cibles.length).length, absents = L.filter(x => !x.file).length, gardees = L.filter(x => x.file && x.cibles.length && x.cibles.every(c => c.garde)).length;
+    const ligneHTML = x => { const u = x.file ? URL.createObjectURL(x.file) : ''; if (u) urls.push(u);
+      const quoi = x.vue ? `vue avec finisseur ${x.vue === 'brochure' ? 'brochure' : x.vue}` : x.type === 'option' ? 'option' : 'modèle';
+      const cib = !x.file ? 'Fichier absent du dossier' : !x.cibles.length ? `Aucun produit du catalogue ne correspond (${x.cles.join(', ')})`
+        : x.cibles.map(c => `${esc(c.nom)}${c.deja ? ` <em>${c.garde ? '(a déjà une photo, gardée)' : '(photo remplacée)'}</em>` : ''}`).join(', ');
+      const ok = x.file && x.cibles.some(c => !c.garde);
+      return `<li class="imp-i${ok ? '' : ' non'}">${u ? `<img src="${u}" alt="">` : '<span class="imp-vide"></span>'}<div><b>${esc(x.fichier)}</b> <small>${quoi}, ${esc(hote(x.source))}</small><p>${x.file && x.cibles.length ? cib : esc(cib)}</p></div></li>`; };
+    zone(`<p class="imp-res"><b>${n} photo${n > 1 ? 's' : ''} à importer</b> pour ${prods} produit${prods > 1 ? 's' : ''} du catalogue.${[sansProd ? `${sansProd} sans produit correspondant` : '', gardees ? `${gardees} déjà en place` : '', absents ? `${absents} absente${absents > 1 ? 's' : ''} du dossier` : ''].filter(Boolean).map(t => ' ' + t + '.').join('')}</p>
+      ${plan.ecarts.length ? `<ul class="imp-err">${plan.ecarts.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
+      <ul class="imp-l">${L.map(ligneHTML).join('')}</ul>
+      ${plan.sans.length ? `<details class="imp-sans"><summary>${plan.sans.length} modèle${plan.sans.length > 1 ? 's' : ''} du catalogue toujours sans photo</summary><p>${plan.sans.slice(0, 60).map(esc).join(', ')}${plan.sans.length > 60 ? '…' : ''}</p></details>` : ''}`);
+    const go = $('#impgo'); if (go) { go.disabled = !n; go.textContent = n ? `Importer ${n} photo${n > 1 ? 's' : ''}` : 'Importer'; } };
+  const calculer = () => { if (!manifeste) return; plan = planPhotos(manifeste, fichiers, window.Store.lignes('catalogue_produits'), { remplacer: !!($('#imprempl') || {}).checked }); afficher(); };
+  const lire = async liste => { fichiers = [...(liste || [])]; manifeste = null; plan = null; liberer(); const go = $('#impgo'); if (go) go.disabled = true;
+    const m = fichiers.find(f => f.name.toLowerCase() === 'manifeste.json');
+    if (!m) return zone(`<p class="imp-err">Le dossier choisi n'a pas de fichier manifeste.json.</p>`);
+    if (m.size > 1e6) return zone(`<p class="imp-err">manifeste.json trop lourd.</p>`);
+    try { manifeste = lireManifeste(await m.text()); } catch (e) { return zone(`<p class="imp-err">${esc(e.message)}</p>`); }
+    calculer(); };
+  const envoyer = async () => { if (occupe || !plan || !nbAEnvoyer()) return; occupe = true; ['#impgo', '#impdosb', '#impficb', '#imprempl', '#impfermer'].forEach(s => { const b = $(s); if (b) b.disabled = true; });
+    const r = await importerPhotos(plan, (i, n, f) => zone(`<p class="imp-res">Envoi ${Math.min(i + 1, n)} sur ${n}${f ? ` : ${esc(f)}` : ''}…</p><progress max="${n}" value="${i}"></progress>`));
+    occupe = false; liberer(); const f = $('#impfermer'); if (f) { f.disabled = false; f.focus(); }
+    zone(`<p class="imp-res"><b>${r.photos} photo${r.photos > 1 ? 's' : ''} importée${r.photos > 1 ? 's' : ''}</b>, ${r.produits} produit${r.produits > 1 ? 's' : ''} du catalogue mis à jour.</p>${r.erreurs.length ? `<ul class="imp-err">${r.erreurs.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}`);
+    C.toast(r.erreurs.length ? `${r.erreurs.length} photo${r.erreurs.length > 1 ? 's' : ''} non importée${r.erreurs.length > 1 ? 's' : ''}` : 'Photos importées dans le catalogue'); };
+  C.modal(`<div class="imp" id="imp"><h2>Importer des photos du catalogue</h2>
+    <p class="sub">Choisissez le dossier préparé : les photos et leur fichier manifeste.json, qui dit à quels modèles et options chacune s'applique et sur quelle page du constructeur elle a été prise.</p>
+    <div class="imp-ch"><button class="btn" id="impdosb">${C.icon('upload')}Choisir le dossier</button><button class="btn" id="impficb">Ou choisir les fichiers</button>
+      <input type="file" id="impdos" webkitdirectory multiple hidden><input type="file" id="impfic" multiple accept=".json,application/json,image/jpeg,image/png,image/webp" hidden>
+      <label class="imp-r"><input type="checkbox" id="imprempl"> Remplacer les photos déjà en place</label></div>
+    <div id="impz" aria-live="polite"></div>
+    <div class="acts"><button class="btn" id="impfermer">Fermer</button><button class="btn pri" id="impgo" disabled>Importer</button></div></div>`, true);
+  const z = document.querySelector('#imp');
+  z.addEventListener('click', e => { const t = e.target.closest('button'); if (!t) return;
+    if (t.id === 'impdosb') $('#impdos').click(); if (t.id === 'impficb') $('#impfic').click(); if (t.id === 'impgo') envoyer();
+    if (t.id === 'impfermer' && !occupe) { liberer(); if (retour) retour(); else C.close(); } });
+  z.addEventListener('change', e => { const t = e.target; if (t.id === 'impdos' || t.id === 'impfic') { lire(t.files); t.value = ''; } if (t.id === 'imprempl') calculer(); });
+  return { lire, envoyer }; };
+
+window.Config = { NATURES: NOM_NATURE, natureDe, ordonner, optionsDe, etat, basculer, aucun, normaliser, resume, modulesDe, dessin, lienImage, imageDonnees, remplirImages, preparerPhoto, deposerPhoto,
+  photoDe, vuesDe, correspond, lireManifeste, planPhotos, importerPhotos, ouvrirImport };
 }

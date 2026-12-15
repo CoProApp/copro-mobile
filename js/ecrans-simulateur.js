@@ -362,7 +362,11 @@ const PER_OPT = { mois: 'mois', trim: 'trimestre', an: 'an' };
 // catalogue, sinon son dessin, qui suit les options), les options compatibles rangées par nature, les groupes à choix
 // unique, les règles (option imposée ou grisée, avec la raison), le prix de vente en direct ; achat et marge internes.
 const Cfg = () => window.Config;
-const visuel = (p, opts, neuf = []) => `${p.image && !C.estDemo() ? `<img class="cfg-ph" data-cfgimg="${esc(p.image.chemin)}" data-remplace alt="${esc(p.nom)}" hidden>` : ''}${Cfg().dessin(p, opts, { neuf })}`;
+// Photo du constructeur (la vue avec le finisseur choisi s'il y en a une), sinon le dessin, qui suit les options.
+const photo = (p, opts) => (C.estDemo() ? null : Cfg().photoDe(p, opts));
+const visuel = (p, opts, neuf = []) => { const ph = photo(p, opts);
+  return `${ph ? `<img class="cfg-ph" data-cfgimg="${esc(ph.chemin)}" data-remplace alt="${esc(p.nom)}" hidden>` : ''}${Cfg().dessin(p, opts, { neuf })}`; };
+const credit = (p, opts, h) => { const ph = photo(p, opts); return ph && ph.source && hote(ph.source) ? h(hote(ph.source)) : ''; };
 const optionsHTML = (l, p, opts) => { if (!opts.length) return '';
   return `<div class="ln-o ln-cfg"><span class="cfg-v" aria-hidden="true">${visuel(p, l.opts)}</span><span class="cfg-r">${esc(Cfg().resume(p, l.opts))}</span><button class="btn sm" data-lcfg aria-label="Configurer ${esc(p.nom)}">${C.icon('filtre')}Configurer</button></div>`; };
 const cfgLigne = () => { const c = S.cfg; return c ? sim().lignes.find(x => x.uid === c.uid) || null : null; };
@@ -392,21 +396,25 @@ const photoAdmin = (p, e) => `<details class="cfg-adm"><summary>${C.icon('upload
   <label class="f">Photo de<select id="cfgpcible"><option value="${esc(p.id)}">${esc(p.nom)} (le modèle)</option>${e.items.map(it => `<option value="${esc(it.id)}">${esc(it.nom)}</option>`).join('')}</select></label>
   <label class="f">Page source<input type="url" id="cfgpsrc" placeholder="https://… (site du constructeur)" autocomplete="off"></label>
   <button class="btn sm" id="cfgpadd">${C.icon('upload')}Choisir la photo</button><input type="file" id="cfgpfile" accept="image/jpeg,image/png,image/webp" hidden>
-  <small class="sub">Vue de face sur fond blanc. Rangée dans l'espace privé du catalogue, visible des seuls utilisateurs connectés.</small></div></details>`;
+  <small class="sub">Vue de face sur fond blanc. Rangée dans l'espace privé du catalogue, visible des seuls utilisateurs connectés.</small>
+  <button class="btn sm" id="cfgpimp">${C.icon('upload')}Importer un dossier de photos</button>
+  <small class="sub">Toutes les photos d'un coup, avec leur fichier manifeste.json (modèles, options, vues avec finisseur et pages des constructeurs).</small></div></details>`;
 const cfgHTML = () => { const l = cfgTravail(); if (!l) return ''; const p = P(l.ref), e = Cfg().etat(p, l), x = CAT.calc(l), adm = C.isAdmin() && !C.estDemo() && CAT.source === 'base';
   const rec = x.rec.map(r => `${e2(r.pv)} par ${PER_OPT[r.per]}`).join(', ');
   return `<div class="cfg${S.simCli ? ' cli' : ''}" id="cfg">
   <h2>Configurer : ${esc(p.nom)}</h2><p class="sub">${esc(p.d || '')}${l.q > 1 ? `${p.d ? ', ' : ''}${l.q} machines` : ''}</p>
   <div class="cfg-g">
     <figure class="cfg-vis"><div class="cfg-im">${visuel(p, e.opts, S.cfg.neuf)}</div><figcaption id="cfgres">${esc(Cfg().resume(p, e.opts))}</figcaption>
-      ${p.image && p.image.source ? `<small class="sub">Photo : ${esc(hote(p.image.source))}</small>` : ''}${adm ? photoAdmin(p, e) : ''}</figure>
+      ${credit(p, e.opts, h => `<small class="sub" data-cfgsrc hidden>Photo du constructeur : ${esc(h)}</small>`)}${adm ? photoAdmin(p, e) : ''}</figure>
     <div class="cfg-opts">${e.sections.map(sec => sectionCfg(sec, l, p)).join('') || '<p class="empty">Aucune option pour ce modèle.</p>'}</div>
   </div>
   <div class="cfg-pied"><div class="cfg-prix"><small>Prix de vente HT${l.q > 1 ? ', par machine' : ''}</small><b id="cfgprix">${e2(x.pvU)}</b>
       <small>${[l.q > 1 ? `soit ${e2(x.total)} pour ${l.q}` : '', rec ? '+ ' + rec : ''].filter(Boolean).join(', ')}</small>${x.paU != null ? `<small class="int">achat ${e2(x.paU)}, marge ${Math.round(x.taux)} %</small>` : ''}</div>
     <div class="acts"><button class="btn" data-close>Annuler</button><button class="btn pri" id="cfgok">${C.icon('check')}Valider</button></div></div></div>`; };
-const configurer = l => { const p = P(l.ref), n = Cfg().normaliser(p, l); S.cfg = { uid: l.uid, opts: n.opts, optsAuto: n.optsAuto, neuf: [] };
-  C.modal(cfgHTML(), true); C.$('#sheet').classList.add('cfg-sheet'); Cfg().remplirImages(C.$('#cfg')); };
+const configurer = l => { const p = P(l.ref), n = Cfg().normaliser(p, l); S.cfg = { uid: l.uid, opts: n.opts, optsAuto: n.optsAuto, neuf: [] }; cfgOuvrir(); };
+const cfgOuvrir = () => { C.modal(cfgHTML(), true); C.$('#sheet').classList.add('cfg-sheet'); Cfg().remplirImages(C.$('#cfg')); };
+// Après l'import de photos : la fenêtre revient avec les choix en cours.
+const cfgRetour = () => { if (S.cfg && cfgLigne()) cfgOuvrir(); else C.close(); };
 // Redessin après un choix : défilements et focus clavier gardés.
 const cfgMaj = focus => { const z = C.$('#cfg'); if (!z) return; const o = z.querySelector('.cfg-opts'), y = o ? o.scrollTop : 0, sy = C.$('#sheet').scrollTop;
   z.outerHTML = cfgHTML(); const n = C.$('#cfg'); if (!n) return; const o2 = n.querySelector('.cfg-opts'); if (o2) o2.scrollTop = y; C.$('#sheet').scrollTop = sy;
@@ -883,9 +891,10 @@ const venteOpt = (l, id) => { const x = CAT.prixOption(P(l.ref), id); if (!x) re
   const d = avec.pvU - sans.pvU; return d > 0.004 ? e2(d) : 'inclus'; };
 const pagesConfig = (T, loc) => T.L.filter(x => x.per === 'u' && Cfg().optionsDe(x.p).length).map(x => { const p = x.p, l = x.l, opts = Cfg().ordonner(l.opts);
   const specs = p.specs || String(p.d || '').split(/,\s*/).map(t => t.trim()).filter(Boolean), rec = x.rec.map(r => `${esc(r.nom)} : ${e2(r.pv)} HT par ${PER_OPT[r.per]}`);
-  const lignesO = opts.map(o => { const op = CAT.options[o], v = venteOpt(l, o); return [`<b>${esc(op.nom)}</b>${op.d ? `<small>${esc(op.d)}</small>` : ''}`, ...(loc && !CAT.options[o].per ? [] : [v])]; });
+  const lignesO = opts.map(o => { const op = CAT.options[o], v = venteOpt(l, o), im = op.image && !C.estDemo() ? `<img class="of-cfg-oi" data-cfgimg="${esc(op.image.chemin)}" alt="" hidden>` : '';
+    return [`${im}<b>${esc(op.nom)}</b>${op.d ? `<small>${esc(op.d)}</small>` : ''}`, ...(loc && !CAT.options[o].per ? [] : [v])]; });
   return `<section class="of-cfg"><h4 class="of-s">Votre configuration : ${esc(p.nom)}${l.q > 1 ? ` <small>(${l.q} machines)</small>` : ''}</h4>
-    <div class="of-cfg-g"><figure class="of-cfg-im">${visuel(p, opts)}</figure>
+    <div class="of-cfg-g"><figure class="of-cfg-im">${visuel(p, opts)}${credit(p, opts, h => `<figcaption data-cfgsrc hidden>Photo du constructeur (${esc(h)})</figcaption>`)}</figure>
       <div class="of-cfg-d"><b>${esc(p.nom)}</b>${specs.length ? `<ul>${specs.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}
         <p>${opts.length ? esc(Cfg().resume(p, opts)) : 'Configuration de base, sans option.'}</p></div></div>
     ${opts.length ? tab(loc ? ['Option'] : ['Option', 'Prix HT'], lignesO) : ''}
@@ -1227,6 +1236,7 @@ document.addEventListener('click', e => {
   if (l && t.hasAttribute('data-lcfg')) configurer(l);
   if (t.id === 'cfgok') { const uid = cfgAppliquer(); C.close(); redessiner(`.ln[data-uid="${uid}"] [data-lcfg]`); }
   if (t.id === 'cfgpadd') { const i = C.$('#cfgpfile'); if (i) i.click(); }
+  if (t.id === 'cfgpimp') Cfg().ouvrirImport({ retour: cfgRetour });
   if (l && t.hasAttribute('data-ldel')) { s.lignes = s.lignes.filter(x => x !== l); modifie(s); redessiner('#catalogue'); C.toast(P(l.ref).nom + ' retiré'); }
   if (t.id === 'catalogue') catalogue();
   if (t.dataset.catouvre) catalogue(t.dataset.catouvre);

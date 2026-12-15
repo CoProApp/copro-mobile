@@ -296,12 +296,13 @@ P.importerBoamp = async deps => {
   await ecrireParam('marches', { departements: d, derniere: new Date().toISOString(), vus: r.vus, retenus: r.lignes.length });
   return { vus: r.vus, retenus: r.lignes.length, nouveaux, maj };
 };
-// Avis repéré ailleurs (profil d'acheteur, courrier, relation) : f = { titre, acheteur, date, heure, metier, source, procedure, montant, url, siret, reference }.
-P.ajouterMarche = async f => {
-  exigerAdmin();
+// Consultation repérée hors du BOAMP (plateforme, courrier, relation), créée à la main : f = { titre, acheteur, date, heure, metier, source, procedure, montant, url, siret, reference }.
+// Chacun crée, corrige et retire les siennes ; l'administrateur, toutes. Un avis du BOAMP ne se corrige pas : la veille le tient à jour.
+P.peutMarche = l => { const d = droits(); return !!l && (d.admin || (l.source !== 'boamp' && !!d.moi && String(l.created_by || '') === d.moi)); };
+const champsMarche = f => {
   const titre = texte(f.titre, 500), acheteur = texte(f.acheteur, 200);
-  if (!titre) throw erreur('Objet du marché manquant.', 'titre');
   if (!acheteur) throw erreur('Acheteur manquant.', 'acheteur');
+  if (!titre) throw erreur('Objet du marché manquant.', 'titre');
   const j = jour(f.date, 'Date limite');
   if (!j) throw erreur('Date limite de réponse manquante.', 'date');
   const h = vide(f.heure) ? '12:00' : String(f.heure).trim();
@@ -310,23 +311,35 @@ P.ajouterMarche = async f => {
   if (limite.getTime() <= Date.now()) throw erreur('La date limite est déjà passée.', 'date');
   let url = null;
   if (!vide(f.url)) {
-    let u; try { u = new URL(String(f.url).trim()); } catch (e) { throw erreur("Lien de l'avis illisible.", 'url'); }
-    if (u.protocol !== 'https:' || u.username || u.password) throw erreur("Le lien de l'avis doit commencer par https://.", 'url');
+    let u; try { u = new URL(String(f.url).trim()); } catch (e) { throw erreur('Lien de la consultation illisible.', 'url'); }
+    if (u.protocol !== 'https:' || u.username || u.password) throw erreur('Le lien de la consultation doit commencer par https://.', 'url');
     url = u.href;
   }
   const siret = vide(f.siret) ? null : String(f.siret).replace(/\s/g, '');
   if (siret && !/^\d{14}$/.test(siret)) throw erreur("SIRET de l'acheteur : 14 chiffres.", 'siret');
-  const source = ['profil_acheteur', 'autre'].includes(f.source) ? f.source : 'autre';
-  const reference = texte(f.reference, 60) || 'saisie-' + O.uuid().slice(0, 8);
-  if (St().toutes('marches').some(l => l.source === source && l.reference === reference)) throw erreur('Cette référence est déjà enregistrée.', 'reference');
-  return St().enregistrer('marches', { source, reference, titre, acheteur_nom: acheteur, acheteur_siret: siret, type_procedure: texte(f.procedure, 120),
-    metier: METIERS_BASE.includes(f.metier) ? f.metier : codeMetier(f.metier), date_limite: limite.toISOString(),
-    montant_estime: nombre(f.montant, 'Montant estimé'), url, details: { saisi: true } });
+  return { source: ['profil_acheteur', 'autre'].includes(f.source) ? f.source : 'autre', titre, acheteur_nom: acheteur, acheteur_siret: siret, type_procedure: texte(f.procedure, 120),
+    metier: METIERS_BASE.includes(f.metier) ? f.metier : codeMetier(f.metier), date_limite: limite.toISOString(), montant_estime: nombre(f.montant, 'Montant estimé'), url };
 };
-P.retirerMarche = async id => {
-  exigerAdmin();
+P.ajouterMarche = async f => {
+  const champs = champsMarche(f), reference = texte(f.reference, 60) || 'saisie-' + O.uuid().slice(0, 8), pareil = k => O.norm(k || '');
+  if (St().toutes('marches').some(l => l.source === champs.source && l.reference === reference)) throw erreur('Cette référence est déjà enregistrée.', 'reference');
+  if (St().lignes('marches').some(l => pareil(l.titre) === pareil(champs.titre) && pareil(l.acheteur_nom) === pareil(champs.acheteur_nom) && Date.parse(l.date_limite) > Date.now()))
+    throw erreur('Cette consultation est déjà dans la liste.', 'titre');
+  return St().enregistrer('marches', { reference, ...champs, details: { saisi: true } });
+};
+P.modifierMarche = async (id, f) => {
   const l = St().ligne('marches', id);
   if (!l || l.deleted_at) throw erreur("Appel d'offres introuvable.");
+  if (l.source === 'boamp') throw erreur('Un avis du BOAMP est tenu à jour par la veille : il ne se modifie pas ici.');
+  if (!P.peutMarche(l)) throw erreur('Seul son auteur ou un administrateur peut modifier cette consultation.');
+  // La provenance ne change plus : avec la référence, elle identifie la consultation.
+  const { source, ...champs } = champsMarche(f);
+  return St().enregistrer('marches', { id: l.id, ...champs });
+};
+P.retirerMarche = async id => {
+  const l = St().ligne('marches', id);
+  if (!l || l.deleted_at) throw erreur("Appel d'offres introuvable.");
+  if (!P.peutMarche(l)) throw erreur(l.source === 'boamp' ? 'Réservé à un administrateur, double authentification validée.' : 'Seul son auteur ou un administrateur peut retirer cette consultation.');
   return St().supprimer('marches', id);
 };
 // qui : identifiant de profil ou 'defaut' ; montant vide : la clé est retirée.
@@ -867,23 +880,26 @@ const modalBoamp = () => {
     <div class="acts"><button class="btn pri" type="submit" id="bp_ok">${C.icon('refresh')}Chercher</button><button class="btn" type="button" data-close>Annuler</button></div></form>`);
   const i = C.$('#bp_deps'); if (i) i.focus();
 };
-const SOURCES_SAISIE = [['profil_acheteur', "Profil d'acheteur"], ['autre', 'Autre (courrier, relation, presse)']];
-const modalMarche = () => {
-  const demain = new Date(); demain.setDate(demain.getDate() + 14);
-  C.modal(`<h2>Ajouter un appel d'offres</h2><p class="sub">Avis repéré hors du BOAMP : il apparaît dans le radar de toute l'équipe</p>
-  <form id="am_f" class="grid mt2" novalidate><label class="f">Objet du marché<input type="text" id="am_titre" maxlength="500" required placeholder="Location et maintenance de copieurs multifonctions"></label>
-    <div class="grid g2"><label class="f">Acheteur<input type="text" id="am_acheteur" maxlength="200" required placeholder="Commune de …"></label>
-      <label class="f">SIRET de l'acheteur, facultatif<input type="text" id="am_siret" maxlength="17" inputmode="numeric" placeholder="14 chiffres"></label>
-      <label class="f">Réponse avant le<input type="date" id="am_date" value="${O.jourISO(demain)}"></label>
-      <label class="f">Heure limite<input type="time" id="am_heure" value="12:00"></label>
-      <label class="f">Métier<select id="am_metier">${optsMetier('Copieurs')}</select></label>
-      <label class="f">Montant estimé, facultatif<span class="unit"><input type="number" id="am_montant" min="0" step="any"><i>€</i></span></label>
-      <label class="f">Procédure, facultatif<input type="text" id="am_proc" maxlength="120" placeholder="Procédure adaptée"></label>
-      <label class="f">Trouvé sur<select id="am_source">${SOURCES_SAISIE.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label></div>
-    <label class="f">Lien de l'avis, facultatif<input type="url" id="am_url" maxlength="500" placeholder="https://…"></label>
-    <div class="acts"><button class="btn pri" type="submit">${C.icon('ajout')}Ajouter</button><button class="btn" type="button" data-close>Annuler</button></div></form>`);
-  const t = C.$('#am_titre'); if (t) t.focus();
+const SOURCES_SAISIE = [['profil_acheteur', "Plateforme (profil d'acheteur)"], ['autre', 'Courrier, relation, presse']];
+// Création (sans argument) ou correction d'une consultation saisie à la main.
+const modalMarche = l => {
+  const n = l || {}, d = n.date_limite ? new Date(n.date_limite) : null, deux = x => String(x).padStart(2, '0'), val = x => esc(x == null ? '' : x);
+  C.modal(`<h2>${l ? 'Modifier la consultation' : 'Nouvelle consultation'}</h2><p class="sub">${l ? 'La correction est visible par toute l\'équipe' : 'Repérée hors du BOAMP : toute l\'équipe la verra dans Marchés publics, et tu pourras y déposer le DCE'}</p>
+  <form id="am_f" class="grid mt2" ${l ? `data-id="${esc(l.id)}"` : ''} novalidate><label class="f">Acheteur<input type="text" id="am_acheteur" maxlength="200" required list="am_comptes" autocomplete="off" value="${val(n.acheteur_nom)}" placeholder="Ville de …"></label>
+    <datalist id="am_comptes">${C.mesComptes().map(c => `<option value="${esc(c.nom)}">`).join('')}</datalist>
+    <label class="f">Objet de la consultation<input type="text" id="am_titre" maxlength="500" required value="${val(n.titre)}" placeholder="Location et maintenance de copieurs multifonctions"></label>
+    <div class="grid g2"><label class="f">Réponse avant le<input type="date" id="am_date" required min="${O.jourISO(new Date())}" value="${d ? O.jourISO(d) : ''}"></label>
+      <label class="f">Heure limite<input type="time" id="am_heure" value="${d ? `${deux(d.getHours())}:${deux(d.getMinutes())}` : '12:00'}"></label>
+      <label class="f">Métier<select id="am_metier">${optsMetier(l ? window.Vue.LIBELLES.METIERS[n.metier] || 'Autre' : 'Copieurs')}</select></label>
+      ${l ? '' : `<label class="f">Trouvée sur<select id="am_source">${SOURCES_SAISIE.map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</select></label>`}</div>
+    <label class="f">Lien de la consultation, facultatif<input type="text" inputmode="url" id="am_url" maxlength="500" value="${val(n.url)}" placeholder="https://… (page de la plateforme : Co'Pro s'en sert pour récupérer le DCE)"></label>
+    <div class="grid g2"><label class="f">Procédure, facultatif<input type="text" id="am_proc" maxlength="120" value="${val(n.type_procedure)}" placeholder="Procédure adaptée"></label>
+      <label class="f">Montant estimé, facultatif<span class="unit"><input type="number" id="am_montant" min="0" step="any" value="${val(n.montant_estime)}"><i>€</i></span></label>
+      <label class="f">SIRET de l'acheteur, facultatif<input type="text" id="am_siret" maxlength="17" inputmode="numeric" value="${val(n.acheteur_siret)}" placeholder="14 chiffres"></label></div>
+    <div class="acts"><button class="btn pri" type="submit">${l ? 'Enregistrer' : `${C.icon('ajout')}Créer la consultation`}</button><button class="btn" type="button" data-close>Annuler</button></div></form>`);
+  const t = C.$('#am_acheteur'); if (t && !l) t.focus();
 };
+C.modifierMarche = id => { const l = St().ligne('marches', id); if (l) modalMarche(l); };
 // Nouvelle affaire depuis la page d'un compte (même formulaire, sans appel d'offres), et ouverture d'une affaire existante.
 // Sans compte donné (bouton du pipeline) : choix parmi les comptes du portefeuille.
 const modalNouvelleAffaire = c => {
@@ -1262,8 +1278,10 @@ document.addEventListener('submit', e => {
     ecrire(() => P.importerBoamp(v('#bp_deps')), r => `${pl(r.retenus, 'avis retenu')} sur ${pl(r.vus, 'avis ouvert')} : ${pl(r.nouveaux, 'nouveau', 'nouveaux')}, ${pl(r.maj, 'mis à jour', 'mis à jour')}`,
       () => C.close(), () => { if (b) { b.disabled = false; b.innerHTML = lib; } });
   }
-  if (f.id === 'am_f') ecrire(() => P.ajouterMarche({ titre: v('#am_titre'), acheteur: v('#am_acheteur'), siret: v('#am_siret'), date: v('#am_date'), heure: v('#am_heure'),
-    metier: v('#am_metier'), montant: v('#am_montant'), procedure: v('#am_proc'), source: v('#am_source'), url: v('#am_url') }), "Appel d'offres ajouté au radar de l'équipe", () => C.close());
+  if (f.id === 'am_f') { const id = f.dataset.id, champs = { titre: v('#am_titre'), acheteur: v('#am_acheteur'), siret: v('#am_siret'), date: v('#am_date'), heure: v('#am_heure'),
+    metier: v('#am_metier'), montant: v('#am_montant'), procedure: v('#am_proc'), source: v('#am_source'), url: v('#am_url') };
+    if (id) ecrire(() => P.modifierMarche(id, champs), 'Consultation modifiée', () => C.close());
+    else ecrire(() => P.ajouterMarche(champs), "Consultation créée : dépose son DCE ici quand tu l'as", l => { C.close(); if (C.marches && C.marches.ouvrir) C.marches.ouvrir(l.id); }); }
   if (f.id === 'pf_f') { const role = C.$('#pf_role'), champs = { secteur: v('#pf_secteur'), quota: v('#pf_quota'), objectif: v('#pf_obj') };
     if (role && !role.disabled) champs.role = role.value;
     if (!role || role.value !== 'admin') Object.assign(champs, { visibilite: v('#pf_vis'), voit: [...f.querySelectorAll('input[name="pf_voit"]:checked')].map(x => x.value),

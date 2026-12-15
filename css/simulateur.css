@@ -320,3 +320,24 @@ button.doc.add:disabled{opacity:.55;cursor:default}
 .of-cfg .rtab td small{display:block;font-size:11.5px;color:#5b626a}
 @media print{.of-cfg{break-before:page}.of-cfg-g{break-inside:avoid}.mc-n{animation:none}}
 @media (max-width:700px){.of-cfg-g{grid-template-columns:1fr}}
+.of-cfg-im figcaption{margin-top:6px;font-size:11px;color:#5b626a}
+.of-cfg .rtab td .of-cfg-oi{float:left;width:46px;height:38px;margin:0 10px 0 0;object-fit:contain;background:#fff}
+/* Import groupé des photos du catalogue (administrateur) */
+.imp h2{margin:0 0 4px}
+.imp-ch{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:14px 0 8px}
+.imp-r{display:flex;gap:6px;align-items:center;margin-left:4px;font-size:13px;color:var(--ink2)}
+.imp-res{margin:10px 0 6px}
+.imp-err{margin:6px 0;padding-left:18px;font-size:13px;color:var(--bad)}
+p.imp-err{padding-left:0}
+.imp-l{list-style:none;margin:8px 0;padding:0;display:grid;gap:6px;max-height:52vh;overflow:auto}
+.imp-i{display:grid;grid-template-columns:64px minmax(0,1fr);gap:12px;align-items:center;padding:6px 10px;border:1px solid var(--line);border-radius:8px}
+.imp-i img,.imp-vide{display:block;width:64px;height:52px;object-fit:contain;border-radius:4px;background:#fff}
+.imp-vide{background:var(--panel)}
+.imp-i b{font-size:13.5px;overflow-wrap:anywhere}
+.imp-i small,.imp-i em{font-style:normal;color:var(--mute)}
+.imp-i p{margin:2px 0 0;font-size:12.5px;color:var(--ink2)}
+.imp-i.non{opacity:.7}
+.imp-sans{margin:8px 0;font-size:13px;color:var(--ink2)}
+.imp-sans summary{cursor:pointer}
+.imp progress{width:100%}
+.imp .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}

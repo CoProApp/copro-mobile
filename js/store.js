@@ -10,7 +10,7 @@ const TABLES = ['profils', 'parametres', 'listes_reference', 'comptes', 'contact
 // Lignes rattachées à un compte (colonne compte_id) : elles suivent la visibilité du compte.
 const LIEES = ['contacts', 'documents', 'contrats', 'interactions', 'rdv', 'relances', 'opportunites', 'simulations', 'analyses_ia'];
 const AVEC_OWNER = ['comptes', 'tournees', 'marches_reponses'];
-const AVEC_AUTEUR = ['comptes', 'contacts', 'documents', 'contrats', 'interactions', 'rdv', 'relances', 'opportunites', 'simulations', 'analyses_ia', 'marches_pieces'];
+const AVEC_AUTEUR = ['comptes', 'contacts', 'documents', 'contrats', 'interactions', 'rdv', 'relances', 'opportunites', 'simulations', 'analyses_ia', 'marches', 'marches_pieces'];
 const SANS_SUPPRESSION_DOUCE = ['profils'];
 const SERVEUR = ['created_at', 'updated_at', 'created_by']; // remplis par le serveur, jamais envoyés
 const PAGE = 1000;
@@ -19,6 +19,7 @@ const MARGE = 30 * 1000;                     // …tant qu'il a moins de 2 min 3
 const DELAIS = [30000, 60000, 300000];       // nouvel essai après une coupure : 30 s, 1 min, puis 5 min
 const PERIODE = 2 * 60 * 1000;               // synchronisation régulière
 const APRES_ECRITURE = 1500;
+const FIGE = 6 * 60 * 1000;                  // passage sans aucun progrès depuis 6 min : abandonné (mise en veille du poste)
 const cleDe = t => (t === 'parametres' ? 'cle' : 'id');
 const versionDemo = () => (window.Demo && window.Demo.VERSION) || '1';
 
@@ -27,6 +28,7 @@ let donnees = {}, file = [], local = {}, curseurs = {};
 let etatS = { enLigne: true, envoi: false, derniereSynchro: null, erreur: null, horsLigneSimule: false };
 const ecouteurs = { change: new Set(), etat: new Set() };
 let minuteurs = [], prochain = null, prochainA = 0, essai = 0, enCours = null, encore = false, dernierFocus = 0, derniereConso = 0;
+let passage = 0, progres = 0; // numéro du passage en cours, heure de son dernier signe de vie
 
 const table = t => donnees[t] || (donnees[t] = new Map());
 const emettre = (type, d) => ecouteurs[type].forEach(f => { try { f(d); } catch (e) { console.error(e); } });
@@ -200,10 +202,12 @@ async function recues(t, paires) {
 // ou n'arrive pas, chacune de ses lignes repart seule, avec la gestion habituelle (409, refus, coupure).
 const LOT = 200;
 async function envoyer() {
-  const bloquees = new Set(), seules = new Set();
+  const bloquees = new Set(), seules = new Set(), moi = passage;
   etatS.envoi = true; emettreEtat();
   try {
     for (const e of [...file]) {
+      if (moi !== passage) return; // passage abandonné : le suivant a repris la file
+      progres = Date.now();
       if (e.partie || !file.includes(e)) continue;
       const k = e.table + '|' + e.ligne_id;
       if (bloquees.has(k)) continue;
@@ -243,7 +247,7 @@ async function envoyer() {
       await recues(e.table, [[e, rep]]);
       emettreEtat();
     }
-  } finally { etatS.envoi = false; }
+  } finally { if (moi === passage) etatS.envoi = false; }
 }
 
 // ---------- Réception ----------
@@ -265,6 +269,7 @@ async function recevoirTable(t) {
     if (apres) q += `&updated_at=gte.${encodeURIComponent(apres.u)}&or=` + encodeURIComponent(`(updated_at.gt."${apres.u}",and(updated_at.eq."${apres.u}",${c}.gt."${apres.id}"))`);
     else if (cur) q += '&updated_at=gte.' + encodeURIComponent(decaler(cur, -RECOUVREMENT));
     const page = (await Supa.lire(t, q)) || [];
+    progres = Date.now();
     const aEcrire = page.filter(r => {
       const id = String(r[c]);
       if (enAttente(t, id)) return false; // modification locale en attente : on la garde
@@ -310,6 +315,7 @@ async function menage() {
   for (const t of TABLES) {
     if (!table(t).size) continue;
     let vues;
+    progres = Date.now();
     try { vues = await clesServeur(t); } catch (err) { if (passagere(err)) throw err; continue; }
     if (t === 'comptes') comptes = vues;
     const enFile = new Set(file.filter(e => e.table === t).map(e => String(e.ligne_id)));
@@ -505,7 +511,9 @@ const Store = {
   // Envoi de la file puis réception. Un seul passage à la fois ; un appel pendant un passage en relance un après.
   synchroniser() {
     if (!actif) return Promise.resolve(null);
-    if (enCours) { encore = true; return enCours; }
+    if (enCours && Date.now() - progres < FIGE) { encore = true; return enCours; }
+    if (enCours) { console.warn('Synchronisation figée : nouveau passage'); file.forEach(e => { e.enCours = false; }); }
+    const moi = ++passage; progres = Date.now(); encore = false;
     // Ce passage couvre toute la file : l'essai déjà prévu devient inutile (une coupure replanifie avec son propre délai).
     clearTimeout(prochain); prochain = null;
     enCours = (async () => {
@@ -516,6 +524,7 @@ const Store = {
         etatS.enLigne = true; etatS.erreur = null; etatS.derniereSynchro = O.maintenantISO(); essai = 0;
         return r;
       } catch (err) {
+        if (moi !== passage) return null;
         const supa = err instanceof window.Supa.ErreurSupa;
         if (!supa) console.error(err);
         etatS.erreur = err.message;
@@ -523,9 +532,11 @@ const Store = {
         if (passagere(err)) { planifier(DELAIS[Math.min(essai, DELAIS.length - 1)]); essai++; } else if (supa) console.error(err);
         return null;
       } finally {
-        enCours = null;
-        emettreEtat();
-        if (encore) { encore = false; planifier(0); }
+        if (moi === passage) {
+          enCours = null;
+          emettreEtat();
+          if (encore) { encore = false; planifier(0); }
+        }
       }
     })();
     return enCours;

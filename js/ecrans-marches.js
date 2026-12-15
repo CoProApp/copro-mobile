@@ -15,7 +15,7 @@ const prod = () => !C.estDemo() && !!window.Supa;
 const pret = () => !!(St() && St().pret);
 const lireL = (cle, def) => { if (!pret()) return def; const v = St().local.lire(cle); return v == null ? def : v; };
 const ecrireL = (cle, v) => (pret() ? St().local.ecrire(cle, v).catch(() => {}) : Promise.resolve());
-const message = e => (e && (e.detail || e.message)) || 'Erreur inattendue.';
+const message = e => (typeof e === 'string' ? e : e && (e.detail || e.message)) || 'Erreur inattendue.'; // une commande Rust refuse avec un simple texte
 const attendre = ms => new Promise(r => setTimeout(r, ms));
 
 // ---------- Réglages de l'utilisateur (sur ce poste) ----------
@@ -45,7 +45,10 @@ if (C.fermer) { const fermer0 = C.fermer; C.fermer = (...a) => { M.oublier(); re
 M.analyse = id => { const l = pret() ? St().ligne('marches', id) : null, d = l && l.details && typeof l.details === 'object' ? l.details : {};
   const a = d.analyse && typeof d.analyse === 'object' ? d.analyse : null, f = fraiches.get(String(id));
   return f && (!a || Date.parse(f.le) > Date.parse(a.le || 0)) ? f : a; };
-M.dceUrl = id => { const l = pret() ? St().ligne('marches', id) : null; return (l && l.details && l.details.dce_url) || null; };
+M.dceUrl = id => { const l = pret() ? St().ligne('marches', id) : null; return l ? (l.details && l.details.dce_url) || (l.source !== 'boamp' && l.url) || null : null; };
+// Consultation saisie à la main : son auteur et l'administrateur la corrigent et la retirent. Avis du BOAMP : retrait par l'administrateur.
+const peut = m => !!(C.pilotage && C.pilotage.peutMarche && C.pilotage.peutMarche(m._ligne));
+const saisie = m => !!m._ligne && m._ligne.source !== 'boamp';
 M.contenu = id => { const r = M.reponse(id), c = r && r.contenu && typeof r.contenu === 'object' ? r.contenu : {};
   return { exigences: {}, references: [], schemas: ['architecture', 'planning'], pieces_ok: [], ...c }; };
 
@@ -152,6 +155,29 @@ M.recuperer = async (id, url) => {
   if (r && !r.manuel) await St().synchroniser();
   return r;
 };
+// Fenêtre de la plateforme (appli de bureau) : l'utilisateur y fait le geste demandé (conditions, captcha, identification)
+// et télécharge ; chaque fichier reçu est rangé dans le dossier de l'appel d'offres, l'un après l'autre.
+const fenetre = () => { const P = window.Natif && window.Natif.plateforme; return P && P.disponible ? P : null; };
+const aLeCahier = id => M.pieces(id).some(p => p.type === 'cctp');
+const bilan = (l, un, des) => `${pl(l.length, un, des)}${(l.tropLourds || []).length ? ` ; trop lourd (25 Mo au plus) : ${l.tropLourds.join(', ')}` : ''}`;
+const REFUS = { echec: 'téléchargement interrompu, relance-le', refuse: "ce type de fichier n'est pas accepté", trop_lourd: 'plus de 200 Mo, importe seulement les pièces utiles' };
+let rangement = Promise.resolve();
+M.recevoir = f => (rangement = rangement.then(async () => {
+  const P = fenetre(), id = String(f.dossier), dire = t => { C.toast(t); return Promise.resolve(P.titre(t)).catch(() => {}); };
+  if (f.etat !== 'recu') return dire(`« ${f.nom} » : ${REFUS[f.etat] || REFUS.echec}`);
+  const libre = !M.travail(id);
+  try {
+    const octets = await P.lire(f.id);
+    if (!S.logged || !pret()) return null;
+    if (libre) occupe(id, 'import');
+    const pieces = await Dc().fichiersDe(f.nom, octets);
+    if (!pieces.length) return await dire(`« ${f.nom} » ne contient aucune pièce lisible`);
+    const l = await Dc().deposer(id, pieces, 'plateforme');
+    if (S.aoManuel && S.aoManuel.id === id && aLeCahier(id)) S.aoManuel = null;
+    return await dire(l.length ? `${bilan(l, 'pièce rangée', 'pièces rangées')} dans Co'Pro` : "Ces pièces sont déjà dans Co'Pro");
+  } catch (e) { return await dire(message(e)); } finally { if (libre && M.travail(id) === 'import') occupe(id, null); }
+}));
+if (fenetre()) Promise.resolve(fenetre().surFichier(M.recevoir)).catch(e => console.warn('Fenêtre des plateformes', e));
 M.analyser = async id => {
   if (!prod()) {
     await attendre(1200);
@@ -160,6 +186,8 @@ M.analyser = async id => {
     await St().enregistrer('marches', { id: String(id), details: { ...(l.details || {}), analyse: a } });
     return a;
   }
+  // Les pièces ajoutées ou retirées à l'instant partent d'abord (20 s au plus : le serveur retrouve aussi les fichiers déjà déposés).
+  await Promise.race([Promise.resolve(St().synchroniser()).catch(() => null), attendre(20e3)]);
   const r = await window.Supa.appeler('marches', { action: 'analyse', marche_id: String(id) });
   fraiches.set(String(id), r.analyse);
   try { await St().synchroniser(); } catch (e) { /* la synchronisation régulière reprendra */ }
@@ -249,7 +277,7 @@ const ligneAo = m => { const l = m._ligne || {};
   <div class="t"><b>${esc(m.titre)}</b><small>${esc(m.acheteur)} · ${esc(m.type)} · ${esc(m.estim)}</small>
     <small class="ao-lim">${C.icon('cal')}Réponse avant le ${esc(jourLimite(l))}${heure(l) ? ` à ${esc(heure(l))}` : ''}</small>
     <span class="ao-tags">${etiquettes(m)}</span></div>
-  <span class="ao-acts"><button class="btn sm pri" data-ouvrir="${esc(m.id)}">${C.icon('fleche')}Ouvrir</button>${affaireDe(m.id) ? '' : `<button class="btn sm" data-opp="${esc(m.id)}">${C.icon('ajout')}Affaire</button>`}${C.isAdmin() ? `<button class="btn sm ghost" data-retmarche="${esc(m.id)}" title="Retirer cet appel d'offres de la liste de l'équipe">Retirer</button>` : ''}</span></article>`; };
+  <span class="ao-acts"><button class="btn sm pri" data-ouvrir="${esc(m.id)}">${C.icon('fleche')}Ouvrir</button>${affaireDe(m.id) ? '' : `<button class="btn sm" data-opp="${esc(m.id)}">${C.icon('ajout')}Affaire</button>`}${peut(m) ? `<button class="btn sm ghost" data-retmarche="${esc(m.id)}" title="Retirer cet appel d'offres de la liste de l'équipe">Retirer</button>` : ''}</span></article>`; };
 // Frise des échéances : une barre par appel d'offres, d'aujourd'hui à sa date limite.
 const drawEcheances = liste => (W, H) => {
   const l = liste.slice(0, 10); if (!l.length) return '';
@@ -284,12 +312,12 @@ C.screens.radar = { render() {
   const tousC = C.mesComptes();
   const renouv = tousC.flatMap(c => (c.contrats || []).filter(k => k.fin).map(k => ({ c, k, d: C.rel(k.fin) }))).sort((a, b) => a.d - b.d)
     .filter(x => x.c.type !== 'Entreprise' && C.mois(x.d) > 0 && C.mois(x.d) <= 18);
-  const aucun = !D.marches.length ? (C.isAdmin() ? `<p class="empty">Aucun appel d'offres ouvert. La veille cherche toute seule dans tes départements ; tu peux aussi ajouter un avis repéré ailleurs.</p>`
-    : `<p class="empty">Aucun appel d'offres ouvert pour le moment : la veille de l'équipe les ajoute ici dès leur publication.</p>`)
+  const aucun = !D.marches.length ? (C.isAdmin() ? `<p class="empty">Aucun appel d'offres ouvert. La veille cherche toute seule dans tes départements ; une consultation repérée ailleurs se crée à la main.</p>`
+    : `<p class="empty">Aucun appel d'offres ouvert pour le moment : la veille de l'équipe les ajoute ici dès leur publication. Une consultation repérée ailleurs se crée à la main.</p>`)
     : `<p class="empty">Rien ${f === 'nouveaux' ? 'de nouveau' : 'ici'} pour ${mets.length === C.METIERS.length ? 'le moment' : 'les métiers choisis'}.</p>`;
   return `<div class="head"><div><h1>${pl(suivis.length, "appel d'offres ouvert", "appels d'offres ouverts")}</h1>
     <p>${neufs ? `<b class="ao-neufs">${pl(neufs, 'nouveau', 'nouveaux')}</b> depuis ta dernière visite, ` : ''}${pl(urg, 'réponse', 'réponses')} à rendre sous 15 jours</p></div>
-    <div class="acts">${prod() ? `<button class="btn" id="aoveille">${C.icon('refresh')}Chercher maintenant</button>` : ''}${C.isAdmin() ? `<button class="btn" id="boamp">${C.icon('globe')}Départements</button><button class="btn" id="addmarche">${C.icon('ajout')}Ajouter</button>` : ''}</div></div>
+    <div class="acts">${prod() ? `<button class="btn" id="aoveille">${C.icon('refresh')}Chercher maintenant</button>` : ''}${C.isAdmin() ? `<button class="btn" id="boamp">${C.icon('globe')}Départements</button>` : ''}<button class="btn pri" id="addmarche">${C.icon('ajout')}Créer une consultation</button></div></div>
   <div class="grid g2">
   ${suivis.length ? `<section class="card wide"><div class="bandh"><h2>Échéances</h2><span class="sub">zone rouge : moins de 15 jours</span></div>
     <div class="legend">${C.METIERS.filter(m => mets.includes(m)).map(m => `<span><i class="${C.mc(m)}"></i>${m}</span>`).join('')}</div>
@@ -322,16 +350,17 @@ const ongletPieces = m => {
   return `<section class="card wide"><div class="bandh"><h2>Pièces du DCE</h2><span class="bandh-acts">
     <button class="btn sm pri" id="aodce" ${t ? 'disabled' : ''}>${C.icon('refresh')}${t === 'dce' ? 'Récupération…' : 'Récupérer le DCE'}</button>
     <button class="btn sm" id="aoimport" ${t ? 'disabled' : ''}>${C.icon('upload')}${t === 'import' ? 'Import…' : 'Importer des fichiers'}</button>
-    ${url ? `<a class="btn sm ghost" href="${esc(url)}" target="_blank" rel="noopener">${C.icon('globe')}Voir l'avis</a>` : ''}</span></div>
-    ${S.aoManuel && S.aoManuel.id === m.id ? `<div class="alerte warn mb">${C.icon('alerte')}<div><b>Récupération automatique impossible.</b><p>${esc(S.aoManuel.raison || '')}</p>
-      ${S.aoManuel.page ? `<p><a href="${esc(S.aoManuel.page)}" target="_blank" rel="noopener">${C.icon('globe')}Ouvrir la page de la plateforme</a>, télécharge le DCE (souvent un zip) puis importe-le ici.</p>` : ''}
+    ${url ? `<a class="btn sm ghost" href="${esc(url)}" target="_blank" rel="noopener">${C.icon('globe')}${saisie(m) ? 'Voir la consultation' : "Voir l'avis"}</a>` : ''}</span></div>
+    ${S.aoManuel && S.aoManuel.id === m.id ? `<div class="alerte warn mb">${C.icon('alerte')}<div><b>${S.aoManuel.partiel ? 'Il manque le cahier des charges.' : 'À toi de lancer le téléchargement.'}</b><p>${esc(S.aoManuel.raison || '')}</p>
+      ${!S.aoManuel.page ? '' : fenetre() ? `<p>La plateforme s'ouvre dans une fenêtre Co'Pro : télécharge le dossier, il se range ici tout seul.</p><p><button class="btn sm pri" id="aofenetre">${C.icon('globe')}Ouvrir la plateforme</button></p>`
+        : `<p><a href="${esc(S.aoManuel.page)}" target="_blank" rel="noopener">${C.icon('globe')}Ouvrir la page de la plateforme</a>, télécharge le DCE (souvent un zip) puis importe-le ici.</p>`}
       <form id="aourl_f" class="ao-url"><input type="url" id="aourl" maxlength="500" placeholder="Lien direct du DCE (https://…), si tu l'as" aria-label="Lien direct du DCE"><button class="btn sm" type="submit">Essayer ce lien</button></form></div></div>` : ''}
     <div class="ao-depot" id="aodepot" tabindex="0" role="button" aria-label="Déposer ou choisir les pièces du DCE">${C.icon('upload')}<span><b>Dépose ici le zip du DCE ou ses pièces</b><small>PDF, Word, Excel, OpenDocument ; le zip est ouvert et chaque pièce reconnue (RC, CCTP, CCAP…)</small></span></div>
     ${ps.length ? `<div class="ao-pieces">${ps.map(p => { const T = Dc().TYPES[p.type] || Dc().TYPES.autre;
       return `<div class="ao-piece"><span class="ao-sigle t-${esc(p.type)}">${esc(T[0])}</span><div class="t"><button class="lienb" data-lire="${esc(p.id)}"><b>${esc(p.nom_fichier)}</b></button><small>${esc(T[1])}${p.taille_octets ? ` · ${esc(Dc().taille(p.taille_octets))}` : ''}${p.source === 'plateforme' ? ' · récupérée sur la plateforme' : ''}</small></div>
         <span class="ao-acts"><button class="btn sm" data-lire="${esc(p.id)}">${C.icon('eye')}Lire</button><button class="btn sm ghost ico" data-aodl="${esc(p.id)}" title="Enregistrer sur ce poste" aria-label="Enregistrer ${esc(p.nom_fichier)}">${C.icon('import')}</button>${peut(p) ? `<button class="btn sm ghost ico" data-aopret="${esc(p.id)}" title="Retirer la pièce" aria-label="Retirer ${esc(p.nom_fichier)}">${C.icon('trash')}</button>` : ''}</span></div>`; }).join('')}</div>`
-      : '<p class="empty">Aucune pièce pour le moment. « Récupérer le DCE » essaie de le télécharger depuis l\'avis ; sinon importe les fichiers téléchargés sur la plateforme.</p>'}
-    <p class="foot-note">${C.icon('info')}Les pièces sont rangées dans l'espace privé de l'équipe : chacun les retrouve ici sans les retélécharger.${dce ? ' Lien du DCE connu.' : ''} Beaucoup de plateformes demandent une inscription : la récupération automatique échoue alors, c'est normal.</p></section>`;
+      : '<p class="empty">Aucune pièce pour le moment. « Récupérer le DCE » le télécharge quand il est en accès libre, sinon ouvre la plateforme à la bonne page.</p>'}
+    <p class="foot-note">${C.icon('info')}Les pièces sont rangées dans l'espace privé de l'équipe : chacun les retrouve ici sans les retélécharger.${dce ? ' Lien du DCE connu.' : ''} Beaucoup de plateformes exigent un geste de ta part (conditions à accepter, captcha, inscription) : ${fenetre() ? "Co'Pro les ouvre dans une fenêtre et range ce que tu y télécharges." : 'télécharge alors le dossier sur leur site, puis importe-le ici.'}</p></section>`;
 };
 
 const ongletExigences = m => {
@@ -347,7 +376,8 @@ const ongletExigences = m => {
     ${a.resume ? `<p class="ao-resume">${esc(a.resume)}</p>` : ''}
     <dl class="kv ao-kv">${kv('Objet', a.objet)}${kv('Procédure', a.procedure)}${kv('Durée', a.duree)}${kv('Montant estimé', a.montant_estime)}${kv('Date limite', a.date_limite ? `${fdateIso(a.date_limite)}${a.heure_limite ? ` à ${a.heure_limite}` : ''}` : '')}
       ${kv('Visite', a.visite && a.visite.obligatoire === 'oui' ? `Obligatoire${a.visite.detail ? ` : ${a.visite.detail}` : ''}` : a.visite && a.visite.detail ? a.visite.detail : '')}${kv('Variantes', a.variantes)}${kv('Sites', a.sites)}</dl>
-    ${(a.pieces || []).length ? `<p class="foot-note">${C.icon('doc')}Lu dans : ${esc(a.pieces.join(', '))}${a.le ? `, le ${esc(new Date(a.le).toLocaleDateString('fr-FR'))}` : ''}. Vérifie toujours dans les pièces avant de déposer.</p>` : ''}</section>
+    ${(a.pieces || []).length ? `<p class="foot-note">${C.icon('doc')}Lu dans : ${esc(a.pieces.join(', '))}${a.le ? `, le ${esc(new Date(a.le).toLocaleDateString('fr-FR'))}` : ''}. Vérifie toujours dans les pièces avant de déposer.</p>` : ''}
+    ${(a.non_lues || []).length ? `<div class="alerte warn mt">${C.icon('alerte')}<div><b>Pièces non lues</b><p>${a.non_lues.map(x => `${esc(x.nom)} (${esc(x.raison)})`).join(' ; ')}</p></div></div>` : ''}</section>
   ${(a.points_attention || []).length ? `<section class="card"><div class="bandh"><h2>Points d'attention</h2></div>${a.points_attention.map(x => `<div class="alerte warn mb">${C.icon('alerte')}<div>${esc(x)}</div></div>`).join('')}</section>` : ''}
   ${(a.dates || []).length ? `<section class="card"><div class="bandh"><h2>Dates clés</h2></div>${a.dates.map(d => `<div class="row"><span class="pill">${esc(fdateIso(d.date))}${d.heure ? ` ${esc(d.heure)}` : ''}</span><div class="t">${esc(d.libelle)}${d.source ? `<br><small>${esc(d.source)}</small>` : ''}</div></div>`).join('')}</section>` : ''}
   ${(a.criteres || []).length ? `<section class="card"><div class="bandh"><h2>Critères de jugement</h2></div>${a.criteres.map(k => `<div class="ao-crit"><div class="ao-crit-l"><b>${esc(k.libelle)}</b><span>${k.poids != null ? `${esc(k.poids)} %` : ''}</span></div><div class="ao-barre"><i style="width:${Math.max(2, Math.min(100, +k.poids || 0))}%"></i></div>${(k.sous_criteres || []).length ? `<small>${esc(k.sous_criteres.join(' · '))}</small>` : ''}</div>`).join('')}</section>` : ''}
@@ -388,7 +418,7 @@ C.screens.marche = { render() {
   if (!m) return `<div class="head"><div><h1>Appel d'offres introuvable</h1><p>Il a pu être retiré, ou sa date limite est passée.</p></div></div><section class="card"><div class="acts"><button class="btn" data-go="radar">${C.icon('fleche')}Revenir aux marchés publics</button></div></section>`;
   const o = S.mOnglet || 'pieces', l = m._ligne || {}, n = M.pieces(m.id).length, a = M.analyse(m.id);
   return `<p class="ao-retour"><a href="#radar">← Marchés publics</a></p>
-  <div class="head ao-head"><div><h1>${esc(m.titre)}</h1><p>${esc(m.acheteur)} · ${esc(m.type)} · ${esc(m.estim)}${m.lie ? ` · <a href="#" data-compte="${esc(m.lie)}">${esc((C.compte(m.lie) || {}).nom || 'compte')}</a>` : ''}</p></div>
+  <div class="head ao-head"><div><h1>${esc(m.titre)}</h1><p>${esc(m.acheteur)} · ${esc(m.type)} · ${esc(m.estim)}${m.lie ? ` · <a href="#" data-compte="${esc(m.lie)}">${esc((C.compte(m.lie) || {}).nom || 'compte')}</a>` : ''}</p>${saisie(m) && peut(m) ? `<p><button class="btn sm ghost" data-modmarche="${esc(m.id)}">${C.icon('fiche')}Modifier la consultation</button></p>` : ''}</div>
     <div class="ao-lim-g"><span class="borne ${m.limite.j <= 15 ? 'r' : ''}" style="--borne:var(--${C.mc(m.metier)})"><b>J-${m.limite.j}</b></span><span><small>Réponse avant le</small><b>${esc(jourLimite(l))}${heure(l) ? ` à ${esc(heure(l))}` : ''}</b></span></div></div>
   <div class="seg ao-onglets" role="tablist">${ONGLETS.map(([k, t]) => `<button role="tab" aria-checked="${o === k}" aria-selected="${o === k}" data-aotab="${k}">${t}${k === 'pieces' && n ? ` <span class="ao-n">${n}</span>` : k === 'exigences' && a ? ` <span class="ao-n">${(a.exigences || []).length}</span>` : ''}</button>`).join('')}</div>
   <div class="grid g2 mt">${o === 'exigences' ? ongletExigences(m) : o === 'reponse' ? ongletReponse(m) : ongletPieces(m)}</div>`;
@@ -412,7 +442,8 @@ const importerFichiers = async (id, sources) => {
   try {
     const fichiers = []; for (const s of sources) fichiers.push({ nom: s.nom, octets: await s.lire() });
     const l = await M.importer(id, fichiers);
-    C.toast(l.length ? `${pl(l.length, 'pièce ajoutée', 'pièces ajoutées')} au dossier` : 'Ces pièces sont déjà dans le dossier');
+    if (S.aoManuel && S.aoManuel.id === String(id) && aLeCahier(id)) S.aoManuel = null;
+    C.toast(l.length ? `${bilan(l, 'pièce ajoutée', 'pièces ajoutées')} au dossier` : 'Ces pièces sont déjà dans le dossier');
   } catch (e) { C.toast(message(e)); } finally { occupe(id, null); }
 };
 const choisirEtImporter = async id => {
@@ -423,9 +454,14 @@ const choisirEtImporter = async id => {
 const recuperer = async (id, url) => {
   occupe(id, 'dce'); S.aoManuel = null;
   try {
-    const r = await M.recuperer(id, url);
-    if (r.manuel) S.aoManuel = { id, raison: r.raison, page: r.page };
-    else C.toast(r.pieces && r.pieces.length ? `${pl(r.pieces.length, 'pièce récupérée', 'pièces récupérées')}` : 'Aucune nouvelle pièce');
+    const r = await M.recuperer(id, url), n = (r.pieces || []).length;
+    if (n) C.toast(pl(n, 'pièce récupérée', 'pièces récupérées'));
+    if (r.manuel || (r.partiel && !aLeCahier(id))) {
+      // Sans lien vers le dossier, l'avis lui-même : il renvoie vers la plateforme.
+      const avis = (M.marche(id) || {}).url, page = r.page || (prod() && /^https:\/\//i.test(avis || '') ? avis : null);
+      S.aoManuel = { id: String(id), page, partiel: !r.manuel, raison: r.manuel ? r.raison : 'La plateforme ne laisse en accès libre que certaines pièces, souvent le règlement.' };
+      if (page && fenetre()) await fenetre().ouvrir(page, id);
+    } else if (!n) C.toast('Aucune nouvelle pièce');
   } catch (e) { C.toast(message(e)); } finally { occupe(id, null); }
 };
 const analyser = async id => {
@@ -452,6 +488,7 @@ document.addEventListener('click', e => {
   const t = t0.closest('button, [role=button]'); if (!t) return;
   const id = S.marche;
   if (t.dataset.ouvrir) M.ouvrir(t.dataset.ouvrir);
+  if (t.dataset.modmarche && C.modifierMarche) C.modifierMarche(t.dataset.modmarche);
   else if (t.dataset.aof) { S.aoFiltre = t.dataset.aof; C.rafraichir(); }
   else if (t.dataset.aom) M.basculerMetier(t.dataset.aom).then(() => { C.rafraichir(); M.badge(); });
   else if (t.id === 'aotoutvu') M.toutVu().then(() => { C.rafraichir(); M.badge(); });
@@ -460,6 +497,7 @@ document.addEventListener('click', e => {
       .catch(err => C.toast(message(err))).finally(() => C.rafraichir()); }
   else if (t.dataset.aotab) { S.mOnglet = t.dataset.aotab; C.rafraichir(); }
   else if (t.id === 'aodce' && id) recuperer(id);
+  else if (t.id === 'aofenetre' && S.aoManuel && fenetre()) fenetre().ouvrir(S.aoManuel.page, S.aoManuel.id).catch(err => C.toast(message(err)));
   else if ((t.id === 'aoimport' || t.id === 'aodepot') && id && !M.travail(id)) choisirEtImporter(id).catch(err => C.toast(message(err)));
   else if (t.dataset.lire) M.lire(t.dataset.lire);
   else if (t.dataset.aodl) enregistrerPiece(t.dataset.aodl).catch(err => C.toast(message(err)));

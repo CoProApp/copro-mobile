@@ -25,11 +25,11 @@ const extension = nom => ((/\.([a-z0-9]{2,4})$/i.exec(nom || '') || [])[1] || ''
 
 const typeDePiece = nom => {
   const n = ' ' + sansAccents(nom).replace(/\.[a-z0-9]{2,4}$/, '').replace(/[_\-.()[\]]+/g, ' ') + ' ';
-  if (/\bcctp\b|clauses? techniques|cahier des charges/.test(n)) return 'cctp';
+  if (/\bcctp\b|\bccp\b|clauses? (techniques|particulieres)|cahier des charges/.test(n) && !/administratives/.test(n)) return 'cctp';
   if (/\bccap\b|clauses? administratives/.test(n)) return 'ccap';
   if (/\brc\b|reglement (de (la )?)?consultation/.test(n)) return 'rc';
   if (/\bae\b|acte d ?engagement|\batri\b/.test(n)) return 'ae';
-  if (/\bbpu\b|bordereau (des )?prix/.test(n)) return 'bpu';
+  if (/\bbpu?\b|bordereau (des |de )?prix/.test(n)) return 'bpu';
   if (/\bdpgf\b|decomposition (globale )?(du|des) prix/.test(n)) return 'dpgf';
   if (/\bdqe\b|detail quantitatif/.test(n)) return 'dqe';
   if (/\baapc\b|\bavis\b/.test(n)) return 'avis';
@@ -204,10 +204,10 @@ const propre = nom => sansAccents(nom).replace(/[^a-z0-9._-]+/g, '-').replace(/-
 async function deposer(marcheId, fichiers, source = 'import') {
   const St = window.Store, prod = St.mode === 'production';
   const deja = new Set(St.lignes('marches_pieces').filter(p => String(p.marche_id) === String(marcheId)).map(p => `${p.nom_fichier}|${p.taille_octets}`));
-  const lignes = []; let total = 0;
+  const lignes = [], tropLourds = []; let total = 0;
   for (const f of fichiers) {
     if (deja.has(`${f.nom}|${f.octets.length}`)) continue;
-    if (f.octets.length > FICHIER_MAX) throw erreur(`« ${f.nom} » dépasse 25 Mo.`);
+    if (f.octets.length > FICHIER_MAX) { tropLourds.push(f.nom); continue; }
     if (lignes.length >= FICHIERS_MAX || total + f.octets.length > TOTAL_MAX) throw erreur('Trop de fichiers d\'un coup : importe le DCE en plusieurs fois.');
     const id = O.uuid(), chemin = `marches/${marcheId}/${id.slice(0, 8)}-${propre(f.nom)}`;
     if (prod) await window.Supa.deposer(chemin, f.octets, f.mime);
@@ -216,6 +216,9 @@ async function deposer(marcheId, fichiers, source = 'import') {
       type_mime: f.mime, taille_octets: f.octets.length, source }));
     deja.add(`${f.nom}|${f.octets.length}`); total += f.octets.length;
   }
+  // Un plan trop lourd n'empêche pas de garder le reste du dossier.
+  if (tropLourds.length && !lignes.length) throw erreur(`« ${tropLourds[0]} » dépasse 25 Mo.`);
+  lignes.tropLourds = tropLourds;
   return lignes;
 }
 async function lire(piece) {
