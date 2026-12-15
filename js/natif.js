@@ -51,15 +51,16 @@ const ouvrirLien = async url => {
   if (estMobile && /^(tel|callto|mailto):/i.test(url)) { location.href = url; return; }
   window.open(url, '_blank', 'noopener');
 };
-// Appel : sous Windows, le numéro part directement dans 3CX s'il est installé (src-tauri/src/appel.rs), sans
+// Appel : sous Windows, 3CX appelle directement le numéro s'il est installé (src-tauri/src/appel.rs), sans
 // dépendre de l'application choisie pour les liens TEL. Sinon, ou si 3CX refuse, le lien s'ouvre comme les autres.
-// Rend true si 3CX a pris le numéro.
+// Rend ce que 3CX en a fait (« appel », « affiche », « occupe », « repete »), ou null si le lien est parti ailleurs.
 const a3cx = async () => { if (!estTauri) return false; try { return (await invoke('appel_3cx_present')) === true; } catch (e) { return false; } };
-const appeler = async lien => {
+const appeler = async (lien, surEnvoi) => {
   if (estTauri && /^tel:/i.test(lien) && await a3cx()) {
-    try { await invoke('appel_3cx', { numero: lien.slice(4) }); return true; } catch (e) { console.warn('3CX', e); }
+    if (surEnvoi) surEnvoi(); // 3CX met une à trois secondes à réagir
+    try { return await invoke('appel_3cx', { numero: lien.slice(4) }); } catch (e) { console.warn('3CX', e); }
   }
-  await ouvrirLien(lien); return false;
+  await ouvrirLien(lien); return null;
 };
 
 // Fichiers : seulement ceux que l'utilisateur choisit. En navigateur, le fichier choisi

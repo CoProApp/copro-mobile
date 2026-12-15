@@ -1288,7 +1288,7 @@ document.addEventListener('click', e => {
   if (t.id === 'simsuppr') confirmerSupprSim(s);
   if (t.id === 'simsupprok') supprimerSim(simId(), !!(C.$('#simsupprd') || {}).checked);
   if (t.id === 'simfile') importerDocs().catch(err => { S.simImport = null; C.toast(err.message); redessiner(); });
-  if (t.dataset.docouvrir) { const d = s.docs.find(x => x.id === t.dataset.docouvrir); if (d && d.chemin) window.Supa.lienSigne(d.chemin).then(u => u ? window.Natif.ouvrirLien(u) : C.toast('Document introuvable')).catch(err => C.toast(err.message)); }
+  if (t.dataset.docouvrir) { const d = s.docs.find(x => x.id === t.dataset.docouvrir); if (d && d.chemin) window.Lecteur.ouvrir({ nom: d.nom, sous: d.type, lire: () => window.Lecteur.duServeur(d.chemin) }); }
   if (t.id === 'simtarifs' && window.Copro.tarifs) window.Copro.tarifs.ouvrirImport();
   if (t.hasAttribute('data-offre')) { const dans = !!t.closest('#sheet'); offre(t.dataset.offre || S.simOf); if (dans) { const b = C.$(`#sheet [data-offre="${S.simOf}"]`); if (b) b.focus({ preventScroll: true }); } }
   if (t.id === 'simcompar') comparatif();

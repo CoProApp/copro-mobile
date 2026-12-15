@@ -3,7 +3,8 @@
 // XML lu par DOMParser. Textes partagés et en ligne, nombres, dates (numéros de série -> AAAA-MM-JJ).
 // .csv : séparateur « ; », « , » ou tabulation, guillemets, UTF-8 avec ou sans BOM, sinon Windows-1252.
 // Xlsx.lire(octets, nomFichier) -> Promise<{ feuilles: [{ nom, lignes: [[valeur, ...], ...] }] }>
-// Xlsx.ecrire([[nomFeuille, lignes], ...]) -> octets .xlsx (nombres en nombres, le reste en texte).
+// Xlsx.ecrire([[nomFeuille, lignes], ...], { tableau }) -> octets .xlsx (nombres en nombres, le reste en texte ;
+//     tableau : première ligne en titres figés avec filtres, largeurs ajustées, dates AAAA-MM-JJ en vraies dates).
 {
 const erreur = m => new Error(m);
 
@@ -112,7 +113,7 @@ async function lireXlsx(b) {
 
 // ---------- .xlsb (classeur binaire, enregistrements BIFF12) ----------
 // Lu : noms et ordre des feuilles (workbook.bin), textes partagés (sharedStrings.bin), cellules des feuilles :
-// textes, nombres (réels et RK), booléens, résultats de formules. Les dates restent des numéros de série.
+// textes, nombres (réels et RK), booléens, résultats de formules, dates (styles.bin) en « AAAA-MM-JJ ».
 const utf16 = new TextDecoder('utf-16le');
 function* enregistrements(b) {
   let o = 0;
@@ -139,6 +140,15 @@ async function lireXlsb(b) {
   for (const [t, o] of enregistrements(wb)) if (t === 156) { const [id, p] = chaine(wb, o + 8), [nom] = chaine(wb, p); ordre.push([nom, id]); }
   const ss = await brut('xl/sharedStrings.bin'), partages = [];
   if (ss) for (const [t, o] of enregistrements(ss)) if (t === 19) partages.push(chaine(ss, o + 1)[0]);
+  // Mises en forme : format de chaque style de cellule (BrtXF, dans cellXfs), pour reconnaître les dates.
+  const st = await brut('xl/styles.bin'), perso = new Map(), dates = [];
+  let base1904 = false, dansXfs = false;
+  for (const [t, o] of enregistrements(wb)) if (t === 153) base1904 = (wb[o] & 1) === 1;
+  if (st) for (const [t, o] of enregistrements(st)) {
+    if (t === 44) perso.set(st[o] | (st[o + 1] << 8), chaine(st, o + 2)[0]);
+    else if (t === 617) dansXfs = true; else if (t === 618) dansXfs = false;
+    else if (t === 47 && dansXfs) { const f = st[o + 2] | (st[o + 3] << 8), code = perso.get(f); dates.push(code !== undefined ? formatDate(code) && /[dy]/i.test(String(code).replace(/"[^"]*"|\[[^\]]*\]|\\./g, '')) : DATES_INTEGREES.has(f) && !(f >= 18 && f <= 21) && !(f >= 45 && f <= 47)); }
+  }
   const feuilles = [];
   for (const [nom, id] of ordre) {
     const cible = cibles.get(id); if (!cible) continue;
@@ -156,6 +166,7 @@ async function lireXlsb(b) {
       else if (genre === 7) val = partages[u32(contenu, v)] ?? '';
       else if (genre === 4 || genre === 10) val = contenu[v] === 1;
       else continue; // vide ou erreur
+      if (typeof val === 'number' && val > 0) { const s = o + (court ? 0 : 4); if (dates[contenu[s] | (contenu[s + 1] << 8) | (contenu[s + 2] << 16)]) val = dateISO(val, base1904); }
       while (ligne.length < j) ligne.push('');
       ligne[j] = val;
     }
@@ -222,13 +233,30 @@ const zip = fichiers => {
 const lettres = i => { let s = ''; i++; while (i) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
 const xe = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
 const feuilleXml = lignes => `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="${Math.max(1, ...lignes.map(l => l.length))}" width="22" customWidth="1"/></cols><sheetData>${lignes.map((l, r) => `<row r="${r + 1}">${l.map((v, c) => v === '' || v == null ? '' : typeof v === 'number' ? `<c r="${lettres(c)}${r + 1}"><v>${v}</v></c>` : `<c r="${lettres(c)}${r + 1}" t="inlineStr"><is><t xml:space="preserve">${xe(v)}</t></is></c>`).join('')}</row>`).join('')}</sheetData></worksheet>`;
+// Mode tableau : première ligne en titres (gras, figée, filtres), largeurs selon le contenu, « AAAA-MM-JJ » en vraies dates.
+const STYLES = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE9EDF2"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+const JOUR_ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
+const serieJour = v => { const m = typeof v === 'string' && JOUR_ISO.exec(v); if (!m) return null; const t = Date.UTC(+m[1], +m[2] - 1, +m[3]), d = new Date(t); return +m[1] >= 1901 && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3] ? Math.round((t - Date.UTC(1899, 11, 30)) / 864e5) : null; };
+const celluleTableau = (v, r, c) => {
+  const ref = `${lettres(c)}${r + 1}`, s = r === 0 ? ' s="1"' : '';
+  if (v === '' || v == null) return s ? `<c r="${ref}"${s}/>` : '';
+  if (typeof v === 'number' && Number.isFinite(v)) return `<c r="${ref}"${s}><v>${v}</v></c>`;
+  if (typeof v === 'boolean') return `<c r="${ref}"${s} t="b"><v>${v ? 1 : 0}</v></c>`;
+  const j = r ? serieJour(v) : null; if (j !== null) return `<c r="${ref}" s="2"><v>${j}</v></c>`;
+  return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${xe(String(v).slice(0, 32767))}</t></is></c>`;
+};
+const feuilleTableau = lignes => {
+  const n = Math.max(1, lignes.reduce((m, l) => Math.max(m, l.length), 0)), larg = Array.from({ length: n }, (_, c) => Math.min(60, Math.max(9, 3 + lignes.slice(0, 2000).reduce((m, l) => Math.max(m, ...String(l[c] ?? '').split('\n').map(x => x.length)), 0))));
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${larg.map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>${lignes.map((l, r) => `<row r="${r + 1}">${l.map((v, c) => celluleTableau(v, r, c)).join('')}</row>`).join('')}</sheetData>${lignes.length > 1 ? `<autoFilter ref="A1:${lettres(n - 1)}${lignes.length}"/>` : ''}</worksheet>`;
+};
 // feuilles : [[nom, lignes]] -> octets .xlsx
-const classeurXlsx = feuilles => zip([
-  ['[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${feuilles.map((f, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`],
+const classeurXlsx = (feuilles, { tableau = false } = {}) => zip([
+  ['[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${tableau ? '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' : ''}${feuilles.map((f, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`],
   ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
   ['xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${feuilles.map((f, i) => `<sheet name="${xe(f[0])}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`],
-  ['xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${feuilles.map((f, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}</Relationships>`],
-  ...feuilles.map((f, i) => [`xl/worksheets/sheet${i + 1}.xml`, feuilleXml(f[1])])
+  ['xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${feuilles.map((f, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}${tableau ? `<Relationship Id="rId${feuilles.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` : ''}</Relationships>`],
+  ...(tableau ? [['xl/styles.xml', STYLES]] : []),
+  ...feuilles.map((f, i) => [`xl/worksheets/sheet${i + 1}.xml`, tableau ? feuilleTableau(f[1]) : feuilleXml(f[1])])
 ]);
 window.Xlsx = { lire, ecrire: classeurXlsx, _csv: lireCsv, _dateISO: dateISO, _zip: zip };
 }

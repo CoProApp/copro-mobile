@@ -54,7 +54,7 @@ const mien = l => !l.created_by || String(l.created_by) === moi(); // pas encore
 const telLien = t => 'tel:' + String(t).replace(/[^\d+]/g, '');
 // Logiciel d'appel de ce poste (réglage local « telephonie », appliqué par app.js à tous les numéros de l'appli).
 const MODES = [
-  ['tel', '3CX pour Windows, ou le téléphone', "Le numéro part directement dans l'application 3CX du Microsoft Store. Sans elle, il passe par l'application choisie dans Windows pour les liens TEL.", '3CX (application)'],
+  ['tel', '3CX pour Windows, ou le téléphone', "L'application 3CX du Microsoft Store appelle aussitôt, sans rien valider. Sans elle, le numéro passe par l'application choisie dans Windows pour les liens TEL.", '3CX (application)'],
   ['callto', 'Ancienne application 3CX pour Windows', 'Lien callto:, pour le client 3CX des versions précédentes.', '3CX (ancienne application)'],
   ['web', '3CX dans le navigateur', 'Ouvre le client web 3CX de ton entreprise sur le numéro, prêt à appeler.', '3CX (navigateur)']
 ];

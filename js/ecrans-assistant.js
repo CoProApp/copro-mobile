@@ -163,30 +163,34 @@ const traceHTML = m => { const n = m.trace.length, k = m.done ? n : m.k, vus = m
   return `<details class="trace" ${m.done ? '' : 'open'}><summary><span class="tr-ic">${m.trace.map(([o]) => C.icon(OUTIL[o][0])).join('')}</span><span>${m.done ? `${n} étape${n > 1 ? 's' : ''}` : 'En cours…'}</span></summary>
     <ol>${vus.map(([o, x], i) => `<li class="${i < k ? 'ok' : 'run'}"><span class="s">${i < k ? C.icon('check') : ''}</span><b>${OUTIL[o][1]}</b><small>${esc(x)}</small></li>`).join('')}</ol></details>`; };
 const msgHTML = (m, i) => m.role === 'me'
-  ? `<div class="msg me" id="m${i}"><div class="bub">${esc(m.texte)}${m.pj && m.pj.length ? `<div class="pjs">${m.pj.map(p => `<span class="pj">${C.icon('doc')}<span>${esc(p)}</span></span>`).join('')}</div>` : ''}</div></div>`
+  ? `<div class="msg me" id="m${i}"><div class="bub">${esc(m.texte)}${m.pj && m.pj.length ? `<div class="pjs">${m.pj.map(p => `<span class="pj">${typePj(p)}<span>${esc(p)}</span></span>`).join('')}</div>` : ''}</div></div>`
   : `<div class="msg ia" id="m${i}"><span class="ia-av" aria-hidden="true">${C.icon('assistant')}</span><div class="body">${traceHTML(m)}
     ${m.blocs.slice(0, m.done ? m.blocs.length : m.n).map(b => `<div class="blk">${b}</div>`).join('')}
     ${m.done && m.suite ? `<div class="suite">${m.suite.map(([l, f, a]) => `<button class="chip" data-ask="${f}"${a ? ` data-arg="${a}"` : ''}>${esc(l)}</button>`).join('')}</div>` : ''}</div></div>`;
 const accueil = () => `<div class="as-hello"><span class="as-mark" aria-hidden="true">${C.icon('assistant')}</span><h1>Que prépare-t-on ?</h1><p>Il lit tes comptes, tes fiches et tes simulations, cherche dans les sources publiques et rédige tes documents.</p></div>
   <div class="sugg">${SUGG().map(([f, ic, l, a, s]) => `<button class="sg" data-ask="${f}"${a ? ` data-arg="${a}"` : ''}><span class="sg-ic">${C.icon(ic)}</span><span class="t"><b>${esc(l)}</b><small>${esc(s)}</small></span></button>`).join('')}</div>`;
 const composer = () => `<form class="composer" id="askform">${S.offline ? `<div class="alerte warn">${C.icon('alerte')}<span>Hors-ligne : l'assistant a besoin du réseau. Le reste de Co'Pro marche sans.</span></div>` : ''}
-  <div class="cbox">${S.chatPj.length ? `<div class="pjs">${S.chatPj.map((p, i) => `<span class="pj">${C.icon('doc')}<span>${esc(p)}</span><button type="button" data-pjx="${i}" aria-label="Retirer ${esc(p)}">${C.icon('x')}</button></span>`).join('')}</div>` : ''}
+  <div class="cbox">${S.chatPj.length ? `<div class="pjs">${S.chatPj.map((p, i) => `<span class="pj">${typePj(p)}<span>${esc(p)}</span><button type="button" data-pjx="${i}" aria-label="Retirer ${esc(p)}">${C.icon('x')}</button></span>`).join('')}</div>` : ''}
     <textarea id="askin" rows="1" placeholder="${S.chat.msgs.length ? 'Ta réponse ou une autre demande…' : 'Un compte, une offre, un mail à écrire…'}" aria-label="Message pour l'assistant"></textarea>
     <div class="cbar"><label class="btn ghost sm" for="askfile" tabindex="0">${C.icon('upload')}Joindre</label><input type="file" id="askfile" multiple hidden><span class="hint">Entrée pour envoyer, Maj + Entrée pour aller à la ligne</span><button class="btn pri ico send" type="submit" aria-label="Envoyer" ${S.offline ? 'disabled' : ''}>${C.icon('send')}</button></div></div>
   <p class="foot-note">L'assistant peut se tromper : relis avant d'envoyer à un client.</p></form>`;
 const majComposer = () => { const f = C.$('#askform'); if (!f) return; const v = C.$('#askin').value; f.outerHTML = C.estDemo() ? composer() : composerProd(); const t = C.$('#askin'); t.value = v; t.focus(); };
 
 // ---------- Avec les vraies données : l'assistant de Copro.ia (fonction serveur « assistant ») ----------
-// Pièces jointes (PDF, photos) : déposées dans le stockage privé dès le choix (Copro.ia.joindre), citées dans le message.
+// Pièces jointes (tout type de fichier : bouton, glisser-déposer, collage) : archives et courriels ouverts, documents lus sur
+// le poste, puis déposés dans le stockage privé dès le choix (Copro.ia.ouvrirFichier et joindre) et cités dans le message.
 const O = window.Outils;
 const OUTILS_IA = { lire_tournee: ['tournee', 'Tournée'], creer_tournee: ['tournee', 'Tournée préparée'], planifier_rdv: ['cal', 'Rendez-vous'], creer_relance: ['refresh', 'Relance'],
   noter_echange: ['fiche', 'Échange noté'], ajouter_contact: ['user', 'Contact ajouté'], modifier_compte: ['portefeuille', 'Fiche modifiée'], chercher_comptes: ['search', 'Tes comptes'], lire_compte: ['portefeuille', 'Compte'], lire_simulation: ['simulateur', 'Simulation'],
   calculer_offre: ['euro', "Calcul de l'offre"], creer_document: ['doc', 'Document'], fiche_entreprise: ['entreprise', 'Annuaire des entreprises'],
   annonces_bodacc: ['globe', 'BODACC'], marches_publics: ['radar', 'Marchés publics'], annuaire_mairie: ['mairie', "Annuaire de l'administration"],
-  population_commune: ['mairie', 'Données de la commune'], web_search: ['search', 'Recherche web'], web_fetch: ['globe', 'Page web'] };
+  population_commune: ['mairie', 'Données de la commune'], web_search: ['search', 'Recherche web'], web_fetch: ['globe', 'Page web'], code_execution: ['search', 'Tri des résultats'],
+  lire_document: ['doc', 'Lecture du document'], analyser_tableau: ['tableau', 'Analyse du tableau'], chercher_portefeuille: ['portefeuille', 'Ton portefeuille'], voir_agenda: ['cal', 'Ton agenda'],
+  chercher_marches: ['radar', "Appels d'offres"], lire_marche: ['radar', "Appel d'offres"], creer_tableur: ['tableau', 'Classeur Excel'], modifier_rdv: ['cal', 'Rendez-vous modifié'], modifier_relance: ['refresh', 'Relance modifiée'],
+  enregistrer_affaire: ['pipeline', 'Affaire'], creer_compte: ['portefeuille', 'Nouveau compte'], classer_document: ['doc', 'Document rangé'] };
 const outilDe = n => (Object.prototype.hasOwnProperty.call(OUTILS_IA, n) ? OUTILS_IA[n] : ['globe', 'Outil']);
 // conv : conversation affichée ; live : réponse en cours (texte et étapes pas encore dans l'historique) ; issue : dernier arrêt autre que « fin ».
-const P = { uid: null, conv: null, live: null, ctrl: null, issue: null, brouillon: '', pjs: [], sugg: [], convs: [] };
+const P = { uid: null, conv: null, live: null, ctrl: null, issue: null, brouillon: '', pjs: [], pjErr: [], sugg: [], convs: [] };
 const uid = () => { const s = window.Store, u = s && s.pret && s.mode === 'production' ? s.etat().utilisateur : null; return u ? u.id : null; };
 const horsLigne = () => !!S.offline || navigator.onLine === false;
 const msgsConv = () => (P.conv ? C.ia.messages(P.conv.id) : []);
@@ -194,19 +198,21 @@ const arreter = () => { if (P.ctrl) P.ctrl.abort(); };
 const fermerConv = () => { arreter(); Object.assign(P, { conv: null, live: null, ctrl: null, issue: null }); };
 // Données du poste effacées (ou démo remise à zéro) : la conversation affichée n'existe plus.
 if (window.Store) window.Store.on('change', d => { if (d && d.table === '*' && d.origine === 'local') fermerConv(); });
-const verifierUtilisateur = () => { const u = uid(); if (P.uid !== u) { fermerConv(); P.uid = u; P.brouillon = ''; P.pjs = []; } };
+const verifierUtilisateur = () => { const u = uid(); if (P.uid !== u) { fermerConv(); P.uid = u; P.brouillon = ''; P.pjs = []; P.pjErr = []; } };
 const rendreEcran = () => { if (location.hash === '#assistant') C.render(); };
 const titreDe = v => { const t = v.replace(/\s+/g, ' ').trim(); return t.length > 60 ? t.slice(0, 58).replace(/\s+\S*$/, '') + '…' : t; };
 const quand = s => { const d = O.lireDate(s), a = new Date(); if (!d) return '';
   return d.toDateString() === a.toDateString() ? `aujourd'hui, ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}` : d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', ...(d.getFullYear() !== a.getFullYear() ? { year: 'numeric' } : {}) }); };
 const nf2 = n => n.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-// Suggestions tirées des données du jour : [icône, libellé, précision, demande envoyée].
+// Suggestions tirées des données du jour : [icône, libellé, précision, demande envoyée] ; sans demande : choix d'un fichier.
 const suggestions = () => { const l = [];
   try {
     const nom = id => { const c = C.compte(id); return c ? c.nom : ''; }, h = x => (typeof x === 'string' && /^\d{1,2}:\d{2}/.test(x) ? hm(x) : '');
     const r = (D.rdv || []).find(x => nom(x.compte));
     if (r) { const n = nom(r.compte), t = h(r.h); l.push(['cal', `Prépare mon rendez-vous${t ? ' de ' + t : ''} : ${court(n)}`, 'Questions, objections, fiche à imprimer', `Prépare mon rendez-vous${t ? ' de ' + t : ''} avec ${n} : ce qu'il faut savoir, les questions à poser, les objections probables, et une fiche de préparation à imprimer.`]); }
+    else l.push(['cal', 'Organise ma journée', 'Rendez-vous, relances, priorités', "Organise ma journée : mes rendez-vous, les relances en retard ou du jour, les comptes rendus qui manquent, et ce que tu ferais en premier."]);
+    l.push(['upload', 'Analyse un fichier', 'Excel, Word, PDF, photo, mail, zip', null]);
     l.push(['refresh', 'Quels comptes relancer cette semaine ?', "Relances, échéances, appels d'offres", "Quels comptes dois-je relancer cette semaine ? Classe-les du plus urgent au moins urgent, avec la raison pour chacun : relances prévues, contrats qui finissent bientôt, appels d'offres."]);
     const s = Object.keys(D.simu || {}).map(id => C.compte(id)).find(Boolean);
     if (s) l.push(['doc', `Rédige la proposition pour ${court(s.nom)}`, "À partir de la simulation, sans prix d'achat", `Rédige la proposition commerciale pour ${s.nom} à partir de sa dernière simulation, sans prix d'achat ni marge.`]);
@@ -216,7 +222,7 @@ const suggestions = () => { const l = [];
     if (re) { const n = nom(re.compte), x = typeof re.x === 'string' ? re.x : ''; l.push(['mail', `Écris un mail de relance à ${court(n)}`, x ? x.slice(0, 70) : 'Court, pour obtenir un rendez-vous', `Écris un mail de relance à ${n}${x ? ` (motif : ${x})` : ''}, court, pour obtenir un rendez-vous.`]); }
     const c = (S.compte && C.compte(S.compte)) || C.mesComptes()[0];
     if (c) l.push(['globe', `Que sait-on de ${court(c.nom)} ?`, 'Sa fiche et les sources publiques', `Que sait-on de ${c.nom} ? Résume sa fiche, ses contrats et ce que disent les sources publiques, puis propose un angle d'attaque.`]);
-    if (l.length < 4) l.push(['contrats', 'Quels contrats finissent dans les 6 mois ?', 'Chez tes comptes', 'Quels contrats de mes comptes finissent dans les 6 prochains mois ? Classe-les par date de fin.']);
+    if (l.length < 6) l.push(['contrats', 'Quels contrats finissent dans les 6 mois ?', 'Chez tes comptes, avec un fichier Excel', 'Quels contrats de mes comptes finissent dans les 6 prochains mois ? Classe-les par date de fin, dis-moi par où commencer, et prépare le fichier Excel.']);
   } catch (e) { console.error(e); }
   return l.slice(0, 6); };
 
@@ -229,30 +235,45 @@ const quotaHTML = () => {
   return `<p class="iaquota${pc >= 90 ? ' haut' : ''}"><span>Assistant ce mois-ci : <b>${nf2(usd)} $</b>${plafond ? ` sur ${nf2(plafond)} $` : ''}</span>${pc != null ? `<span class="iabar" role="img" aria-label="${Math.round(pc)} % du plafond"><i style="width:${pc.toFixed(1)}%"></i></span>` : ''}</p>`; };
 
 const accueilProd = () => { P.sugg = suggestions();
-  return `<div class="as-hello"><span class="as-mark" aria-hidden="true">${C.icon('assistant')}</span><h1>Que prépare-t-on ?</h1><p>Il lit tes comptes, tes fiches et tes simulations, cherche dans les sources publiques et rédige tes documents.</p>${quotaHTML()}<p><button class="btn ghost sm" id="iaconvs">${C.icon('fiche')}Conversations précédentes</button></p></div>
+  return `<div class="as-hello"><span class="as-mark" aria-hidden="true">${C.icon('assistant')}</span><h1>Que prépare-t-on ?</h1><p>Il connaît tes comptes et ton agenda, lit tous tes fichiers, cherche dans les sources publiques, prépare tes documents et agit dans Co'Pro.</p>${quotaHTML()}<p><button class="btn ghost sm" id="iaconvs">${C.icon('fiche')}Conversations précédentes</button></p></div>
   <div class="sugg">${P.sugg.map(([ic, l, s], i) => `<button class="sg" data-iap="${i}"><span class="sg-ic">${C.icon(ic)}</span><span class="t"><b>${esc(l)}</b><small>${esc(s)}</small></span></button>`).join('')}</div>`; };
-// Pièces jointes du prochain message : envoi au stockage en cours (« envoi ») ou prêtes (« ok », bloc à citer).
+// Étiquette de type d'un fichier : PDF, XLS, DOC…
+const SORTES = { pdf: 'pdf', xls: 'xls', xlsx: 'xls', xlsm: 'xls', xlsb: 'xls', xlt: 'xls', xltx: 'xls', ods: 'xls', csv: 'xls', tsv: 'xls', doc: 'doc', docx: 'doc', docm: 'doc', dot: 'doc', dotx: 'doc', odt: 'doc', rtf: 'doc', ppt: 'ppt', pptx: 'ppt', pptm: 'ppt', pps: 'ppt', ppsx: 'ppt', odp: 'ppt',
+  jpg: 'img', jpeg: 'img', png: 'img', heic: 'img', heif: 'img', webp: 'img', gif: 'img', bmp: 'img', tif: 'img', tiff: 'img', eml: 'mail', msg: 'mail', zip: 'zip' };
+const typePj = nom => { const x = ((/\.([a-z0-9]{1,5})$/i.exec(nom || '') || [])[1] || '').toLowerCase(), s = Object.prototype.hasOwnProperty.call(SORTES, x) ? SORTES[x] : 'txt';
+  return `<i class="pjt ${s}" aria-hidden="true">${s === 'img' ? 'IMG' : s === 'mail' ? 'MAIL' : esc((x || 'txt').slice(0, 4).toUpperCase())}</i>`; };
+// Pièces jointes du prochain message : lecture et envoi au stockage en cours (« envoi ») ou prêtes (« ok », bloc à citer).
 const envoiPj = () => P.pjs.some(p => p.etat === 'envoi');
-const pjsHTML = () => P.pjs.map((p, i) => `<span class="pj${p.etat === 'envoi' ? ' envoi' : ''}">${C.icon('doc')}<span>${esc(p.nom)}${p.etat === 'envoi' ? ' (envoi…)' : ''}</span><button type="button" data-iapjx="${i}" aria-label="Retirer ${esc(p.nom)}">${C.icon('x')}</button></span>`).join('');
+const pjsHTML = () => P.pjs.map((p, i) => `<span class="pj${p.etat === 'envoi' ? ' envoi' : ''}">${typePj(p.nom)}<span>${esc(p.nom)}${p.etat === 'envoi' ? ' (lecture…)' : ''}</span><button type="button" data-iapjx="${i}" aria-label="Retirer ${esc(p.nom)}">${C.icon('x')}</button></span>`).join('')
+  + (P.pjErr.length ? `<ul class="pjerr" role="alert">${P.pjErr.slice(-6).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '');
 const majPjs = () => { const z = C.$('#iapjs'); if (z) z.innerHTML = pjsHTML(); const b = C.$('#askform button.send[type=submit]'); if (b) b.disabled = horsLigne() || envoiPj(); };
 const placePj = () => C.ia.PJ_PAR_CONV - (P.conv ? C.ia.nbPieces(P.conv.id) : 0) - P.pjs.length;
-const joindreProd = fichiers => {
-  const place = placePj();
-  if (place <= 0) { C.toast(`${C.ia.PJ_PAR_CONV} pièces jointes au plus par conversation : commence-en une nouvelle`); return; }
-  if (fichiers.length > place) C.toast(`Encore ${place} pièce${place > 1 ? 's' : ''} jointe${place > 1 ? 's' : ''} au plus dans cette conversation`);
-  fichiers.slice(0, place).forEach(f => {
-    const p = { nom: f.name || 'document', etat: 'envoi', bloc: null }; P.pjs.push(p);
-    C.ia.joindre(f).then(b => { Object.assign(p, { bloc: b, nom: b.nom, etat: 'ok' }); if (!P.pjs.includes(p)) C.ia.oublierPieces([b.chemin]); },
-      err => { const i = P.pjs.indexOf(p); if (i >= 0) P.pjs.splice(i, 1); C.toast(err.message || String(err)); }).finally(majPjs);
-  });
+const oublierBloc = b => C.ia.oublierPieces([b.chemin, b.source].filter(Boolean));
+// Trois lectures à la fois : une archive de vingt fichiers n'immobilise ni le poste ni la connexion.
+let enLecture = 0; const enAttente = [];
+const suivantPj = () => { while (enLecture < 3 && enAttente.length) { enLecture++; enAttente.shift()().finally(() => { enLecture--; suivantPj(); }); } };
+const joindreUn = (f, p) => { enAttente.push(() => (P.pjs.includes(p) ? C.ia.joindre(f) : Promise.resolve(null)).then(b => { if (!b) return; Object.assign(p, { bloc: b, nom: b.nom, etat: 'ok' }); if (!P.pjs.includes(p)) oublierBloc(b); },
+  err => { const i = P.pjs.indexOf(p); if (i >= 0) { P.pjs.splice(i, 1); P.pjErr.push(err.message || String(err)); } }).finally(majPjs)); suivantPj(); };
+const joindreProd = async fichiers => {
+  P.pjErr = []; let trop = 0;
+  const ajouter = (f, p) => { if (!p && placePj() <= 0) { trop++; return; } const x = p || { nom: f.name || 'document', etat: 'envoi', bloc: null }; if (!p) P.pjs.push(x); x.nom = f.name || x.nom; joindreUn(f, x); };
+  for (const f of fichiers) {
+    if (!/\.(zip|eml|msg)$/i.test(f.name || '')) { ajouter(f); continue; }
+    // Archive ou courriel : une pièce jointe par document qu'il contient.
+    if (placePj() <= 0) { trop++; continue; }
+    const p = { nom: f.name, etat: 'envoi', bloc: null }; P.pjs.push(p); majPjs();
+    try { const l = await C.ia.ouvrirFichier(f); if (!P.pjs.includes(p)) continue; l.forEach((x, i) => ajouter(x, i ? null : p)); }
+    catch (err) { const i = P.pjs.indexOf(p); if (i >= 0) P.pjs.splice(i, 1); P.pjErr.push(err.message || String(err)); }
+  }
+  if (trop) P.pjErr.push(`${trop} fichier${trop > 1 ? 's' : ''} non joint${trop > 1 ? 's' : ''} : ${C.ia.PJ_PAR_CONV} documents au plus par conversation.`);
   majPjs(); };
-const retirerPj = i => { const p = P.pjs[i]; if (!p) return; P.pjs.splice(i, 1); if (p.bloc) C.ia.oublierPieces([p.bloc.chemin]); majPjs(); };
-const ouvrirPiece = chemin => C.ia.lienPiece(chemin).then(u => { if (!u) throw new Error('lien indisponible'); return window.Natif.ouvrirLien(u); })
-  .catch(err => C.toast(`Ouverture impossible : ${err.message || err}`));
+const retirerPj = i => { const p = P.pjs[i]; if (!p) return; P.pjs.splice(i, 1); if (p.bloc) oublierBloc(p.bloc); majPjs(); };
+// L'original s'il a été gardé ; sinon le texte montré à l'assistant.
+const ouvrirPiece = (chemin, nom, source) => window.Lecteur.ouvrir({ nom: !source && /\.txt$/.test(chemin) && !/\.txt$/i.test(nom) ? `${nom}.txt` : nom, lire: () => window.Lecteur.duServeur(source || chemin) });
 const composerProd = () => { const off = horsLigne(), busy = !!P.live;
   return `<form class="composer" id="askform">${off ? `<div class="alerte warn">${C.icon('alerte')}<span>Hors-ligne : l'assistant a besoin d'internet. Le reste de Co'Pro marche sans.</span></div>` : ''}
-  <div class="cbox"><div class="pjs" id="iapjs">${pjsHTML()}</div><textarea id="askin" rows="1" maxlength="20000" placeholder="${P.conv ? 'Ta réponse ou une autre demande…' : 'Un compte, une offre, un mail à écrire…'}" aria-label="Message pour l'assistant">${esc(P.brouillon)}</textarea>
-    <div class="cbar"><label class="btn ghost sm" for="iafile" tabindex="0" title="PDF ou photo, 10 Mo au plus">${C.icon('upload')}Joindre</label><input type="file" id="iafile" multiple hidden accept="application/pdf,.pdf,image/*"><span class="hint">Entrée pour envoyer, Maj + Entrée pour aller à la ligne</span>${busy ? `<button class="btn ico send" type="button" id="iastop2" aria-label="Arrêter la réponse">${C.icon('x')}</button>` : `<button class="btn pri ico send" type="submit" aria-label="Envoyer" ${off || envoiPj() ? 'disabled' : ''}>${C.icon('send')}</button>`}</div></div>
+  <div class="cbox"><div class="pjs" id="iapjs">${pjsHTML()}</div><textarea id="askin" rows="1" maxlength="20000" placeholder="${P.conv ? 'Ta réponse ou une autre demande…' : 'Une question, un compte, un fichier à analyser…'}" aria-label="Message pour l'assistant">${esc(P.brouillon)}</textarea>
+    <div class="cbar"><label class="btn ghost sm" for="iafile" tabindex="0" title="Excel, Word, PowerPoint, PDF, photos, mails, zip… Tu peux aussi les glisser ici ou les coller.">${C.icon('upload')}Joindre</label><input type="file" id="iafile" multiple hidden><span class="hint">Entrée pour envoyer, Maj + Entrée pour aller à la ligne</span>${busy ? `<button class="btn ico send" type="button" id="iastop2" aria-label="Arrêter la réponse">${C.icon('x')}</button>` : `<button class="btn pri ico send" type="submit" aria-label="Envoyer" ${off || envoiPj() ? 'disabled' : ''}>${C.icon('send')}</button>`}</div></div>
   <p class="foot-note">L'assistant peut se tromper : relis avant d'envoyer à un client.</p></form>`; };
 
 // Fil : historique (Copro.ia.tours) + réponse en cours.
@@ -270,20 +291,22 @@ const traceProd = (etapes, enc) => { const n = etapes.length;
       return `<li class="${c}"><span class="s">${c === 'ok' ? C.icon('check') : c === 'err' ? C.icon('x') : ''}</span><b>${esc(outilDe(x.nom)[1])}</b><small>${esc(x.detail || (c === 'err' ? 'échec' : ''))}</small></li>`; }).join('')}</ol></details>`; };
 const docCarteProd = d => { const x = (P.conv && C.ia.document(P.conv.id, d.id)) || d;
   return `<div class="docc"><span class="docp" aria-hidden="true"><i></i><i></i><i></i><i></i></span><div class="t"><b>${esc(x.titre)}</b><small>${esc(x.libelle || 'Document')}${x.compte ? ', ' + esc(x.compte.nom) : ''}, à relire avant envoi</small></div><button class="btn sm pri" data-iadoc="${esc(d.id)}">Ouvrir</button></div>`; };
+const tableurCarte = t => { const n = t.feuilles.reduce((s, f) => s + f.lignes, 0);
+  return `<div class="docc">${typePj('x.xlsx')}<div class="t"><b>${esc(t.titre)}</b><small>${t.feuilles.length > 1 ? `${t.feuilles.length} feuilles, ` : ''}${n} ligne${n > 1 ? 's' : ''}</small></div><button class="btn sm" data-iatabvoir="${esc(t.id)}">Aperçu</button><button class="btn sm pri" data-iatab="${esc(t.id)}">${C.icon('import')}Enregistrer</button></div>`; };
 const tourHTML = (m, i) => {
-  if (m.role === 'me') return `<div class="msg me" id="m${i}"><div class="bub">${esc(m.texte)}${m.pj && m.pj.length ? `<div class="pjs">${m.pj.map(p => `<button type="button" class="pj" data-iapj="${esc(p.chemin)}" title="Ouvrir ${esc(p.nom)}">${C.icon('doc')}<span>${esc(p.nom)}</span></button>`).join('')}</div>` : ''}</div></div>`;
+  if (m.role === 'me') return `<div class="msg me" id="m${i}"><div class="bub">${esc(m.texte)}${m.pj && m.pj.length ? `<div class="pjs">${m.pj.map(p => `<button type="button" class="pj" data-iapj="${esc(p.chemin)}" data-nom="${esc(p.nom)}"${p.source ? ` data-source="${esc(p.source)}"` : ''} title="Lire ${esc(p.nom)}">${typePj(p.nom)}<span>${esc(p.nom)}</span></button>`).join('')}</div>` : ''}</div></div>`;
   const enc = !!m.encours, note = enc && P.live ? P.live.note || (!m.parts.length && !m.etapes.length ? 'Réflexion en cours…' : '') : '';
   return `<div class="msg ia${enc ? ' encours' : ''}" id="m${i}"${enc ? ' aria-busy="true"' : ''}><span class="ia-av" aria-hidden="true">${C.icon('assistant')}</span><div class="body">${m.etapes.length ? traceProd(m.etapes, enc) : ''}
     ${m.reflexion ? `<details class="iarefl"><summary>Réflexion</summary><p>${esc(m.reflexion)}</p></details>` : ''}
-    ${m.parts.map(p => (p.type === 'document' ? `<div class="blk">${docCarteProd(p.doc)}</div>` : p.type === 'action' ? `<div class="blk">${actionCarte(p.action)}</div>` : `<div class="blk iamd">${C.ia.markdown(p.texte, m.sources)}</div>`)).join('')}
+    ${m.parts.map(p => (p.type === 'document' ? `<div class="blk">${docCarteProd(p.doc)}</div>` : p.type === 'tableur' ? `<div class="blk">${tableurCarte(p.tableur)}</div>` : p.type === 'action' ? `<div class="blk">${actionCarte(p.action)}</div>` : `<div class="blk iamd">${C.ia.markdown(p.texte, m.sources)}</div>`)).join('')}
     ${note ? `<p class="iaattente">${esc(note)}</p>` : ''}${m.sources && m.sources.length ? C.ia.sources(m.sources) : ''}${m.repli ? '<p class="sub">Réponse du modèle de secours.</p>' : ''}
-    ${enc ? `<div class="acts"><button class="btn sm" id="iastop">${C.icon('x')}Arrêter</button></div>` : ''}</div></div>`; };
+    ${enc ? `<div class="acts"><button class="btn sm" id="iastop">${C.icon('x')}Arrêter</button></div>` : m.parts.some(p => p.type === 'texte') ? `<div class="ia-outils"><button class="btn sm ghost" data-iacopier>${C.icon('copy')}Copier</button></div>` : ''}</div></div>`; };
 const issueHTML = () => { const r = P.issue; if (!r || P.live) return '';
   const warn = ['interrompu', 'delai', 'max_tokens', 'refus'].includes(r.arret);
   const btn = r.reprise === 'reessayer' ? `<button class="btn sm" id="iaretry">${C.icon('refresh')}${r.arret === 'delai' ? 'Continuer' : 'Réessayer'}</button>` : r.reprise === 'suite' ? `<button class="btn sm" id="iasuite">${C.icon('fleche')}Demander la suite</button>` : '';
   return `<div class="alerte ${warn ? 'warn' : 'bad'} iaissue" role="alert">${C.icon('alerte')}<div><span>${esc(r.message || 'Erreur inattendue.')}</span>${btn ? `<div class="acts">${btn}</div>` : ''}</div></div>`; };
 // Action faite par l'assistant (tournée, rendez-vous, relance, échange, contact, fiche) : ce qui a été fait, l'ouvrir, l'annuler.
-const ACTION_IC = { tournee: ['tournee', 'Tournée'], rdv: ['cal', 'Rendez-vous'], relance: ['refresh', 'Relance'], echange: ['fiche', 'Échange noté'], contact: ['user', 'Contact'], compte: ['portefeuille', 'Fiche du compte'] };
+const ACTION_IC = { tournee: ['tournee', 'Tournée'], rdv: ['cal', 'Rendez-vous'], relance: ['refresh', 'Relance'], echange: ['fiche', 'Échange noté'], contact: ['user', 'Contact'], compte: ['portefeuille', 'Fiche du compte'], affaire: ['pipeline', 'Affaire'], document: ['doc', 'Document rangé'] };
 const actionCarte = a => {
   const e = C.ia.etatAction(a.id), [ic, lib] = ACTION_IC[a.genre] || ['check', 'Action'], annulee = e === 'annulee';
   const ouvrir = a.genre === 'tournee' && a.date ? `<button class="btn sm" data-iatour="${esc(a.date)}">Ouvrir la tournée</button>` : a.compte_id && C.compte(a.compte_id) ? `<button class="btn sm" data-compte="${esc(a.compte_id)}">Ouvrir la fiche</button>` : '';
@@ -349,7 +372,7 @@ const tourner = async lancerTour => {
   if (P.live !== live) return; // conversation quittée entre-temps
   Object.assign(P, { ctrl: null, live: null, issue: r.arret === 'fin' ? null : r });
   if (r.arret === 'refus' && r.texte && !P.brouillon) P.brouillon = r.texte;
-  if (r.arret === 'refus' && r.pieces && r.pieces.length && !P.pjs.length) P.pjs = r.pieces.map(p => ({ nom: p.nom, etat: 'ok', bloc: { type: 'piece_jointe', chemin: p.chemin, nom: p.nom } }));
+  if (r.arret === 'refus' && r.pieces && r.pieces.length && !P.pjs.length) P.pjs = r.pieces.map(p => ({ nom: p.nom, etat: 'ok', bloc: { type: 'piece_jointe', ...p } }));
   majConso(); rendreEcran();
   const s = C.$('#askstatus'); if (s) s.textContent = r.arret === 'fin' ? "Réponse de l'assistant prête" : r.message || '';
 };
@@ -362,7 +385,7 @@ const envoyerProd = async (texte, opts = {}) => {
   if (texte == null && envoiPj()) { C.toast("Attends la fin de l'envoi des pièces jointes"); return; }
   if (placePj() < 0) { C.toast(`${C.ia.PJ_PAR_CONV} pièces jointes au plus par conversation : commence-en une nouvelle`); return; }
   try { if (!P.conv) P.conv = await C.ia.creer({ titre: titreDe(v || pjs.map(p => p.nom).join(', ')), compte_id: opts.compte_id || null }); } catch (e) { C.toast(e.message); return; }
-  if (texte == null) { P.brouillon = ''; P.pjs = []; }
+  if (texte == null) { P.brouillon = ''; P.pjs = []; P.pjErr = []; }
   const id = P.conv.id, contenu = pjs.length ? [...pjs.map(p => p.bloc), ...(v ? [{ type: 'text', text: v }] : [])] : v;
   await tourner((surEvenement, signal) => C.ia.envoyer(id, contenu, { surEvenement, signal }));
 };
@@ -398,6 +421,15 @@ const ouvrirDocProd = (docId, edition) => {
   C.modal(`<h2>${esc(d.titre)}</h2><p class="sub">${esc(d.libelle)}${d.compte ? ', ' + esc(d.compte.nom) : ''}${d.modifie ? ', modifié' : ''}</p>
     ${d.avertissements.map(a => `<div class="alerte warn">${C.icon('alerte')}<span>${esc(a)}</span></div>`).join('')}${C.ia.rendreDocument(d)}
     <div class="acts" data-iadocid="${esc(docId)}"><button class="btn pri" id="iaimprimer">${C.icon('print')}Imprimer ou PDF</button><button class="btn" data-iaexp="docx">${C.icon('doc')}Exporter en Word</button><button class="btn" data-iaexp="md">Markdown</button><button class="btn" data-iacopie>${C.icon('copy')}Copier le texte</button>${d.mailto ? `<button class="btn" data-iamail>${C.icon('mail')}Ouvrir dans ma messagerie</button>` : ''}<button class="btn" data-iaedit="${esc(docId)}">Modifier</button><button class="btn" data-close>Fermer</button></div>`, true); };
+// Classeur préparé par l'assistant : aperçu des premières lignes, puis enregistrement en .xlsx.
+const enregistrerTableur = (id, btn) => { if (!P.conv) return; if (btn) btn.disabled = true;
+  C.ia.exporterTableur(P.conv.id, id).then(ch => { if (ch) C.toast('Classeur enregistré'); }, err => C.toast(`Enregistrement impossible : ${err.message || err}`)).finally(() => { if (btn) btn.disabled = false; }); };
+const ouvrirTableur = async id => { if (!P.conv) return;
+  try {
+    const c = await C.ia.classeur(P.conv.id, id), v = x => (typeof x === 'number' ? x.toLocaleString('fr-FR', { maximumFractionDigits: 4, useGrouping: Math.abs(x) >= 10000 && !Number.isInteger(x) }) : /^\d{4}-\d{2}-\d{2}$/.test(x) ? x.split('-').reverse().join('/') : String(x ?? ''));
+    C.modal(`<h2>${esc(c.titre)}</h2>${c.feuilles.map(f => `<h3 class="iatf">${esc(f.nom)} <small>${f.lignes.length} ligne${f.lignes.length > 1 ? 's' : ''}</small></h3><div class="iatab iatabv"><table><thead><tr>${f.colonnes.map(x => `<th>${esc(x)}</th>`).join('')}</tr></thead><tbody>${f.lignes.slice(0, 100).map(l => `<tr>${l.map(x => `<td${typeof x === 'number' ? ' class="num"' : ''}>${esc(v(x))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${f.lignes.length > 100 ? '<p class="sub">Les 100 premières lignes sont affichées ; le fichier les contient toutes.</p>' : ''}`).join('')}
+      <div class="acts"><button class="btn pri" data-iatab="${esc(id)}">${C.icon('import')}Enregistrer en Excel</button><button class="btn" data-close>Fermer</button></div>`, true);
+  } catch (e) { C.toast(`Aperçu impossible : ${e.message || e}`); } };
 const docOuvert = t => { const b = t.closest('[data-iadocid]'); return b && P.conv ? C.ia.document(P.conv.id, b.dataset.iadocid) : null; };
 const copier = (texte, ok) => { try { navigator.clipboard.writeText(texte).then(() => C.toast(ok), () => C.toast("La copie n'est pas autorisée ici")); } catch (e) { C.toast("La copie n'est pas autorisée ici"); } };
 
@@ -486,7 +518,10 @@ document.addEventListener('click', e => {
   if (C.estDemo() || !C.ia) return;
   const t = e.target.closest('button,a'); if (!t) return;
   const d = t.dataset;
-  if (d.iap !== undefined) { const s = P.sugg[+d.iap]; if (s) envoyerProd(s[3]); }
+  if (d.iap !== undefined) { const s = P.sugg[+d.iap], f = C.$('#iafile'); if (s && s[3]) envoyerProd(s[3]); else if (s && f) f.click(); }
+  else if (d.iatab) enregistrerTableur(d.iatab, t);
+  else if (d.iatabvoir) ouvrirTableur(d.iatabvoir);
+  else if (d.iacopier !== undefined) copier([...t.closest('.msg').querySelectorAll('.iamd')].map(x => x.innerText.trim()).join('\n\n'), 'Réponse copiée');
   else if (d.iatour) { if (C.tournee) C.tournee.ouvrirJour(d.iatour); }
   else if (d.iaannule) annulerActionProd(d.iaannule, t);
   else if (t.id === 'iastop' || t.id === 'iastop2') arreter();
@@ -499,7 +534,7 @@ document.addEventListener('click', e => {
   else if (d.iasup) listeConvs(null, d.iasup);
   else if (d.iasupok) supprimerConv(d.iasupok);
   else if (d.iadoc) ouvrirDocProd(d.iadoc);
-  else if (d.iapj) ouvrirPiece(d.iapj);
+  else if (d.iapj) ouvrirPiece(d.iapj, d.nom, d.source);
   else if (d.iapjx !== undefined) retirerPj(+d.iapjx);
   else if (d.iaedit) ouvrirDocProd(d.iaedit, true);
   else if (t.id === 'iaimprimer') Promise.resolve(window.Natif.imprimer()).catch(err => C.toast(`Impression impossible : ${err.message || err}`));
@@ -516,6 +551,19 @@ document.addEventListener('keydown', e => {
   if (e.target.id === 'askin' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (C.estDemo()) envoyer(); else envoyerProd(); }
   if (e.target.id === 'askin' && e.key === 'Escape' && P.live && !C.estDemo()) { e.preventDefault(); arreter(); }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('label[for=askfile],label[for=iafile]')) { e.preventDefault(); const x = C.$('#' + e.target.htmlFor); if (x) x.click(); }
+});
+// Fichiers glissés sur l'écran ou collés dans la saisie ; un très long texte collé devient un document joint.
+const joindreFichiers = l => { if (!l.length) return; if (C.estDemo()) { S.chatPj.push(...l.map(f => f.name)); majComposer(); } else if (C.ia && C.ia.actif()) joindreProd(l); };
+const zoneDepot = e => { const z = location.hash === '#assistant' && C.$('.as'); return z && e.dataTransfer && [...e.dataTransfer.types].includes('Files') && !(e.target.closest && e.target.closest('.sheet,#sheet')) ? z : null; };
+const finDepot = () => document.querySelectorAll('.as.depose').forEach(x => x.classList.remove('depose'));
+document.addEventListener('dragover', e => { const z = zoneDepot(e); if (!z) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; z.classList.add('depose'); });
+document.addEventListener('dragleave', e => { if (!e.relatedTarget) finDepot(); });
+document.addEventListener('drop', e => { const z = zoneDepot(e); finDepot(); if (!z) return; e.preventDefault(); joindreFichiers([...e.dataTransfer.files]); });
+document.addEventListener('paste', e => {
+  if (!e.target || e.target.id !== 'askin' || !e.clipboardData) return;
+  const f = [...e.clipboardData.files], t = e.clipboardData.getData('text/plain');
+  if (f.length && !t.trim()) { e.preventDefault(); joindreFichiers(f.map(x => (/^image\.png$/i.test(x.name) ? new File([x], 'capture.png', { type: x.type }) : x))); }
+  else if (t.length > 12000 && !C.estDemo()) { e.preventDefault(); joindreFichiers([new File([t], 'texte colle.txt', { type: 'text/plain' })]); C.toast('Long texte ajouté en pièce jointe'); }
 });
 document.addEventListener('input', e => { if (e.target.id === 'askin') { const t = e.target; t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 220) + 'px'; if (!C.estDemo()) P.brouillon = t.value; } });
 document.addEventListener('change', e => {

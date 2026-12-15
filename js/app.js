@@ -146,6 +146,11 @@ C.marque = (taille = 30) => `<img src="icone.svg" alt="" width="${taille}" heigh
 // En-tête des documents imprimés. Documents internes : l'icône Co'Pro. Documents remis au client : le logo de ta société (réglé par l'admin).
 // client : document remis au client (logo de la société, réglé dans Administration) ; 'neutre' : sans logo ni marque.
 C.entete = (titre, droite, client) => `<div class="ph"><span class="phm">${client === 'neutre' ? '' : client ? (C.logoHTML ? C.logoHTML() : '') : C.marque(22)}<b>${titre}</b></span><span>${droite}</span></div>`;
+// Fichier lâché hors d'une zone prévue : sans cette garde, la fenêtre de l'appli s'ouvrirait dessus.
+['dragover', 'drop'].forEach(t => window.addEventListener(t, e => {
+  if (e.defaultPrevented || !e.dataTransfer || ![...e.dataTransfer.types].includes('Files') || (e.target.matches && e.target.matches('input[type=file]'))) return;
+  e.preventDefault(); if (t === 'dragover') e.dataTransfer.dropEffect = 'none';
+}));
 C.icon = id => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[id] || ICON.info}"/></svg>`;
 C.toast = msg => { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(C._t); C._t = setTimeout(() => t.hidden = true, 3200); };
 C.modal = (html, large) => {
@@ -352,10 +357,12 @@ document.addEventListener('submit', e => e.preventDefault());
 // Exception : le téléchargement préparé par Natif.enregistrerFichier dans le navigateur
 // (lien « download » vers un blob de cette page).
 // Numéros de téléphone : le clic part vers le logiciel d'appel choisi sur ce poste (réglage local
-// « telephonie ») : lien tel: (envoyé directement à 3CX s'il est installé, voir Natif.appeler ; sinon l'appli
+// « telephonie ») : lien tel: (appelé directement par 3CX s'il est installé, voir Natif.appeler ; sinon l'appli
 // de téléphone), callto: (ancienne application 3CX) ou client web 3CX ouvert sur le numéro (adresse https
 // du serveur 3CX).
 const MODES_TEL = ['tel', 'callto', 'web'];
+// Ce que 3CX a fait du numéro (src-tauri/src/appel.rs).
+const DE_3CX = { appel: 'Appel lancé dans 3CX', affiche: 'Numéro affiché dans 3CX : appuie sur le bouton vert pour appeler', occupe: "3CX est déjà en communication : raccroche avant d'appeler" };
 C.telephonie = () => {
   const t = (window.Store && window.Store.pret && window.Store.local.lire('telephonie')) || {};
   return { mode: MODES_TEL.includes(t.mode) ? t.mode : 'tel', adresse: typeof t.adresse === 'string' && /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(t.adresse) ? t.adresse : '' };
@@ -379,7 +386,7 @@ document.addEventListener('click', e => {
   const a = e.target.closest && e.target.closest('a[href]'); if (!a) return;
   const h = a.getAttribute('href') || '';
   if (a.hasAttribute('download') && h.startsWith(`blob:${location.origin}/`)) return;
-  if (window.Natif.lienAutorise(h)) { e.preventDefault(); window.Natif.appeler(C.lienAppel(h)).then(ok => { if (ok) C.toast('Numéro envoyé à 3CX'); }).catch(err => C.toast(err.message || String(err))); }
+  if (window.Natif.lienAutorise(h)) { e.preventDefault(); window.Natif.appeler(C.lienAppel(h), () => C.toast('3CX appelle…')).then(r => { if (DE_3CX[r]) C.toast(DE_3CX[r]); }).catch(err => C.toast(err.message || String(err))); }
   else if (/^[a-z][a-z0-9+.-]*:/i.test(h)) { e.preventDefault(); C.toast('Lien refusé : seuls les liens https, tel:, callto: et mailto: sont ouverts'); }
 }, true);
 document.addEventListener('click', e => {

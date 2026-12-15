@@ -39,12 +39,14 @@ const MAX_MESSAGES = 400;      // limite du serveur
 const MAX_CORPS = 3800000;     // le serveur refuse les requêtes de plus de 4 Mo
 const MAX_RESULTAT = 150000;   // caractères par résultat d'outil (le serveur en accepte 200 000)
 const SUITES_AUTO = 4;         // reprises automatiques après « delai » pour une même demande
-const OUTILS_MAX = 12;         // outils de l'application exécutés pour une même demande
+const OUTILS_MAX = 40;         // outils de l'application exécutés pour une même demande
+const VERSION = 2;             // outils connus de cette version de l'appli : le serveur propose la liste correspondante
 const ROLES = ['user', 'assistant', 'system'];
 const PUBLICS = ['mairie', 'intercommunalite', 'syndicat', 'etablissement_public', 'action_sociale'];
 const METIERS = dict({ copieurs: 'Copieurs', telephonie: 'Téléphonie', internet: 'Internet', mobile: 'Mobile', informatique: 'Informatique', autre: 'Autre' });
 const TYPES_DOC = dict({ proposition: 'Proposition commerciale', courrier_resiliation: 'Courrier de résiliation', email_relance: 'E-mail de relance',
-  compte_rendu: 'Compte rendu de rendez-vous', briefing_rdv: 'Préparation de rendez-vous', reponse_mapa: 'Réponse au MAPA' });
+  compte_rendu: 'Compte rendu de rendez-vous', briefing_rdv: 'Préparation de rendez-vous', reponse_mapa: 'Réponse au MAPA',
+  email: 'E-mail', courrier: 'Courrier', note: 'Note interne', argumentaire: 'Argumentaire', comparatif: 'Comparatif' });
 
 const transportServeur = (corps, surEvenement, signal) => window.Supa.fonction('assistant', corps, surEvenement, { signal });
 let transport = transportServeur;
@@ -72,6 +74,7 @@ const MESSAGES = dict({
   trop_long: 'Conversation trop longue : commence-en une nouvelle.',
   origine: "Le serveur refuse cette fenêtre : l'assistant ne marche que dans l'appli Co'Pro."
 });
+const estMail = t => t === 'email_relance' || t === 'email';
 const PASSAGERES = ['trop_rapide', 'surcharge', 'indisponible', 'interne'];
 const traduire = (e, signal) => {
   if (e instanceof ErreurIA) return e;
@@ -142,7 +145,8 @@ const volumesDe = v => { if (!v || typeof v !== 'object') return null; const n =
 // ---------- Actions : outils qui écrivent dans Co'Pro ----------
 // Chaque action est notée sur le poste (réglage local « ia_actions », par appel d'outil) avec de quoi l'annuler.
 // Les lignes créées ont un identifiant tiré de l'appel d'outil : une demande rejouée ne crée pas de doublon.
-const ACTIONS = new Set(['creer_tournee', 'planifier_rdv', 'creer_relance', 'noter_echange', 'ajouter_contact', 'modifier_compte']);
+const ACTIONS = new Set(['creer_tournee', 'planifier_rdv', 'creer_relance', 'noter_echange', 'ajouter_contact', 'modifier_compte',
+  'modifier_rdv', 'modifier_relance', 'enregistrer_affaire', 'creer_compte', 'classer_document']);
 const JOUR = /^\d{4}-\d{2}-\d{2}$/, HEURE = /^([01]?\d|2[0-3]):[0-5]\d$/, DATE_HEURE = /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/;
 const TYPES_ECHANGE = dict({ appel: 'Appel', email: 'E-mail', rdv: 'Rendez-vous', visite: 'Visite', salon: 'Salon', courrier: 'Courrier', note: 'Note' });
 const CHAMPS_COMPTE = ['adresse', 'code_postal', 'ville', 'telephone', 'email', 'site_web', 'horaires'];
@@ -233,7 +237,7 @@ const OUTILS = {
     if (P.has('rdv')) r.rdv = duCompte('rdv', id).sort((a, b) => temps(b.debut) - temps(a.debut)).slice(0, 15)
       .map(x => sansVide({ id: String(x.id), debut: x.debut, duree_minutes: x.duree_minutes, objet: x.objet, lieu: x.lieu, statut: x.statut, contact_id: x.contact_id, compte_rendu: coupe(x.compte_rendu) }));
     if (P.has('relances')) r.relances = duCompte('relances', id).sort((a, b) => (a.faite ? 1 : 0) - (b.faite ? 1 : 0) || temps(a.echeance) - temps(b.echeance)).slice(0, 20)
-      .map(x => sansVide({ echeance: x.echeance, motif: coupe(x.motif, 500), faite: x.faite || null }));
+      .map(x => sansVide({ id: String(x.id), echeance: x.echeance, motif: coupe(x.motif, 500), faite: x.faite || null }));
     if (P.has('opportunites')) r.opportunites = duCompte('opportunites', id).slice(0, 20).map(x => sansVide({ id: String(x.id), titre: x.titre, metier: x.metier, etape: x.etape,
       montant_ht: x.montant, marge_ht: x.marge, date_signature_prevue: x.date_signature_prevue, motif_perte: x.motif_perte }));
     if (P.has('documents')) r.documents = duCompte('documents', id).sort((a, b) => temps(b.created_at) - temps(a.created_at)).slice(0, 20)
@@ -387,10 +391,10 @@ const OUTILS = {
     const c = compte || (k ? ligne('comptes', k.compte_id) : null);
     if (e.simulation_id) { const s = ligne('simulations', e.simulation_id); if (!s || (c && String(s.compte_id) !== String(c.id))) return { erreur: 'Simulation introuvable pour ce compte.' }; }
     const opposition = !!((k && k.ne_pas_contacter) || (c && c.ne_pas_contacter));
-    if (opposition && e.type === 'email_relance') return { erreur: "Opposition à la prospection (RGPD) : pas d'e-mail de relance pour ce contact ou ce compte." };
+    if (opposition && (e.type === 'email_relance' || (e.type === 'email' && !(c && c.statut === 'client')))) return { erreur: "Opposition à la prospection (RGPD) : pas d'e-mail de relance pour ce contact ou ce compte." };
     const avertissements = [];
     if (opposition) avertissements.push('Opposition à la prospection : ne pas utiliser ce document pour démarcher.');
-    if (e.type === 'email_relance' && k && !k.email) avertissements.push("Le contact n'a pas d'adresse e-mail dans Co'Pro.");
+    if (estMail(e.type) && k && !k.email) avertissements.push("Le contact n'a pas d'adresse e-mail dans Co'Pro.");
     return sansVide({ document_id: ctx.id || null, statut: "Document affiché au commercial pour relecture, modification et export. Rien n'est envoyé.", type: e.type, titre: e.titre,
       compte: c ? c.nom : null, destinataire: k ? nomContact(k) : null, avertissements });
   },
@@ -511,6 +515,8 @@ const OUTILS = {
   }
 };
 
+// Un texte coupé au milieu d'un émoji serait refusé par l'API : on répare avant l'envoi.
+const enJson = o => JSON.stringify(o, (k, v) => (typeof v === 'string' && v.toWellFormed ? v.toWellFormed() : v));
 async function executerOutil(nom, entree, ctx = {}) {
   try {
     const f = Object.prototype.hasOwnProperty.call(OUTILS, nom) ? OUTILS[nom] : null;
@@ -521,11 +527,16 @@ async function executerOutil(nom, entree, ctx = {}) {
     if (deja && deja.resultat) return { contenu: deja.resultat, erreur: false };
     const r = await f(entree && typeof entree === 'object' ? entree : {}, ctx);
     if (r && r.erreur) return { contenu: String(r.erreur), erreur: true };
-    let t = JSON.stringify(r);
-    if (t.length > MAX_RESULTAT) t = JSON.stringify({ tronque: true, note: 'Résultat trop long : demander moins de parties ou une recherche plus précise.', debut: t.slice(0, MAX_RESULTAT / 2) });
+    // Document à montrer au modèle (PDF, photo) : le serveur remplace la référence par le fichier.
+    if (r && r.piece) { const { piece, ...reste } = r; return { contenu: [{ type: 'text', text: JSON.stringify(reste) }, { type: 'piece_jointe', chemin: piece.chemin, nom: piece.nom }], erreur: false }; }
+    let t = enJson(r);
+    if (t.length > MAX_RESULTAT) t = enJson({ tronque: true, note: 'Résultat trop long : demander moins de parties ou une recherche plus précise.', debut: t.slice(0, MAX_RESULTAT / 2) });
     if (ACTIONS.has(nom) && ctx.id && r && r.fait) await garderResultat(ctx.id, t.length <= 8000 ? t : JSON.stringify(sansVide({ action: r.action, fait: true, date: r.date, compte_id: r.compte_id, resume: r.resume, annulable: true })));
     return { contenu: t, erreur: false };
-  } catch (e) { console.error(e); return { contenu: `Erreur de l'application pendant l'outil ${nom} : ${e.message}`, erreur: true }; }
+  } catch (e) {
+    if (e && (e.attendue || e instanceof ErreurIA)) return { contenu: e.message, erreur: true };
+    console.error(e); return { contenu: `Erreur de l'application pendant l'outil ${nom} : ${e.message}`, erreur: true };
+  }
 }
 
 // ---------- Historique local ----------
@@ -561,7 +572,7 @@ async function renommer(id, titre) {
 }
 async function supprimer(id) {
   if (verrous.has(id)) throw new ErreurIA('occupe', 'Attends la fin de la réponse avant de supprimer cette conversation.');
-  const pj = (await charger(id)).flatMap(m => (m.role === 'user' ? piecesDe(m).map(p => p.chemin) : []));
+  const pj = (await charger(id)).flatMap(m => (m.role === 'user' ? piecesDe(m).flatMap(cheminsDe) : []));
   await (await ouvrirBase()).iaConversationSupprimer(id); cache.delete(id); convs = null;
   oublierPieces(pj);
 }
@@ -600,22 +611,24 @@ const peutReprendre = id => {
   const b = blocsDe(d); return d.role === 'assistant' && b.length > 0 && b[b.length - 1].type === 'server_tool_use';
 };
 const derniereQuestion = l => { for (let i = l.length - 1; i >= 0; i--) if (l[i].role === 'user' && textesDe(l[i]).length) return i; return -1; };
-// ---------- Pièces jointes (PDF, photos) ----------
-// Déposées dans le stockage privé (ia/<utilisateur>/<uuid>.<pdf|jpg>) puis citées dans le message par leur
-// chemin : la fonction « assistant » relit le fichier avec le jeton de l'utilisateur juste avant l'appel au modèle.
-const PJ_MAX = 10 * 1024 * 1024, PJ_PX = 1600, PJ_PAR_CONV = 5;
-const CHEMIN_PJ = /^ia\/[^/]+\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(pdf|jpg|png)$/;
-const piecesDe = m => blocsDe(m).filter(b => b.type === 'piece_jointe' && typeof b.chemin === 'string').map(b => ({ chemin: b.chemin, nom: String(b.nom || 'document') }));
+// ---------- Pièces jointes (tout type de fichier) ----------
+// PDF et photos : déposés tels quels dans le stockage privé (ia/<utilisateur>/<uuid>.<pdf|jpg>) et montrés au modèle.
+// Les autres (Excel, Word, PowerPoint, courriel, texte…) sont lus sur le poste (extrait.js) : le modèle reçoit leur texte
+// (<uuid>.txt) et l'original est gardé à côté (« source ») pour le rouvrir et interroger les grands tableaux en entier.
+// Le message ne garde que les chemins : la fonction « assistant » relit le fichier avec le jeton de l'utilisateur.
+const PJ_MAX = 10 * 1024 * 1024, PJ_MAX_DOC = 25 * 1024 * 1024, PJ_PX = 1600, PJ_PAR_CONV = 20;
+const UUID_PJ = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const CHEMIN_PJ = new RegExp(`^ia/[^/]+/${UUID_PJ}\\.(pdf|jpg|png|txt)$`), CHEMIN_SOURCE = new RegExp(`^ia/[^/]+/${UUID_PJ}\\.[a-z0-9]{1,7}$`);
+const pieceDe = b => ({ chemin: b.chemin, nom: String(b.nom || 'document'), ...(typeof b.source === 'string' ? { source: b.source } : {}) });
+const estPiece = b => b && b.type === 'piece_jointe' && typeof b.chemin === 'string';
+const piecesDe = m => blocsDe(m).filter(estPiece).map(pieceDe);
+const cheminsDe = p => [p.chemin, p.source].filter(Boolean);
 const estPdf = o => o.length >= 4 && o[0] === 0x25 && o[1] === 0x50 && o[2] === 0x44 && o[3] === 0x46; // %PDF
-// PDF gardé tel quel ; photo (y compris HEIC si l'appareil sait la lire) réduite à 1 600 px et réencodée en JPEG.
-async function preparerPiece(f) {
-  const nom = String((f && f.name) || 'document').slice(0, 120);
-  if (!f || typeof f.arrayBuffer !== 'function') throw new ErreurIA('piece', 'Fichier illisible.');
-  if (estPdf(new Uint8Array(await f.slice(0, 4).arrayBuffer()))) {
-    if (f.size > PJ_MAX) throw new ErreurIA('piece', `${nom} : PDF trop lourd (10 Mo au plus).`);
-    return { nom, ext: 'pdf', type: 'application/pdf', octets: new Uint8Array(await f.arrayBuffer()) };
-  }
-  if (!/^image\//.test(f.type || '') && !/\.(jpe?g|png|heic|heif|webp|gif|bmp)$/i.test(nom)) throw new ErreurIA('piece', `${nom} : seuls les PDF et les photos sont acceptés.`);
+const extraits = new Map(); // chemin du texte -> contenu lu (extrait.js), refait depuis l'original si besoin
+const garderExtrait = (ch, x) => { extraits.delete(ch); extraits.set(ch, x); while (extraits.size > 12) extraits.delete(extraits.keys().next().value); return x; };
+const IMAGE = /\.(jpe?g|png|heic|heif|webp|gif|bmp|avif|svg|tiff?)$/i;
+// Photo (y compris HEIC si l'appareil sait la lire) réduite à 1 600 px et réencodée en JPEG.
+async function preparerImage(f, nom) {
   let img; try { img = await createImageBitmap(f); } catch (e) { throw new ErreurIA('piece', `${nom} : image illisible sur cet appareil (essaie en JPEG ou PNG).`); }
   const k = Math.min(1, PJ_PX / Math.max(img.width, img.height)), w = Math.max(1, Math.round(img.width * k)), h = Math.max(1, Math.round(img.height * k));
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
@@ -624,6 +637,21 @@ async function preparerPiece(f) {
   if (!b) throw new ErreurIA('piece', `${nom} : conversion de l'image impossible.`);
   return { nom, ext: 'jpg', type: 'image/jpeg', octets: new Uint8Array(await b.arrayBuffer()) };
 }
+async function preparerPiece(f) {
+  const nom = String((f && f.name) || 'document').slice(0, 120);
+  if (!f || typeof f.arrayBuffer !== 'function') throw new ErreurIA('piece', 'Fichier illisible.');
+  if (!f.size) throw new ErreurIA('piece', `${nom} : fichier vide.`);
+  if (estPdf(new Uint8Array(await f.slice(0, 4).arrayBuffer()))) {
+    if (f.size > PJ_MAX) throw new ErreurIA('piece', `${nom} : PDF trop lourd (10 Mo au plus).`);
+    return { nom, ext: 'pdf', type: 'application/pdf', octets: new Uint8Array(await f.arrayBuffer()) };
+  }
+  if (/^image\//.test(f.type || '') || IMAGE.test(nom)) return preparerImage(f, nom);
+  if (f.size > PJ_MAX_DOC) throw new ErreurIA('piece', `${nom} : fichier trop lourd (25 Mo au plus).`);
+  const octets = new Uint8Array(await f.arrayBuffer());
+  let x; try { x = await window.Extrait.lire(octets, nom); } catch (e) { throw new ErreurIA('piece', e.attendue ? e.message : `${nom} : lecture impossible.`); }
+  const ext = ((/\.([a-z0-9]{1,7})$/i.exec(nom) || [])[1] || 'txt').toLowerCase(), mime = window.Dce && window.Dce.MIME[ext];
+  return { nom, ext: 'txt', type: 'text/plain', octets: new TextEncoder().encode(window.Extrait.pourIA(x)), extrait: x, original: { ext, type: mime || 'text/plain', octets } };
+}
 async function joindre(fichier) {
   const uid = utilisateur(); if (!uid) throw new ErreurIA('demo', "L'assistant répond seulement avec les vraies données.");
   const p = await preparerPiece(fichier);
@@ -631,19 +659,48 @@ async function joindre(fichier) {
   const chemin = `ia/${uid}/${O.uuid()}.${p.ext}`;
   try { await window.Supa.deposer(chemin, p.octets, p.type); }
   catch (e) { throw new ErreurIA('piece', e && e.code === 'reseau' ? `${p.nom} : envoi impossible, vérifie la connexion.` : `${p.nom} : envoi refusé (${(e && e.message) || 'erreur'}).`); }
-  return { type: 'piece_jointe', chemin, nom: p.nom };
+  const b = { type: 'piece_jointe', chemin, nom: p.nom };
+  if (p.extrait) {
+    garderExtrait(chemin, p.extrait);
+    // L'original sert à rouvrir le fichier plus tard : son échec n'empêche pas de poser la question.
+    const source = `ia/${uid}/${O.uuid()}.${p.original.ext}`;
+    try { await window.Supa.deposer(source, p.original.octets, p.original.type); b.source = source; } catch (e) { console.warn('Original non gardé', p.nom, e); }
+  }
+  return b;
+}
+// Archive zip ou courriel -> un fichier par document ; tout autre fichier revient seul.
+async function ouvrirFichier(f) {
+  try { return await window.Extrait.developper(f); } catch (e) { throw new ErreurIA('piece', e.attendue ? (e.message.includes(f.name) ? e.message : `${f.name} : ${e.message}`) : `${f.name} : archive illisible.`); }
 }
 // Sans attendre ni bloquer : un fichier resté sur le serveur ne gêne personne (dossier privé).
 const oublierPieces = chemins => {
-  const uid = utilisateur(), l = [...new Set(chemins)].filter(c => uid && c.startsWith(`ia/${uid}/`));
+  const uid = utilisateur(), l = [...new Set(chemins)].filter(c => uid && c && c.startsWith(`ia/${uid}/`));
+  l.forEach(c => extraits.delete(c));
   if (l.length && window.Supa && window.Supa.supprimerFichiers) window.Supa.supprimerFichiers(l).catch(e => console.warn('Pièces jointes gardées sur le serveur', e));
 };
-const lienPiece = chemin => window.Supa.lienSigne(chemin, 300);
-const nbPieces = id => messages(id).reduce((n, m) => n + (m.role === 'user' ? piecesDe(m).length : 0), 0);
-const messageUtilisateur = c => {
+// Documents d'une conversation : joints par l'utilisateur, ou ouverts par un outil (lire_document).
+const piecesOutils = m => blocsDe(m).filter(b => b.type === 'tool_result' && Array.isArray(b.content)).flatMap(b => b.content.filter(estPiece).map(pieceDe));
+const nbPieces = id => messages(id).reduce((n, m) => n + (m.role === 'user' ? piecesDe(m).length + piecesOutils(m).length : 0), 0);
+const toutesPieces = id => messages(id).flatMap(m => (m.role === 'user' ? piecesDe(m) : []));
+function pieceNommee(convId, nom) {
+  const l = toutesPieces(convId), n = window.Extrait.normal(nom);
+  if (!l.length) throw new ErreurIA('piece', 'Aucun fichier joint dans cette conversation.');
+  const p = l.filter(x => x.nom === nom).pop() || l.filter(x => window.Extrait.normal(x.nom) === n).pop() || (n && l.filter(x => window.Extrait.normal(x.nom).includes(n)).pop());
+  if (!p) throw new ErreurIA('piece', `Pièce jointe « ${nom} » introuvable. Pièces jointes : ${l.map(x => x.nom).join(', ')}.`);
+  return p;
+}
+async function extraitPiece(convId, nom) {
+  const p = pieceNommee(convId, nom);
+  if (!/\.txt$/.test(p.chemin)) throw new ErreurIA('piece', `« ${p.nom} » est un PDF ou une image : son contenu est déjà dans la conversation.`);
+  if (extraits.has(p.chemin)) return garderExtrait(p.chemin, extraits.get(p.chemin));
+  return garderExtrait(p.chemin, await window.Extrait.lire(await window.Lecteur.duServeur(p.source || p.chemin), p.source ? p.nom : 'document.txt'));
+}
+// Deux fichiers du même nom dans une conversation : le second est renommé (« parc (2).xls »), pour ne pas les confondre.
+const nomUnique = (nom, pris) => { let n = nom, k = 2; while (pris.has(n.toLowerCase())) { n = /\.[^.]+$/.test(nom) ? nom.replace(/(\.[^.]+)$/, ` (${k})$1`) : `${nom} (${k})`; k++; } pris.add(n.toLowerCase()); return n; };
+const messageUtilisateur = (c, pris = new Set()) => {
   if (typeof c === 'string') { const t = c.trim().slice(0, 20000); return t ? { role: 'user', content: t } : null; }
   if (Array.isArray(c)) {
-    const pj = c.filter(x => x && x.type === 'piece_jointe' && CHEMIN_PJ.test(String(x.chemin))).map(x => ({ type: 'piece_jointe', chemin: x.chemin, nom: String(x.nom || 'document').slice(0, 120) }));
+    const pj = c.filter(x => x && x.type === 'piece_jointe' && CHEMIN_PJ.test(String(x.chemin))).map(x => ({ type: 'piece_jointe', chemin: x.chemin, nom: nomUnique(String(x.nom || 'document').slice(0, 110), pris), ...(CHEMIN_SOURCE.test(String(x.source || '')) ? { source: x.source } : {}) }));
     let b = c.filter(x => x && x.type === 'text' && typeof x.text === 'string' && x.text.trim()).map(x => ({ type: 'text', text: x.text.slice(0, 20000) }));
     if (pj.length && !b.length) b = [{ type: 'text', text: pj.length > 1 ? 'Voici les documents joints.' : 'Voici le document joint.' }];
     return b.length ? { role: 'user', content: [...pj, ...b] } : null;
@@ -666,12 +723,12 @@ async function tour(id, contenu, { surEvenement, signal } = {}) {
     const msgs = await charger(id);
     let debut = null;
     if (contenu !== null) {
-      const m = messageUtilisateur(contenu); if (!m) return { arret: 'erreur', code: 'vide', message: 'Message vide.' };
+      const m = messageUtilisateur(contenu, new Set(toutesPieces(id).map(p => p.nom.toLowerCase()))); if (!m) return { arret: 'erreur', code: 'vide', message: 'Message vide.' };
       debut = msgs.length; await ajouter(conv, [m], uid); evt('historique', { conversation: id });
     } else if (!peutReprendre(id)) return { arret: 'erreur', code: 'rien', message: 'Rien à reprendre : pose une nouvelle question.' };
     let suites = 0, outils = 0;
     for (;;) {
-      const corps = { mode: 'assistant', messages: msgs, actions: true };
+      const corps = { mode: 'assistant', messages: msgs, actions: true, version: VERSION };
       if (msgs.length > MAX_MESSAGES || JSON.stringify(corps).length > MAX_CORPS) return { arret: 'erreur', code: 'trop_long', message: MESSAGES.trop_long, reprise: null };
       let fin;
       try { fin = await appeler(corps, evt, signal); } catch (e) {
@@ -922,6 +979,8 @@ const detailOutil = (nom, e) => {
     case 'annuaire_mairie': return s(e.code_insee);
     case 'population_commune': return s(e.nom) || s(e.code_postal) || s(e.code_insee);
     case 'web_search': return e.query ? `« ${s(e.query)} »` : '';
+    case 'web_fetch': return e.url ? hote(s(e.url)) : '';
+    default: { const f = C.iaOutils && C.iaOutils.details && C.iaOutils.details[nom]; if (f) { try { return String(f(e) || '').slice(0, 160); } catch (x) { return ''; } } }
   }
   return '';
 };
@@ -931,6 +990,12 @@ const docDe = b => {
   if (!TYPES_DOC[e.type] || !sections.length) return null;
   const id = v => (typeof v === 'string' ? v : null);
   return { id: String(b.id), type: e.type, titre: ch(e.titre, 200) || TYPES_DOC[e.type], compte_id: id(e.compte_id), contact_id: id(e.contact_id), simulation_id: id(e.simulation_id), sections };
+};
+// Classeur préparé (creer_tableur) : { id, titre, feuilles: [{ nom, lignes }] } ; le contenu est recalculé à l'enregistrement.
+const jsonResultat = contenu => { try { return JSON.parse(typeof contenu === 'string' ? contenu : (Array.isArray(contenu) ? contenu : []).map(x => (x && typeof x.text === 'string' ? x.text : '')).join('')); } catch (e) { return null; } };
+const tableurDe = (b, contenu) => {
+  const r = jsonResultat(contenu), e = b.input && typeof b.input === 'object' ? b.input : {}; if (!r || !Array.isArray(r.feuilles)) return null;
+  return { id: String(b.id), titre: String(e.titre || 'Tableau').slice(0, 200), feuilles: r.feuilles.slice(0, 20).map(f => ({ nom: String((f && f.nom) || 'Feuille').slice(0, 60), lignes: Number(f && f.lignes) || 0 })) };
 };
 // Action faite (résultat d'un outil d'action) -> carte de la conversation : { id, nom, genre, resume, date, compte_id, avertissements }.
 const actionDe = (b, contenu) => {
@@ -961,6 +1026,7 @@ function tours(msgs) {
         const etat = res.has(b.id) ? (res.get(b.id) ? 'erreur' : 'ok') : 'attente';
         ia.etapes.push({ nom: b.name, detail: detailOutil(b.name, b.input), etat });
         if (b.name === 'creer_document' && etat === 'ok') { const d = docDe(b); if (d) { ia.parts.push({ type: 'document', doc: d }); texte = null; } }
+        if (b.name === 'creer_tableur' && etat === 'ok') { const d = tableurDe(b, contenus.get(b.id)); if (d) { ia.parts.push({ type: 'tableur', tableur: d }); texte = null; } }
         if (ACTIONS.has(b.name) && etat === 'ok') { const a = actionDe(b, contenus.get(b.id)); if (a) { ia.parts.push({ type: 'action', action: a }); texte = null; } }
       } else if (b.type === 'server_tool_use') ia.etapes.push({ nom: b.name || 'web_search', detail: detailOutil(b.name || 'web_search', b.input), etat: 'ok' });
       else if (/_tool_result$/.test(b.type || '') && b.type !== 'tool_result') {
@@ -994,20 +1060,20 @@ function documentDe(convId, docId) {
   const opposition = !!((k && k.ne_pas_contacter) || (c && c.ne_pas_contacter));
   if (opposition) r.avertissements.push('Opposition à la prospection : ne pas utiliser ce document pour démarcher.');
   if (r.type === 'proposition' || r.type === 'reponse_mapa') r.avertissements.push('Montants à vérifier dans le simulateur avant envoi.');
-  r.mailto = r.type === 'email_relance' && k && !opposition && /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(k.email || '')
+  r.mailto = estMail(r.type) && k && !opposition && /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(k.email || '')
     ? `mailto:${encodeURIComponent(k.email).replace(/%40/g, '@')}?subject=${encodeURIComponent(r.titre)}&body=${encodeURIComponent(corpsMail(r))}` : null;
   return r;
 }
 const modifierDocument = (docId, m) => { modifs.set(docId, { titre: propreTitre(m.titre).slice(0, 200), sections: (Array.isArray(m.sections) ? m.sections : []).map(s => ({ titre: String(s.titre || '').slice(0, 200), contenu: String(s.contenu || '').slice(0, 20000) })) }); };
 function rendreDocument(d) {
   // Le courrier de résiliation part de la collectivité vers son prestataire : en-tête neutre, sans notre logo.
-  const client = d.type === 'courrier_resiliation' ? 'neutre' : ['proposition', 'reponse_mapa', 'email_relance'].includes(d.type), lettre = d.type === 'courrier_resiliation' || d.type === 'email_relance';
+  const client = d.type === 'courrier_resiliation' ? 'neutre' : ['proposition', 'reponse_mapa', 'email_relance', 'email', 'courrier', 'comparatif'].includes(d.type), lettre = ['courrier_resiliation', 'courrier'].includes(d.type) || estMail(d.type);
   const jour = new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
   const tete = C.entete ? C.entete(esc(d.libelle), esc(jour), client) : `<div class="ph"><b>${esc(d.libelle)}</b><span>${esc(jour)}</span></div>`;
   const k = d.contact, dest = destinataire(d);
-  const haut = d.type === 'email_relance' ? `<p class="pm">À : ${k && d.mailto ? esc(k.email) : 'adresse à compléter'}<br>Objet : <b>${esc(d.titre)}</b></p>`
+  const haut = estMail(d.type) ? `<p class="pm">À : ${k && d.mailto ? esc(k.email) : 'adresse à compléter'}<br>Objet : <b>${esc(d.titre)}</b></p>`
     : dest.length ? `<p class="pm">${dest.map((x, i) => (i ? esc(x) : `<b>${esc(x)}</b>`)).join('<br>')}</p>` : '';
-  return `<div class="paper iadoc">${tete}${d.type === 'email_relance' ? '' : `<h3 class="rt">${esc(d.titre)}</h3>`}${haut}`
+  return `<div class="paper iadoc">${tete}${estMail(d.type) ? '' : `<h3 class="rt">${esc(d.titre)}</h3>`}${haut}`
     + d.sections.map(s => `${s.titre ? (lettre ? `<p class="iads"><b>${esc(s.titre)}</b></p>` : `<div class="pb">${esc(s.titre)}</div>`) : ''}<div class="iamd">${markdown(s.contenu)}</div>`).join('')
     + (d.type === 'proposition' ? '<p class="rpied">Prix HT. Montants issus du chiffrage de Co\'Pro, à vérifier dans le simulateur avant envoi.</p>' : '') + '</div>';
 }
@@ -1088,15 +1154,27 @@ async function exporter(d, format) {
   if (format === 'docx') return window.Natif.enregistrerFichier(`${nom}.docx`, docx(d), [{ nom: 'Document Word', extensions: ['docx'] }]);
   throw new ErreurIA('format', 'Format inconnu.');
 }
+// Classeur préparé par l'assistant : refait à partir de la demande (données du moment), puis enregistré sur l'ordinateur.
+const appelDe = (convId, appel) => { for (const m of messages(convId)) if (m.role === 'assistant') { const b = blocsDe(m).find(x => x.type === 'tool_use' && x.id === appel); if (b) return b; } return null; };
+async function classeur(convId, appel) {
+  const b = appelDe(convId, appel); if (!b || b.name !== 'creer_tableur') throw new ErreurIA('introuvable', 'Tableau introuvable.');
+  return { titre: String(b.input.titre || 'Tableau'), feuilles: await C.iaOutils.feuilles(b.input, convId) };
+}
+async function exporterTableur(convId, appel) {
+  const c = await classeur(convId, appel);
+  return window.Natif.enregistrerFichier(`${nomFichier(c.titre)}.xlsx`, window.Xlsx.ecrire(c.feuilles.map(f => [f.nom, [f.colonnes, ...f.lignes]]), { tableau: true }), [{ nom: 'Classeur Excel', extensions: ['xlsx'] }]);
+}
 
 C.ia = {
   actif: () => !!utilisateur(),
   analyser, enCours: id => analyses.has(String(id)), rendreAnalyse,
   conversations, creer, renommer, supprimer, charger, messages, envoyer, reprendre, peutReprendre: id => peutReprendre(id),
-  joindre, oublierPieces, lienPiece, nbPieces, PJ_PAR_CONV,
+  joindre, ouvrirFichier, oublierPieces, nbPieces, PJ_PAR_CONV, classeur, exporterTableur,
   tours, markdown, sources: sourcesHTML, annulerAction, etatAction,
   documents, document: documentDe, modifierDocument, rendreDocument, texteDocument, exporter,
   consommation: () => (conso ? { ...conso } : null),
+  // Outils ajoutés par ia-outils.js : table des outils et fonctions communes.
+  _interne: { OUTILS, erreur: m => new ErreurIA('outil', m), L, ligne, duCompte, temps, coupe, nb, r2, sansVide, normNom, nomContact, frDate, frJour, frDateHeure, idAction, noterAction, situerCompte, extraitPiece, pieceNommee, nbPieces, utilisateur, MOTS_VIDES, PUBLICS, METIERS, JOUR, DATE_HEURE, HEURE, PJ_MAX, PJ_PAR_CONV },
   // Pour les tests (tests-assistant.js) : faux serveur, base locale, outils, rendu Word.
   _tests: { transport(f) { transport = f || transportServeur; }, geo(f) { geoTest = f || null; }, base(b) { baseTest = b || null; oublier(); }, outil: executerOutil, docx, blocsMd, mdDocument }
 };

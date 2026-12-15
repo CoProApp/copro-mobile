@@ -135,11 +135,11 @@ if (C.shell) { const shell0 = C.shell; C.shell = (...a) => { const r = shell0(..
 const travail = {}; // id du marché -> 'dce' | 'import' | 'analyse' | 'redaction'
 const occupe = (id, quoi) => { if (quoi) travail[id] = quoi; else delete travail[id]; C.rafraichir(); };
 M.travail = id => travail[id] || null;
-const FILTRES = [{ nom: 'Pièces du DCE', extensions: ['zip', 'pdf', 'docx', 'doc', 'odt', 'xlsx', 'xls', 'ods', 'txt', 'csv'] }];
+const FILTRES = [{ nom: 'Pièces du DCE', extensions: ['zip', 'pdf', 'docx', 'docm', 'doc', 'odt', 'rtf', 'xlsx', 'xlsm', 'xlsb', 'xls', 'ods', 'csv', 'pptx', 'ppt', 'odp', 'txt', 'html', 'htm', 'msg', 'eml', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'heic', 'svg', 'xml', 'dwg', 'dxf'] }];
 M.importer = async (id, fichiers) => {
   const D2 = Dc(); let tous = [];
   for (const f of fichiers) tous = tous.concat(await D2.fichiersDe(f.nom, f.octets));
-  if (!tous.length) throw Object.assign(new Error('Aucune pièce lisible dans ces fichiers (PDF, Word, Excel, OpenDocument ou zip).'), { attendue: true });
+  if (!tous.length) throw Object.assign(new Error('Aucune pièce lisible dans ces fichiers (PDF, Word, Excel, PowerPoint, OpenDocument, courriel, image ou zip).'), { attendue: true });
   return D2.deposer(id, tous, 'import');
 };
 // Serveur : téléchargement depuis le lien du DCE (avis, ou lien donné). Démonstration : pièces d'exemple.
@@ -222,37 +222,15 @@ M.document = id => {
   return window.MarchesDoc.document({ marche: m, analyse: M.analyse(id), reponse: c, references: choisies, societe: M.societe(), logos: logos() });
 };
 
-// ---------- Lecteur de pièce ----------
-let urlLecteur = null;
-const libere = () => { if (urlLecteur) { URL.revokeObjectURL(urlLecteur); urlLecteur = null; } };
-window.addEventListener('hashchange', libere);
+// ---------- Lecture d'une pièce (fenêtre commune : lecteur.js) ----------
 M.lire = async pieceId => {
   const p = St().ligne('marches_pieces', pieceId); if (!p) return;
   const T = Dc().TYPES[p.type] || Dc().TYPES.autre;
-  libere();
-  C.modal(`<h2 class="ao-lect-t">${esc(p.nom_fichier)}</h2><p class="sub">${esc(T[1])}${p.taille_octets ? `, ${esc(Dc().taille(p.taille_octets))}` : ''}</p>
-    <div class="ao-lect" id="aolect"><p class="empty">Ouverture de la pièce…</p></div>
-    <div class="acts"><button class="btn" data-aodl="${esc(p.id)}">${C.icon('import')}Enregistrer sur ce poste</button><button class="btn" data-close>Fermer</button></div>`, true);
-  const box = () => document.getElementById('aolect');
-  try {
-    const o = await Dc().lire(p), fmt = Dc().format(o, p.nom_fichier);
-    if (!box()) return;
-    if (fmt === 'pdf') {
-      urlLecteur = URL.createObjectURL(new Blob([o], { type: 'application/pdf' }));
-      box().innerHTML = `<iframe class="ao-pdf" src="${urlLecteur}" title="${esc(p.nom_fichier)}"></iframe><p class="foot-note">${C.icon('info')}Le PDF ne s'affiche pas ? <a href="${urlLecteur}" target="_blank" rel="noopener">Ouvrir à part</a> ou enregistre-le.</p>`;
-    } else if (fmt === 'docx' || fmt === 'odt' || fmt === 'texte') {
-      box().innerHTML = `<div class="ao-doc-lu">${await Dc().enHtml(o, fmt)}</div>`;
-    } else if (fmt === 'image') {
-      urlLecteur = URL.createObjectURL(new Blob([o], { type: p.type_mime || 'image/png' }));
-      box().innerHTML = `<img class="ao-img" src="${urlLecteur}" alt="${esc(p.nom_fichier)}">`;
-    } else {
-      box().innerHTML = `<div class="alerte info">${C.icon('info')}<div>Aperçu impossible ici pour ce format${fmt ? ` (${esc(fmt)})` : ''} : enregistre la pièce pour l'ouvrir avec ton logiciel habituel.</div></div>`;
-    }
-  } catch (e) { if (box()) box().innerHTML = `<div class="alerte bad">${C.icon('alerte')}<div>${esc(message(e))}</div></div>`; }
+  await window.Lecteur.ouvrir({ nom: p.nom_fichier, sous: `${T[1]}${p.taille_octets ? `, ${Dc().taille(p.taille_octets)}` : ''}`, lire: () => Dc().lire(p) });
 };
 const enregistrerPiece = async pieceId => {
   const p = St().ligne('marches_pieces', pieceId); if (!p) return;
-  const o = await Dc().lire(p), ext = ((/\.([a-z0-9]{2,4})$/i.exec(p.nom_fichier) || [])[1] || 'pdf').toLowerCase();
+  const o = await Dc().lire(p), ext = ((/\.([a-z0-9]{2,7})$/i.exec(p.nom_fichier) || [])[1] || 'pdf').toLowerCase();
   const ch = await window.Natif.enregistrerFichier(p.nom_fichier, o, [{ nom: 'Document', extensions: [ext] }]);
   if (ch) C.toast('Pièce enregistrée');
 };
@@ -355,7 +333,7 @@ const ongletPieces = m => {
       ${!S.aoManuel.page ? '' : fenetre() ? `<p>La plateforme s'ouvre dans une fenêtre Co'Pro : télécharge le dossier, il se range ici tout seul.</p><p><button class="btn sm pri" id="aofenetre">${C.icon('globe')}Ouvrir la plateforme</button></p>`
         : `<p><a href="${esc(S.aoManuel.page)}" target="_blank" rel="noopener">${C.icon('globe')}Ouvrir la page de la plateforme</a>, télécharge le DCE (souvent un zip) puis importe-le ici.</p>`}
       <form id="aourl_f" class="ao-url"><input type="url" id="aourl" maxlength="500" placeholder="Lien direct du DCE (https://…), si tu l'as" aria-label="Lien direct du DCE"><button class="btn sm" type="submit">Essayer ce lien</button></form></div></div>` : ''}
-    <div class="ao-depot" id="aodepot" tabindex="0" role="button" aria-label="Déposer ou choisir les pièces du DCE">${C.icon('upload')}<span><b>Dépose ici le zip du DCE ou ses pièces</b><small>PDF, Word, Excel, OpenDocument ; le zip est ouvert et chaque pièce reconnue (RC, CCTP, CCAP…)</small></span></div>
+    <div class="ao-depot" id="aodepot" tabindex="0" role="button" aria-label="Déposer ou choisir les pièces du DCE">${C.icon('upload')}<span><b>Dépose ici le zip du DCE ou ses pièces</b><small>PDF, Word, Excel, PowerPoint, courriels, images ; le zip est ouvert et chaque pièce reconnue (RC, CCTP, CCAP…)</small></span></div>
     ${ps.length ? `<div class="ao-pieces">${ps.map(p => { const T = Dc().TYPES[p.type] || Dc().TYPES.autre;
       return `<div class="ao-piece"><span class="ao-sigle t-${esc(p.type)}">${esc(T[0])}</span><div class="t"><button class="lienb" data-lire="${esc(p.id)}"><b>${esc(p.nom_fichier)}</b></button><small>${esc(T[1])}${p.taille_octets ? ` · ${esc(Dc().taille(p.taille_octets))}` : ''}${p.source === 'plateforme' ? ' · récupérée sur la plateforme' : ''}</small></div>
         <span class="ao-acts"><button class="btn sm" data-lire="${esc(p.id)}">${C.icon('eye')}Lire</button><button class="btn sm ghost ico" data-aodl="${esc(p.id)}" title="Enregistrer sur ce poste" aria-label="Enregistrer ${esc(p.nom_fichier)}">${C.icon('import')}</button>${peut(p) ? `<button class="btn sm ghost ico" data-aopret="${esc(p.id)}" title="Retirer la pièce" aria-label="Retirer ${esc(p.nom_fichier)}">${C.icon('trash')}</button>` : ''}</span></div>`; }).join('')}</div>`

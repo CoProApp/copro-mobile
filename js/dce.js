@@ -1,10 +1,10 @@
-// Pièces du dossier de consultation (DCE) : reconnaissance, archives zip, lecture des documents Word et
-// OpenDocument, dépôt dans le seau privé « documents » (dossier marches/<id du marché>/) et relecture.
-// Aucune dépendance : zip lu par son répertoire central et DecompressionStream('deflate-raw'), XML par DOMParser.
+// Pièces du dossier de consultation (DCE) : reconnaissance, archives zip, dépôt dans le seau privé « documents »
+// (dossier marches/<id du marché>/) et relecture. La lecture à l'écran est dans lecteur.js.
+// Aucune dépendance : zip lu par son répertoire central et DecompressionStream('deflate-raw').
 // Dce.TYPES : code -> [sigle, libellé] ; Dce.typeDePiece('CCTP_lot1.pdf') -> 'cctp' (même règle que la fonction serveur)
-// Dce.format(octets, nom) -> 'pdf' | 'docx' | 'odt' | 'xlsx' | 'ods' | 'doc' | 'xls' | 'zip' | 'image' | 'texte' | null
+// Dce.format(octets, nom) -> 'pdf', 'image', 'docx', 'xlsx', 'xlsb', 'pptx', 'odt', 'ods', 'odp', 'doc', 'xls', 'ppt', 'msg', 'eml',
+//   'rtf', 'html', 'texte', 'dwg', 'zip', 'chiffre' (protégé par un mot de passe) ou null
 // Dce.fichiersDe(nom, octets) -> Promise<[{ nom, ext, mime, octets }]> (un zip est ouvert, deux niveaux au plus)
-// Dce.enHtml(octets, format) -> Promise<string> (Word ou OpenDocument en HTML sûr : titres, listes, tableaux)
 // Dce.deposer(marcheId, fichiers) -> Promise<[ligne de marches_pieces]> ; Dce.lire(piece) -> Promise<Uint8Array>
 // Dce.pdfSimple(titre, paragraphes) -> octets d'un PDF texte (pièces d'exemple de la démonstration)
 {
@@ -15,13 +15,18 @@ const TYPES = {
   avis: ['Avis', "Avis d'appel public"], annexe: ['Annexe', 'Annexe'], autre: ['Pièce', 'Autre pièce']
 };
 const ORDRE = ['rc', 'cctp', 'ccap', 'ae', 'bpu', 'dpgf', 'dqe', 'avis', 'annexe', 'autre'];
-const MIME = { pdf: 'application/pdf', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', doc: 'application/msword',
-  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', xls: 'application/vnd.ms-excel', odt: 'application/vnd.oasis.opendocument.text',
-  ods: 'application/vnd.oasis.opendocument.spreadsheet', txt: 'text/plain', csv: 'text/csv', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png' };
+const OOXML = 'application/vnd.openxmlformats-officedocument.', ODF = 'application/vnd.oasis.opendocument.';
+const [WORD, EXCEL, DIAPOS] = ['wordprocessingml.document', 'spreadsheetml.sheet', 'presentationml.presentation'].map(x => OOXML + x);
+// Types acceptés par le seau « documents » ; une extension absente d'ici est rangée en text/plain.
+const MIME = { pdf: 'application/pdf', docx: WORD, docm: WORD, dotx: WORD, dotm: WORD, doc: 'application/msword', dot: 'application/msword', rtf: 'application/rtf',
+  xlsx: EXCEL, xlsm: EXCEL, xltx: EXCEL, xltm: EXCEL, xls: 'application/vnd.ms-excel', xlt: 'application/vnd.ms-excel', xlsb: 'application/vnd.ms-excel',
+  pptx: DIAPOS, pptm: DIAPOS, ppsx: DIAPOS, potx: DIAPOS, ppt: 'application/vnd.ms-powerpoint', pps: 'application/vnd.ms-powerpoint',
+  odt: ODF + 'text', ott: ODF + 'text', ods: ODF + 'spreadsheet', ots: ODF + 'spreadsheet', odp: ODF + 'presentation', msg: 'application/vnd.ms-outlook', eml: 'message/rfc822', dwg: 'image/vnd.dwg',
+  txt: 'text/plain', csv: 'text/csv', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', tif: 'image/tiff', heic: 'image/heic' };
 const FICHIER_MAX = 25 * 1024 * 1024, TOTAL_MAX = 120 * 1024 * 1024, FICHIERS_MAX = 60;
 const erreur = m => Object.assign(new Error(m), { attendue: true });
 const sansAccents = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
-const extension = nom => ((/\.([a-z0-9]{2,4})$/i.exec(nom || '') || [])[1] || '').toLowerCase();
+const extension = nom => ((/\.([a-z0-9]{2,7})$/i.exec(nom || '') || [])[1] || '').toLowerCase();
 
 const typeDePiece = nom => {
   const n = ' ' + sansAccents(nom).replace(/\.[a-z0-9]{2,4}$/, '').replace(/[_\-.()[\]]+/g, ' ') + ' ';
@@ -78,25 +83,34 @@ async function dezipper(b, garder = () => true) {
 }
 
 // ---------- Formats ----------
-const bureautique = noms => (noms.has('word/document.xml') ? 'docx' : noms.has('xl/workbook.xml') ? 'xlsx' : null);
+// Extensions acceptées pour chaque format (la première remplace une extension qui ne correspond pas au contenu).
+const EXT = { pdf: ['pdf'], docx: ['docx', 'docm', 'dotx', 'dotm'], xlsx: ['xlsx', 'xlsm', 'xltx', 'xltm'], xlsb: ['xlsb'], pptx: ['pptx', 'pptm', 'ppsx', 'potx'], odt: ['odt', 'ott'], ods: ['ods', 'ots'], odp: ['odp'],
+  doc: ['doc', 'dot'], xls: ['xls', 'xlt'], ppt: ['ppt', 'pps'], msg: ['msg'], eml: ['eml'], rtf: ['rtf', 'doc'], html: ['html', 'htm'], dwg: ['dwg'], texte: ['txt', 'csv', 'tsv', 'xml', 'json', 'md', 'log', 'dxf', 'ics', 'geojson', 'gpx', 'kml'] };
+const bureautique = noms => { for (const n of noms) if (/^word\/document\d*\.xml$/i.test(n)) return 'docx'; return noms.has('xl/workbook.xml') ? 'xlsx' : noms.has('xl/workbook.bin') ? 'xlsb' : noms.has('ppt/presentation.xml') ? 'pptx' : null; };
+const debute = (o, s, d = 0) => { for (let i = 0; i < s.length; i++) if (o[d + i] !== s.charCodeAt(i)) return false; return true; };
+const typeImage = (o, ext) => (debute(o, '\xff\xd8\xff') ? 'jpg' : debute(o, '\x89PNG') ? 'png' : debute(o, 'GIF8') ? 'gif' : debute(o, 'RIFF') && debute(o, 'WEBP', 8) ? 'webp' : debute(o, 'II*\0') || debute(o, 'MM\0*') ? 'tif'
+  : debute(o, 'ftyphei', 4) || debute(o, 'ftypmif1', 4) ? 'heic' : debute(o, 'BM') && ext === 'bmp' ? 'bmp' : ext === 'svg' && !o.subarray(0, 512).includes(0) ? 'svg' : null);
 function format(o, nom = '') {
   if (!o || !o.length) return null;
-  if (o[0] === 0x25 && o[1] === 0x50 && o[2] === 0x44 && o[3] === 0x46) return 'pdf';
-  if (o[0] === 0xff && o[1] === 0xd8 && o[2] === 0xff) return 'image';
-  if (o[0] === 0x89 && o[1] === 0x50 && o[2] === 0x4e && o[3] === 0x47) return 'image';
   const ext = extension(nom);
+  if (debute(o, '%PDF')) return 'pdf';
+  if (typeImage(o, ext)) return 'image';
+  if (debute(o, '{\\rtf')) return 'rtf';
+  if (debute(o, 'AC10')) return 'dwg';
   if (estZip(o)) {
     let noms;
     try { noms = new Set(repertoire(o).map(e => e.nom)); } catch (e) { return null; }
     const b = bureautique(noms); if (b) return b;
-    if (noms.has('content.xml') && noms.has('mimetype')) return ext === 'ods' ? 'ods' : 'odt';
+    if (noms.has('content.xml') && noms.has('mimetype')) { // le type est écrit en clair au début de l'archive
+      const m = /opendocument\.(text|spreadsheet|presentation)/.exec(String.fromCharCode(...o.subarray(30, 130)));
+      return m ? { text: 'odt', spreadsheet: 'ods', presentation: 'odp' }[m[1]] : /^od[sp]$/.test(ext) ? ext : 'odt';
+    }
     return 'zip';
   }
-  if (o[0] === 0xd0 && o[1] === 0xcf && o[2] === 0x11 && o[3] === 0xe0) return ext === 'xls' ? 'xls' : 'doc';
-  if (['txt', 'csv'].includes(ext)) return 'texte';
-  return null;
+  // Ancien Office ou Outlook : d'après le contenu, sinon l'extension.
+  if (debute(o, '\xd0\xcf\x11\xe0')) return (window.Ole && window.Ole.genre(o)) || (['xls', 'ppt', 'msg'].includes(ext) ? ext : 'doc');
+  return ext === 'eml' ? 'eml' : EXT.html.includes(ext) ? 'html' : EXT.texte.includes(ext) ? 'texte' : null;
 }
-const EXT = { pdf: 'pdf', docx: 'docx', xlsx: 'xlsx', odt: 'odt', ods: 'ods', doc: 'doc', xls: 'xls' };
 // Fichiers rangeables d'un fichier choisi ou téléchargé : un zip est ouvert (deux niveaux au plus).
 async function fichiersDe(nom, octets, niveau = 0) {
   const f = format(octets, nom);
@@ -108,85 +122,10 @@ async function fichiersDe(nom, octets, niveau = 0) {
     return sortie;
   }
   if (!f) return [];
-  const ext = f === 'image' ? (octets[0] === 0xff ? 'jpg' : 'png') : f === 'texte' ? (extension(nom) === 'csv' ? 'csv' : 'txt') : EXT[f];
-  const propre = extension(nom) === ext || (ext === 'jpg' && extension(nom) === 'jpeg') ? nom : nom.replace(/\.[a-z0-9]{2,4}$/i, '') + '.' + ext;
-  return [{ nom: propre.replace(/[\u0000-\u001f]/g, '').slice(-200), ext, mime: MIME[ext], octets }];
-}
-
-// ---------- Word et OpenDocument en HTML ----------
-const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const xml = t => { const d = new DOMParser().parseFromString(t, 'application/xml'); if (d.getElementsByTagName('parsererror').length) throw erreur('Document illisible.'); return d; };
-const enfants = (n, nom) => [...n.childNodes].filter(x => x.nodeType === 1 && x.localName === nom);
-const attr = (n, nom) => { if (!n) return null; const a = [...n.attributes].find(x => x.localName === nom); return a ? a.value : null; };
-const premier = (n, nom) => n.getElementsByTagNameNS('*', nom)[0] || null;
-
-function runsWord(p) {
-  let h = '';
-  for (const n of p.childNodes) {
-    if (n.nodeType !== 1) continue;
-    if (n.localName === 'r') {
-      const pr = enfants(n, 'rPr')[0], gras = pr && enfants(pr, 'b').length && attr(enfants(pr, 'b')[0], 'val') !== '0';
-      let t = '';
-      for (const x of n.childNodes) {
-        if (x.nodeType !== 1) continue;
-        if (x.localName === 't') t += esc(x.textContent);
-        else if (x.localName === 'tab') t += ' ';
-        else if (x.localName === 'br' || x.localName === 'cr') t += '<br>';
-      }
-      h += gras && t.trim() ? `<b>${t}</b>` : t;
-    } else if (['hyperlink', 'ins', 'smartTag', 'sdt', 'sdtContent', 'fldSimple'].includes(n.localName)) h += runsWord(n);
-  }
-  return h;
-}
-function paraWord(p) {
-  const pr = enfants(p, 'pPr')[0], style = sansAccents(attr(pr && enfants(pr, 'pStyle')[0], 'val') || '');
-  const html = runsWord(p).trim(), m = /(heading|titre|title)\s?(\d)?/.exec(style);
-  if (!html) return '';
-  if (m) return `<h${Math.min(6, 2 + (+m[2] || 1))}>${html}</h${Math.min(6, 2 + (+m[2] || 1))}>`;
-  if (pr && enfants(pr, 'numPr').length) return `<li>${html}</li>`;
-  return `<p>${html}</p>`;
-}
-function blocsWord(conteneur) {
-  let h = '', liste = false;
-  for (const n of conteneur.childNodes) {
-    if (n.nodeType !== 1) continue;
-    let b = '';
-    if (n.localName === 'p') b = paraWord(n);
-    else if (n.localName === 'tbl') b = `<table>${enfants(n, 'tr').map(tr => `<tr>${enfants(tr, 'tc').map(tc => `<td>${blocsWord(tc)}</td>`).join('')}</tr>`).join('')}</table>`;
-    else if (n.localName === 'sdt') { const c = enfants(n, 'sdtContent')[0]; if (c) b = blocsWord(c); }
-    if (!b) continue;
-    const li = b.startsWith('<li>');
-    if (li && !liste) h += '<ul>'; if (!li && liste) h += '</ul>';
-    liste = li; h += b;
-  }
-  return h + (liste ? '</ul>' : '');
-}
-function blocsOdt(conteneur) {
-  let h = '';
-  for (const n of conteneur.childNodes) {
-    if (n.nodeType !== 1) continue;
-    if (n.localName === 'h') h += `<h3>${esc(n.textContent)}</h3>`;
-    else if (n.localName === 'p') { const t = esc(n.textContent).trim(); if (t) h += `<p>${t}</p>`; }
-    else if (n.localName === 'list') h += `<ul>${enfants(n, 'list-item').map(li => `<li>${blocsOdt(li)}</li>`).join('')}</ul>`;
-    else if (n.localName === 'table') h += `<table>${[...n.getElementsByTagNameNS('*', 'table-row')].map(tr => `<tr>${enfants(tr, 'table-cell').map(tc => `<td>${blocsOdt(tc)}</td>`).join('')}</tr>`).join('')}</table>`;
-    else if (n.localName === 'section') h += blocsOdt(n);
-  }
-  return h;
-}
-async function enHtml(octets, fmt) {
-  const f = fmt || format(octets);
-  if (f === 'docx') {
-    const e = await dezipper(octets, x => x.nom === 'word/document.xml');
-    const corps = premier(xml(new TextDecoder().decode(e.get('word/document.xml'))), 'body');
-    return corps ? blocsWord(corps) : '';
-  }
-  if (f === 'odt') {
-    const e = await dezipper(octets, x => x.nom === 'content.xml');
-    const corps = premier(xml(new TextDecoder().decode(e.get('content.xml'))), 'text');
-    return corps ? blocsOdt(corps) : '';
-  }
-  if (f === 'texte') return `<pre>${esc(new TextDecoder().decode(octets))}</pre>`;
-  throw erreur('Aperçu impossible pour ce format : enregistre le fichier pour l\'ouvrir.');
+  const avant = extension(nom), image = f === 'image' ? typeImage(octets, avant) : null;
+  const ext = image || (f === 'chiffre' ? (MIME[avant] ? avant : 'doc') : EXT[f].includes(avant) ? avant : EXT[f][0]);
+  const propre = avant === ext || { jpg: 'jpeg', tif: 'tiff', heic: 'heif' }[ext] === avant ? nom : nom.replace(/\.[a-z0-9]{2,7}$/i, '') + '.' + ext;
+  return [{ nom: propre.replace(/[\u0000-\u001f]/g, '').slice(-200), ext, mime: MIME[ext] || 'text/plain', octets }];
 }
 
 // ---------- Dépôt et relecture ----------
@@ -275,5 +214,5 @@ function pdfSimple(titre, paragraphes) {
 }
 
 const taille = n => (n >= 1048576 ? `${(n / 1048576).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Mo` : `${Math.max(1, Math.round(n / 1024))} Ko`);
-window.Dce = { TYPES, ORDRE, MIME, typeDePiece, format, fichiersDe, dezipper, enHtml, deposer, lire, pdfSimple, taille, garderEnCache, _memoire: memoire };
+window.Dce = { TYPES, ORDRE, MIME, typeDePiece, format, fichiersDe, dezipper, deposer, lire, pdfSimple, taille, garderEnCache, _memoire: memoire };
 }
