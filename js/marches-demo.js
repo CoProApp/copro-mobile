@@ -176,7 +176,7 @@ const ANALYSES = {
       ex('E6', 'Suivi', 'Inventaire tenu à jour, comité trimestriel et rapport des interventions', 'CCTP')
     ],
     visite: { obligatoire: 'non', detail: '' }, variantes: '', sites: '2 sites',
-    points_attention: ['Références de moins de 3 ans exigées : choisis-les dans la réponse.'], questions_acheteur: ['Quel est le volume de données à sauvegarder ?'], confiance: 'moyenne'
+    points_attention: ['Références de moins de 3 ans exigées.'], questions_acheteur: ['Quel est le volume de données à sauvegarder ?'], confiance: 'moyenne'
   }
 };
 

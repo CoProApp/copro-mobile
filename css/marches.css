@@ -1,4 +1,4 @@
-/* Marchés publics : liste des appels d'offres, dossier (pièces, exigences, réponse) et mémoire technique imprimable */
+/* Marchés publics : liste des appels d'offres, dossier (pièces, exigences) et mémoire technique imprimable */
 
 /* Pastille du menu : avis nouveaux sur mes métiers */
 .nav a{position:relative}
@@ -32,7 +32,10 @@
 .ao-lim-g{display:flex;align-items:center;gap:12px;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
 .ao-lim-g small{display:block;font-size:12.5px;color:var(--mute)}
 .ao-lim-g b{font-size:15px}
-.ao-onglets{margin-top:4px}
+.ao-entre{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px}
+.ao-suivi{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ao-suivi label{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ink2)}
+.ao-suivi select{width:auto;height:38px}
 .ao-depot{display:flex;align-items:center;gap:12px;margin:4px 0 14px;padding:16px;border:1.5px dashed var(--line2);border-radius:12px;background:var(--panel);cursor:pointer}
 .ao-depot svg.i{flex:none;width:24px;height:24px;color:var(--brand-t)}
 .ao-depot b,.ao-depot small{display:block}
@@ -102,42 +105,78 @@
 .lx-piece small{color:var(--ink2);white-space:nowrap}
 .lx-seul{padding:32px 0;text-align:center}
 
-/* Exigences */
+/* Exigences : liste à gauche, préparation à droite ; une partie à la fois quand la place manque */
+.ax-c{container:ax/inline-size}
+.ax{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,340px);align-items:start;gap:20px}
+.ax-main,.ax-cote{display:grid;gap:20px;min-width:0}
+.ax-cote .card{padding:18px 20px}
+.ax-cote .bandh{margin-bottom:10px}
+.ax-nav{display:none}
 .ao-resume{font-size:15.5px;line-height:1.5}
-.ao-kv{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px 20px;margin-top:16px}
-.ao-kv dt,.ao-kv dt:first-child{margin-top:0}
+.ax-faits{display:flex;flex-wrap:wrap;gap:12px 28px;margin:16px 0 0}
+.ax-faits>div{flex:0 1 auto;max-width:100%}
+.ax-faits dt{font-size:13px;color:var(--mute)}
+.ax-faits dd{margin:2px 0 0;font-size:14.5px;line-height:1.4}
+.ao-barre{height:6px;margin:6px 0 4px;border-radius:3px;background:var(--panel);overflow:hidden}
+.ao-barre i{display:block;height:100%;border-radius:3px;background:var(--brand)}
+.ax-barre{margin:0 0 4px}
+.ax-barre i{background:var(--ok);transition:width .2s ease-out}
+.ax-outils{position:sticky;top:60px;z-index:3;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 -24px;padding:10px 24px;background:var(--surface)}
+.ax-outils .pipe-q{flex:1 1 180px}
+.ax-outils select{flex:1 1 150px;width:auto;min-width:0;max-width:240px;height:38px}
+.ax-outils .seg{margin-left:auto}
+.ax-g{display:grid;grid-template-columns:130px minmax(0,1fr);gap:0 20px;border-top:1px solid var(--line)}
+.ax-g h3{position:sticky;top:126px;align-self:start;margin:0;padding:13px 0;font:600 13.5px/1.4 Barlow,system-ui,sans-serif;color:var(--ink2);overflow-wrap:anywhere}
+.ax-e{display:flex;align-items:baseline;justify-content:space-between;gap:4px 16px;padding:10px 0}
+.ax-e+.ax-e{border-top:1px solid var(--line)}
+.ax-e .check{flex:1;min-width:0;align-items:flex-start;gap:12px;line-height:1.45;cursor:pointer}
+.ax-e .check input{flex:none;margin-top:2px}
+.ax-e.ok .check span{color:var(--mute)}
+.ax-m{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;font-size:13px;color:var(--mute)}
+.ax-e .ax-m{flex:0 1 auto;max-width:38%;justify-content:flex-end}
+.ax-src{display:inline-flex;align-items:center;gap:5px;min-height:24px;padding:0;border:0;background:none;color:var(--brand-t);font:inherit;text-align:left;cursor:pointer}
+.ax-src:hover{text-decoration:underline}
+.ax-src svg.i{flex:none;width:14px;height:14px}
+.ax-pts,.ax-dates,.ax-lots{display:grid;gap:10px;margin:0;padding:0;list-style:none;font-size:14.5px;line-height:1.45}
+.ax-pts li{display:flex;align-items:flex-start;gap:10px}
+.ax-pts svg.i{flex:none;width:17px;height:17px;margin-top:2px;color:var(--warn)}
+.ax-dates b,.ax-dates span{display:block}
+.ax-lots li{display:flex;align-items:flex-start;gap:10px}
+.ax-lots b{font-weight:600}
+.ax-lots small{display:block;margin-top:1px;font-size:13px;line-height:1.4;color:var(--ink2)}
+.ax-lots .met{font-size:13px}
+.ax-num{flex:none;display:grid;place-items:center;min-width:24px;height:24px;padding:0 5px;border-radius:6px;background:var(--panel);font:700 13px/1 var(--disp);color:var(--ink2)}
 .ao-crit+.ao-crit{margin-top:14px}
 .ao-crit-l{display:flex;justify-content:space-between;gap:10px;font-size:14.5px}
+.ao-crit-l b{font-weight:600}
 .ao-crit-l span{font:700 15px/1.2 var(--disp)}
-.ao-barre{height:8px;margin:6px 0 4px;border-radius:4px;background:var(--panel);overflow:hidden}
-.ao-barre i{display:block;height:100%;border-radius:4px;background:var(--brand)}
-.ao-crit small{font-size:13px;color:var(--ink2)}
-.ao-tw{overflow-x:auto}
-.ao-table{width:100%;border-collapse:collapse;font-size:14px}
-.ao-table th{padding:6px 8px;border-bottom:1px solid var(--line2);font-size:12.5px;font-weight:600;color:var(--mute);text-align:left}
-.ao-table td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
-.ao-table small{color:var(--ink2)}
-.ao-check{align-items:flex-start;padding:7px 0;border-top:1px solid var(--line)}
-.ao-check:first-of-type{border-top:0}
+.ao-crit small{display:block;font-size:13px;line-height:1.45;color:var(--ink2)}
+.ao-check{align-items:flex-start;padding:8px 0;border-top:1px solid var(--line);font-size:14.5px;line-height:1.4;cursor:pointer}
+.bandh+.ao-check{border-top:0;padding-top:0}
 .ao-check input{flex:none;margin-top:1px}
-.ao-check small{color:var(--mute);font-size:13px}
-.ao-ul{margin:0;padding-left:18px;line-height:1.5}
-.ao-ul li+li{margin-top:6px}
-.ao-th{margin:16px 0 4px;font-size:13px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;color:var(--mute)}
-.ao-th:first-of-type{margin-top:0}
-.ao-ex{display:flex;align-items:center;gap:12px;padding:9px 0;border-top:1px solid var(--line)}
-.ao-ex .t{flex:1;min-width:0;font-size:14.5px}
-.ao-ex .t small{display:block;margin-top:2px;font-size:12.5px;color:var(--mute)}
-.ao-id{flex:none;display:inline-block;min-width:34px;font:700 13px/1 var(--disp);color:var(--brand-t)}
-
-/* Réponse */
-.ao-rep{margin-top:14px}
-.ao-rep-t{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;margin-bottom:6px;font-size:14px;color:var(--ink2)}
-.ao-rep-t b{color:var(--ink)}
-.ao-rep textarea,#aocomp,#aometh{width:100%;min-height:76px;resize:vertical;font:inherit;font-weight:400;line-height:1.45;color:var(--ink)}
-.ao-apercu{margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:8px;background:#fff}
-.ao-apercu svg{display:block;height:auto}
-.ao-fin .acts{justify-content:center}
+.ao-check small{display:block;color:var(--mute);font-size:13px}
+.ao-ul{margin:0;padding-left:18px;font-size:14.5px;line-height:1.45}
+.ao-ul li+li{margin-top:8px}
+@container ax (max-width:960px){
+.ax-g{grid-template-columns:minmax(0,1fr)}
+.ax-g h3{position:static;padding:12px 0 0}
+}
+@container ax (max-width:780px){
+.ax{grid-template-columns:minmax(0,1fr);gap:14px}
+.ax-main,.ax-cote{display:contents}
+.ax-fin{order:1}
+.ax-nav{position:sticky;top:64px;z-index:4;display:flex;flex-wrap:nowrap}
+.ax-nav button{flex:1;padding:0 6px}
+.ax[data-vue=e] [data-v]:not([data-v=e]),.ax[data-vue=x] [data-v]:not([data-v=x]),.ax[data-vue=f] [data-v]:not([data-v=f]){display:none}
+.ax-outils{position:static}
+}
+@container ax (max-width:560px){
+.ax-e{display:block}
+.ax-e .ax-m{max-width:none;justify-content:flex-start;margin:3px 0 0 30px}
+.ax-outils .seg{width:100%;margin-left:0}
+.ax-outils .seg button{flex:1}
+.ax-outils select{max-width:none}
+}
 
 @media (max-width:700px){
 .ao2{grid-template-columns:auto minmax(0,1fr);padding:12px 6px;margin:0 -6px}
@@ -150,9 +189,9 @@
 .ao-onglets button{flex:1}
 .ao-piece{flex-wrap:wrap}
 .ao-piece .ao-acts{width:100%;justify-content:flex-start;padding-left:64px}
-.ao-ex{flex-wrap:wrap}
-.ao-ex .t{flex-basis:calc(100% - 50px)}
-.ao-ex .pill{margin-left:46px}
+.ao-suivi{width:100%}
+.ao-suivi label,.ao-suivi select{flex:1;min-width:0}
+.ax-outils{margin:0 -16px;padding:10px 16px}
 .ao-pdf{height:64vh}
 .ao-doc-lu{padding:16px}
 }

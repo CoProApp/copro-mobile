@@ -1,6 +1,6 @@
 // Marchés publics : veille automatique (fonction serveur « marches »), avis nouveaux signalés sur mes métiers,
-// dossier de chaque appel d'offres (pièces du DCE lues dans l'appli, exigences relevées par l'IA) et réponse
-// (mémoire technique imprimable : logos et présentation de la société réglés dans Administration, références du CRM, schémas).
+// dossier de chaque appel d'offres : pièces du DCE lues dans l'appli, exigences relevées par l'IA et vérifiées une à une.
+// L'écran Réponse est retiré pour l'instant (15/12/2026) : M.rediger, M.references et M.document (mémoire technique) restent prêts et testés.
 // Remplace l'écran « radar » de ecrans-pilotage.js (chargé avant) et garde ses fenêtres : #boamp, #addmarche, data-opp, data-retmarche.
 // window.Copro.marches : fonctions sans affichage (tests-marches.js).
 {
@@ -76,6 +76,19 @@ M.enregistrerReponse = async (id, champs = {}, contenu = null) => {
     contenu: M.contenu(id), deleted_at: null, ...ligne });
 };
 M.repondre = (id, exigence, texte) => { const c = M.contenu(id); return M.enregistrerReponse(id, {}, { exigences: { ...c.exigences, [exigence]: String(texte || '').slice(0, 4000) } }); };
+// Coches de l'écran Exigences, retenues par leur texte : une nouvelle analyse renumérote les exigences et les pièces.
+const cleT = (...t) => O.norm(t.join(' ')).slice(0, 160);
+const clePiece = p => cleT(p.piece, p.detail);
+const verifiee = (c, e) => (c.verifiees || []).includes(cleT(e.exigence));
+const prete = (c, p, i) => (c.pieces_ok || []).some(x => x === clePiece(p) || x === i); // un numéro : coché avant la 0.2.12
+let coches = Promise.resolve(); // l'une après l'autre : deux clics rapprochés ne s'effacent pas
+M.cocher = (id, genre, cible, oui) => (coches = coches.catch(() => {}).then(() => {
+  const a = M.analyse(id) || {}, c = M.contenu(id);
+  if (genre === 'piece') return M.enregistrerReponse(id, {}, { pieces_ok: (a.pieces_a_fournir || []).filter((p, i) => (i === cible ? oui : prete(c, p, i))).map(clePiece) });
+  const e = (a.exigences || []).find(x => x.id === cible); if (!e) return null;
+  const k = cleT(e.exigence), l = (c.verifiees || []).filter(x => x !== k); if (oui) l.push(k);
+  return M.enregistrerReponse(id, {}, { verifiees: l.slice(-400) });
+}));
 const STATUTS = [['a_etudier', 'À étudier'], ['en_cours', 'Réponse en cours'], ['deposee', 'Offre déposée'], ['gagnee', 'Gagné'], ['perdue', 'Perdu'], ['abandon', 'Abandonné']];
 const libStatut = s => (STATUTS.find(x => x[0] === s) || [null, ''])[1];
 
@@ -219,14 +232,15 @@ M.rediger = async (id, avancer = () => {}) => {
 M.document = id => {
   const m = M.marche(id); if (!m) return '';
   const c = M.contenu(id), refs = M.references(m), choisies = c.references.map(r => refs.find(x => x.id === String(r))).filter(Boolean);
-  return window.MarchesDoc.document({ marche: m, analyse: M.analyse(id), reponse: c, references: choisies, societe: M.societe(), logos: logos() });
+  const a = M.analyse(id), pieces_ok = ((a && a.pieces_a_fournir) || []).map((p, i) => (prete(c, p, i) ? i : -1)).filter(i => i >= 0);
+  return window.MarchesDoc.document({ marche: m, analyse: a, reponse: { ...c, pieces_ok }, references: choisies, societe: M.societe(), logos: logos() });
 };
 
 // ---------- Lecture d'une pièce (fenêtre commune : lecteur.js) ----------
-M.lire = async pieceId => {
+M.lire = async (pieceId, page) => {
   const p = St().ligne('marches_pieces', pieceId); if (!p) return;
   const T = Dc().TYPES[p.type] || Dc().TYPES.autre;
-  await window.Lecteur.ouvrir({ nom: p.nom_fichier, sous: `${T[1]}${p.taille_octets ? `, ${Dc().taille(p.taille_octets)}` : ''}`, lire: () => Dc().lire(p) });
+  await window.Lecteur.ouvrir({ nom: p.nom_fichier, page, sous: `${T[1]}${p.taille_octets ? `, ${Dc().taille(p.taille_octets)}` : ''}`, lire: () => Dc().lire(p) });
 };
 const enregistrerPiece = async pieceId => {
   const p = St().ligne('marches_pieces', pieceId); if (!p) return;
@@ -315,11 +329,10 @@ C.screens.radar = { render() {
 } };
 
 // ---------- Affichage : dossier d'un appel d'offres ----------
-const ONGLETS = [['pieces', 'Pièces'], ['exigences', 'Exigences'], ['reponse', 'Réponse']];
+const ONGLETS = [['pieces', 'Pièces'], ['exigences', 'Exigences']];
 const LIB_METIER = { copieurs: 'Copieurs', telephonie: 'Téléphonie', internet: 'Internet', informatique: 'Informatique' };
 const metierLot = c => (LIB_METIER[c] ? `<span class="met ${C.mc(LIB_METIER[c])}">${LIB_METIER[c]}</span>` : esc(c === 'autre' ? 'Autre' : c || ''));
-const NIVEAUX = { obligatoire: ['Obligatoire', 'red'], souhaitee: ['Souhaitée', 'amb'], information: ['Information', ''] };
-const kv = (l, v) => (v ? `<div><dt>${esc(l)}</dt><dd>${esc(v)}</dd></div>` : '');
+const NIVEAUX = { souhaitee: ['Souhaitée', 'amb'], information: ['Information', ''] }; // sans mention : obligatoire
 const fdateIso = s => { const d = s ? new Date(s + (s.length === 10 ? 'T12:00:00' : '')) : null; return d && !isNaN(d) ? d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'long' }) : ''; };
 
 const ongletPieces = m => {
@@ -341,69 +354,107 @@ const ongletPieces = m => {
     <p class="foot-note">${C.icon('info')}Les pièces sont rangées dans l'espace privé de l'équipe : chacun les retrouve ici sans les retélécharger.${dce ? ' Lien du DCE connu.' : ''} Beaucoup de plateformes exigent un geste de ta part (conditions à accepter, captcha, inscription) : ${fenetre() ? "Co'Pro les ouvre dans une fenêtre et range ce que tu y télécharges." : 'télécharge alors le dossier sur leur site, puis importe-le ici.'}</p></section>`;
 };
 
-const ongletExigences = m => {
-  const a = M.analyse(m.id), t = M.travail(m.id), ps = M.pieces(m.id), c = M.contenu(m.id);
-  if (!a) return `<section class="card wide"><div class="bandh"><h2>Exigences du DCE</h2></div>
-    <p>L'IA lit le règlement de consultation, le CCTP et le CCAP et relève : les lots, les dates, les critères de jugement et leur poids, les pièces à fournir et chaque exigence technique, avec sa source.</p>
-    <div class="acts mt"><button class="btn pri" id="aoanalyse" ${!ps.length || t ? 'disabled' : ''}>${C.icon('assistant')}${t === 'analyse' ? 'Analyse en cours… (1 à 2 minutes)' : 'Analyser le DCE'}</button>${ps.length ? '' : '<span class="sub">Ajoute d\'abord les pièces (onglet Pièces).</span>'}</div>
-    <p class="foot-note">${C.icon('info')}Compte sur ton budget d'assistant ; l'analyse est ensuite partagée avec toute l'équipe.</p></section>`;
-  const parTheme = {}; (a.exigences || []).forEach(e => { (parTheme[e.theme || 'Autres'] = parTheme[e.theme || 'Autres'] || []).push(e); });
-  const rep = c.exigences || {}, faites = (a.exigences || []).filter(e => String(rep[e.id] || '').trim()).length;
-  return `<section class="card wide"><div class="bandh"><h2>Synthèse</h2><span class="bandh-acts"><span class="pill ${a.confiance === 'haute' ? 'ok' : a.confiance === 'faible' ? 'red' : 'amb'}">Lecture ${esc(a.confiance || 'moyenne')}</span>
-      <button class="btn sm ghost" id="aoanalyse" ${t ? 'disabled' : ''}>${C.icon('refresh')}${t === 'analyse' ? 'Analyse…' : 'Relancer'}</button></span></div>
-    ${a.resume ? `<p class="ao-resume">${esc(a.resume)}</p>` : ''}
-    <dl class="kv ao-kv">${kv('Objet', a.objet)}${kv('Procédure', a.procedure)}${kv('Durée', a.duree)}${kv('Montant estimé', a.montant_estime)}${kv('Date limite', a.date_limite ? `${fdateIso(a.date_limite)}${a.heure_limite ? ` à ${a.heure_limite}` : ''}` : '')}
-      ${kv('Visite', a.visite && a.visite.obligatoire === 'oui' ? `Obligatoire${a.visite.detail ? ` : ${a.visite.detail}` : ''}` : a.visite && a.visite.detail ? a.visite.detail : '')}${kv('Variantes', a.variantes)}${kv('Sites', a.sites)}</dl>
-    ${(a.pieces || []).length ? `<p class="foot-note">${C.icon('doc')}Lu dans : ${esc(a.pieces.join(', '))}${a.le ? `, le ${esc(new Date(a.le).toLocaleDateString('fr-FR'))}` : ''}. Vérifie toujours dans les pièces avant de déposer.</p>` : ''}
-    ${(a.non_lues || []).length ? `<div class="alerte warn mt">${C.icon('alerte')}<div><b>Pièces non lues</b><p>${a.non_lues.map(x => `${esc(x.nom)} (${esc(x.raison)})`).join(' ; ')}</p></div></div>` : ''}</section>
-  ${(a.points_attention || []).length ? `<section class="card"><div class="bandh"><h2>Points d'attention</h2></div>${a.points_attention.map(x => `<div class="alerte warn mb">${C.icon('alerte')}<div>${esc(x)}</div></div>`).join('')}</section>` : ''}
-  ${(a.dates || []).length ? `<section class="card"><div class="bandh"><h2>Dates clés</h2></div>${a.dates.map(d => `<div class="row"><span class="pill">${esc(fdateIso(d.date))}${d.heure ? ` ${esc(d.heure)}` : ''}</span><div class="t">${esc(d.libelle)}${d.source ? `<br><small>${esc(d.source)}</small>` : ''}</div></div>`).join('')}</section>` : ''}
-  ${(a.criteres || []).length ? `<section class="card"><div class="bandh"><h2>Critères de jugement</h2></div>${a.criteres.map(k => `<div class="ao-crit"><div class="ao-crit-l"><b>${esc(k.libelle)}</b><span>${k.poids != null ? `${esc(k.poids)} %` : ''}</span></div><div class="ao-barre"><i style="width:${Math.max(2, Math.min(100, +k.poids || 0))}%"></i></div>${(k.sous_criteres || []).length ? `<small>${esc(k.sous_criteres.join(' · '))}</small>` : ''}</div>`).join('')}</section>` : ''}
-  ${(a.lots || []).length ? `<section class="card wide"><div class="bandh"><h2>Lots</h2></div><div class="ao-tw"><table class="ao-table"><thead><tr><th>Lot</th><th>Intitulé</th><th>Quantités</th><th>Métier</th></tr></thead><tbody>${a.lots.map(l => `<tr><td>${esc(l.numero)}</td><td><b>${esc(l.intitule)}</b>${l.description ? `<br><small>${esc(l.description)}</small>` : ''}</td><td>${esc(l.quantites)}</td><td>${metierLot(l.metier)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
-  ${(a.pieces_a_fournir || []).length ? `<section class="card"><div class="bandh"><h2>Pièces à fournir</h2><span class="sub">${(c.pieces_ok || []).length} / ${a.pieces_a_fournir.length} prêtes</span></div>${a.pieces_a_fournir.map((p, i) => `<label class="check ao-check"><input type="checkbox" data-aopiece="${i}" ${(c.pieces_ok || []).includes(i) ? 'checked' : ''}><span>${esc(p.piece)}${p.detail ? ` <small>${esc(p.detail)}</small>` : ''}</span></label>`).join('')}</section>` : ''}
-  ${(a.questions_acheteur || []).length ? `<section class="card"><div class="bandh"><h2>Questions à poser à l'acheteur</h2></div><ul class="ao-ul">${a.questions_acheteur.map(q => `<li>${esc(q)}</li>`).join('')}</ul></section>` : ''}
-  <section class="card wide"><div class="bandh"><h2>Exigences techniques</h2><span class="sub">${faites} / ${(a.exigences || []).length} traitées dans ta réponse</span></div>
-    ${Object.entries(parTheme).map(([th, l]) => `<h3 class="ao-th">${esc(th)}</h3>${l.map(e => { const N = NIVEAUX[e.niveau] || NIVEAUX.obligatoire, ok = String(rep[e.id] || '').trim();
-      return `<div class="ao-ex"><span class="ao-id">${esc(e.id)}</span><div class="t">${esc(e.exigence)}<small>${[e.source, e.lot ? `lot ${e.lot}` : ''].filter(Boolean).map(esc).join(' · ')}</small></div><span class="pill ${N[1]}">${N[0]}</span><button class="btn sm ${ok ? 'ghost' : ''}" data-aorepgo="${esc(e.id)}">${ok ? `${C.icon('check')}Répondu` : 'Répondre'}</button></div>`; }).join('')}`).join('')}</section>`;
+// Exigences : à gauche l'essentiel, la liste à vérifier et les questions, à droite ce qui se prépare
+// (points à surveiller, pièces à fournir, dates, notation, lots). Écran étroit : une partie à la fois (data-v : e essentiel, x exigences, f à fournir).
+const CONFIANCE = { haute: ['Lecture fiable', 'ok'], moyenne: ['Lecture à confirmer', 'amb'], faible: ['Lecture peu sûre', 'red'] };
+const vueAx = id => (S.ax && S.ax.id === String(id) ? S.ax : (S.ax = { id: String(id), q: '', f: 'toutes', lot: '', vue: 'e' }));
+const numLot = l => String(l.numero || '').replace(/^lot\s*(n°)?\s*/i, '').trim().toUpperCase();
+// Lots visés par une exigence (« 2 », « 1 et 3 », « 1 à 4 ») ; aucun lot reconnu : elle vaut pour tous.
+const lotsDe = (e, nums) => { const t = String(e.lot || '').toUpperCase(), s = /(\d+)\s*(?:À|-)\s*(\d+)/.exec(t), mots = t.split(/[^A-Z0-9]+/);
+  return nums.filter(n => n && (mots.includes(n) || (s && +n >= +s[1] && +n <= +s[2]))); };
+// Pièce du dossier citée par une source (« CCTP art. 4.2 », « RC p. 3 ») ; plusieurs possibles : celle du lot, sinon aucune.
+const pieceCitee = (m, source, lot) => {
+  const t = Dc().typeDePiece(source), l = t === 'autre' ? [] : M.pieces(m.id).filter(p => p.type === t); if (l.length < 2) return l[0] || null;
+  const n = (/lot\s*(?:n°)?\s*(\d+)/i.exec(source) || /^\s*(\d+)\s*$/.exec(lot || '') || [])[1], k = n ? l.filter(p => new RegExp(`lot[\\s_n°-]*0*${n}(?!\\d)`, 'i').test(p.nom_fichier)) : [];
+  return k.length === 1 ? k[0] : null;
+};
+const sourceHtml = (m, source, lot) => {
+  if (!source) return '';
+  const p = pieceCitee(m, source, lot), page = (/\bp(?:ages?|\.)?\s*(\d{1,3})\b/i.exec(source) || [])[1];
+  return p ? `<button type="button" class="ax-src" data-lire="${esc(p.id)}"${page ? ` data-page="${page}"` : ''} title="Ouvrir ${esc(p.nom_fichier)}">${C.icon('doc')}${esc(source)}</button>` : `<span>${esc(source)}</span>`;
+};
+const exVisibles = (m, a, c) => {
+  const x = vueAx(m.id), nums = (a.lots || []).map(numLot), mots = O.norm(x.q).split(' ').filter(Boolean);
+  return (a.exigences || []).filter(e => { const l = x.lot ? lotsDe(e, nums) : [];
+    return (!l.length || l.includes(x.lot)) && (x.f !== 'obligatoires' || !NIVEAUX[e.niveau]) && (x.f !== 'verifier' || !verifiee(c, e))
+      && (!mots.length || (t => mots.every(w => t.includes(w)))(O.norm(`${e.theme || ''} ${e.exigence} ${e.source || ''}`))); });
+};
+const listeEx = m => {
+  const a = M.analyse(m.id) || {}, c = M.contenu(m.id), x = vueAx(m.id), l = exVisibles(m, a, c), plusieurs = (a.lots || []).length > 1, themes = new Map();
+  if (!l.length) return `<p class="empty">${x.f === 'verifier' && !x.q && !x.lot ? 'Tout est vérifié.' : 'Aucune exigence ne correspond.'}</p>`;
+  l.forEach(e => { const t = e.theme || 'Autres'; if (themes.has(t)) themes.get(t).push(e); else themes.set(t, [e]); });
+  return [...themes].map(([t, es]) => `<section class="ax-g"><h3>${esc(t)}</h3><div>${es.map(e => { const ok = verifiee(c, e), N = NIVEAUX[e.niveau];
+    const plus = [sourceHtml(m, e.source, e.lot), plusieurs && e.lot ? `<span>${/^lot/i.test(e.lot) ? '' : 'Lot '}${esc(e.lot)}</span>` : '', N ? `<span class="pill ${N[1]}">${N[0]}</span>` : ''].join('');
+    return `<div class="ax-e${ok ? ' ok' : ''}"><label class="check"><input type="checkbox" data-axok="${esc(e.id)}" ${ok ? 'checked' : ''}><span>${esc(e.exigence)}</span></label>${plus ? `<div class="ax-m">${plus}</div>` : ''}</div>`; }).join('')}</div></section>`).join('');
+};
+const compteEx = m => { const a = M.analyse(m.id) || {}, c = M.contenu(m.id), ex = a.exigences || [], ps = a.pieces_a_fournir || [];
+  return { v: ex.filter(e => verifiee(c, e)).length, n: ex.length, p: ps.filter((p, i) => prete(c, p, i)).length, np: ps.length }; };
+// Après une coche, une recherche ou un filtre : seuls les compteurs et la liste changent (le champ garde la main).
+const majCompteurs = m => { const k = compteEx(m);
+  [['v', `${k.v} / ${k.n}`], ['p', `${k.p} / ${k.np}`]].forEach(([q, t]) => document.querySelectorAll(`[data-axn="${q}"]`).forEach(el => { el.textContent = t; }));
+  const b = document.getElementById('axbarre'); if (b) b.style.width = `${k.n ? k.v / k.n * 100 : 0}%`; };
+const majListe = m => { const l = document.getElementById('axl'), x = vueAx(m.id); if (l) l.innerHTML = listeEx(m);
+  document.querySelectorAll('[data-axf]').forEach(b => b.setAttribute('aria-checked', String(b.dataset.axf === x.f))); };
+// Le DCE et l'avis ne donnent pas la même date limite : à signaler, une offre en retard est rejetée.
+const ecartDate = (m, a) => {
+  const l = m._ligne || {}, d = l.date_limite ? new Date(l.date_limite) : null, h = /^\d{1,2}:\d{2}$/.test(a.heure_limite || '') ? a.heure_limite.padStart(5, '0') : '';
+  if (!a.date_limite || !d || isNaN(d) || (O.jourISO(d) === String(a.date_limite).slice(0, 10) && (!h || h === heure(l)))) return '';
+  return `<div class="alerte warn mt">${C.icon('alerte')}<div><b>Date limite à vérifier</b><p>Le DCE indique le ${esc(fdateIso(a.date_limite))}${h ? ` à ${esc(h)}` : ''}, l'appel d'offres le ${esc(jourLimite(l))} à ${esc(heure(l))}.</p></div></div>`;
 };
 
-const ongletReponse = m => {
-  const a = M.analyse(m.id), r = M.reponse(m.id), c = M.contenu(m.id), t = M.travail(m.id), refs = M.references(m).slice(0, 16), comptes = C.mesComptes().slice().sort((x, y) => x.nom.localeCompare(y.nom, 'fr'));
-  const compte = (r && r.compte_id) || m.lie || '', aff = affaireDe(m.id), s = M.societe(), ex = (a && a.exigences) || [];
-  return `<section class="card wide"><div class="bandh"><h2>Ma réponse</h2>${aff ? `<button class="btn sm" data-go="pipeline">${C.icon('check')}Affaire dans le pipeline</button>` : `<button class="btn sm" data-opp="${esc(m.id)}">${C.icon('ajout')}Créer l'affaire</button>`}</div>
-    <div class="grid g2"><label class="f">Où en est la réponse<select id="aostatut">${STATUTS.map(([k, l]) => `<option value="${k}" ${(r ? r.statut : 'a_etudier') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label class="f">Compte de l'acheteur<select id="aocompte"><option value="">${comptes.length ? 'Aucun compte rattaché' : 'Aucun compte'}</option>${comptes.map(k => `<option value="${esc(k.id)}" ${String(compte) === k.id ? 'selected' : ''}>${esc(k.nom)}${k.ville ? ` (${esc(k.ville)})` : ''}</option>`).join('')}</select></label></div>
-    ${!s.nom && !s.presentation ? `<div class="alerte info mt">${C.icon('info')}<div>La présentation de la société et ses logos se règlent dans Administration : ils sont repris en tête du mémoire technique.</div></div>` : ''}</section>
-  <section class="card wide"><div class="bandh"><h2>Réponses point par point</h2><span class="bandh-acts">${ex.length ? `<button class="btn sm pri" id="aorediger" ${t ? 'disabled' : ''}>${C.icon('assistant')}${t === 'redaction' ? (S.aoAvance || 'Rédaction…') : 'Proposer les réponses avec l\'IA'}</button>` : ''}</span></div>
-    ${ex.length ? `<p class="sub">L'IA propose un texte pour les exigences encore vides ; ce qui n'est pas sûr est écrit « [à compléter : …] ». Relis et corrige avant de déposer.</p>
-      <label class="f mt">Compréhension du besoin<textarea id="aocomp" rows="4" maxlength="2500">${esc(c.comprehension || '')}</textarea></label>
-      ${ex.map(e => `<div class="ao-rep" id="rep-${esc(e.id)}"><div class="ao-rep-t"><span class="ao-id">${esc(e.id)}</span><b>${esc(e.theme || '')}</b> ${esc(e.exigence)}</div><textarea data-rep="${esc(e.id)}" rows="3" maxlength="4000" aria-label="Réponse à ${esc(e.id)}" placeholder="Notre réponse…">${esc(c.exigences[e.id] || '')}</textarea></div>`).join('')}
-      <label class="f mt">Organisation et méthodologie<textarea id="aometh" rows="4" maxlength="3000">${esc(c.methodologie || '')}</textarea></label>`
-      : `<p class="empty">Les exigences viennent de l'analyse du DCE (onglet Exigences). Sans analyse, le mémoire reprend la présentation, les références et les schémas.</p>`}</section>
-  <section class="card"><div class="bandh"><h2>Références clients</h2><span class="sub">${c.references.length} choisie${c.references.length > 1 ? 's' : ''}</span></div>
-    ${refs.length ? refs.map(x => `<label class="check ao-check"><input type="checkbox" data-aoref="${esc(x.id)}" ${c.references.map(String).includes(x.id) ? 'checked' : ''}><span><b>${esc(x.nom)}</b> <small>${esc([x.ville, x.prestations.join(', ')].filter(Boolean).join(' · '))}</small></span></label>`).join('')
-      : '<p class="empty">Aucun compte où nous avons un contrat : les références viennent des contrats marqués « chez nous ».</p>'}
-    <p class="foot-note">${C.icon('info')}Comptes où nous avons un contrat, ceux du même métier d'abord. Demande l'accord du client avant de le citer.</p></section>
-  <section class="card"><div class="bandh"><h2>Schémas</h2></div>
-    ${Object.entries(window.MarchesDoc.SCHEMAS).map(([k, l]) => `<label class="check ao-check"><input type="checkbox" data-aoschema="${k}" ${c.schemas.includes(k) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}
-    <div class="ao-apercu">${c.schemas.filter(k => window.MarchesDoc.SCHEMAS[k]).slice(0, 1).map(k => window.MarchesDoc.schema(k, { metier: m.metier, sites: a && a.sites, planning: c.planning })).join('')}</div>
-    <p class="foot-note">${C.icon('info')}Dessinés par l'appli d'après le métier, les sites et le planning : nets à l'impression, sans service extérieur.</p></section>
-  <section class="card wide ao-fin"><div class="acts"><button class="btn pri" id="aodoc">${C.icon('doc')}Voir et imprimer le mémoire technique</button></div></section>`;
+const ongletExigences = m => {
+  const a = M.analyse(m.id), t = M.travail(m.id), ps = M.pieces(m.id), c = M.contenu(m.id);
+  if (!a) return `<section class="card mt"><div class="bandh"><h2>Exigences du DCE</h2></div>
+    <p>L'IA lit le règlement de consultation, le CCTP et le CCAP et relève : les lots, les dates, les critères de jugement et leur poids, les pièces à fournir et chaque exigence technique, avec sa source.</p>
+    <div class="acts mt"><button class="btn pri" id="aoanalyse" ${!ps.length || t ? 'disabled' : ''}>${C.icon('assistant')}${t === 'analyse' ? 'Analyse en cours… (1 à 2 minutes)' : 'Analyser le DCE'}</button>${ps.length ? '' : '<button class="btn" data-aotab="pieces">Ajouter d\'abord les pièces</button>'}</div>
+    <p class="foot-note">${C.icon('info')}Compte sur ton budget d'assistant ; l'analyse est ensuite partagée avec toute l'équipe.</p></section>`;
+  const x = vueAx(m.id), k = compteEx(m), ex = a.exigences || [], fournir = a.pieces_a_fournir || [], lots = a.lots || [], nums = lots.map(numLot), conf = CONFIANCE[a.confiance] || CONFIANCE.moyenne, lues = a.pieces || [];
+  const filtreLot = lots.length > 1 && ex.some(e => lotsDe(e, nums).length), nuance = ex.some(e => NIVEAUX[e.niveau]), vis = a.visite || {};
+  const visite = vis.obligatoire === 'oui' ? `<span class="pill red">Obligatoire</span>${vis.detail ? ` ${esc(vis.detail)}` : ''}` : esc(vis.detail || '');
+  // Titre, acheteur, procédure, montant et date limite sont déjà en tête de page : ici, seulement ce qui s'y ajoute.
+  const faits = [['Durée', esc(a.duree || '')], ['Montant estimé', /non communiqu/i.test(m.estim) ? esc(a.montant_estime || '') : ''], ['Procédure', /non précis/i.test(m.type) ? esc(a.procedure || '') : ''], ['Sites', esc(a.sites || '')], ['Variantes', esc(a.variantes || '')], ['Visite', visite]].filter(f => f[1]);
+  const bloc = (v, titre, droite, corps, classe = '') => `<section class="card${classe}" data-v="${v}"><div class="bandh"><h2>${titre}</h2>${droite}</div>${corps}</section>`;
+  const VUES = [['e', 'Essentiel', ''], ['x', 'Exigences', `<span class="ao-n">${ex.length}</span>`], ...(fournir.length ? [['f', 'À fournir', `<span class="ao-n" data-axn="p">${k.p} / ${k.np}</span>`]] : [])];
+  return `<div class="ax-c mt"><div class="ax" data-vue="${x.vue}">
+  <div class="seg ax-nav" role="radiogroup" aria-label="Partie affichée">${VUES.map(([v, l, n]) => `<button role="radio" aria-checked="${x.vue === v}" data-axvue="${v}">${l}${n ? ` ${n}` : ''}</button>`).join('')}</div>
+  <div class="ax-main">
+    ${bloc('e', "L'essentiel", `<span class="bandh-acts"><span class="pill ${conf[1]}">${conf[0]}</span><button class="btn sm ghost" id="aoanalyse" title="Relire les pièces du dossier" ${t ? 'disabled' : ''}>${C.icon('refresh')}${t === 'analyse' ? 'Analyse…' : 'Relancer'}</button></span>`,
+      `${a.resume ? `<p class="ao-resume">${esc(a.resume)}</p>` : ''}${faits.length ? `<dl class="ax-faits">${faits.map(([l, v]) => `<div><dt>${l}</dt><dd>${v}</dd></div>`).join('')}</dl>` : ''}${ecartDate(m, a)}
+      ${(a.non_lues || []).length ? `<div class="alerte warn mt">${C.icon('alerte')}<div><b>Pièces non lues</b><p>${a.non_lues.map(p => `${esc(p.nom)} (${esc(p.raison)})`).join(' ; ')}</p></div></div>` : ''}
+      ${lues.length ? `<p class="foot-note" tabindex="0" data-tip="${esc(lues.join('\n'))}">${C.icon('info')}Lu dans ${pl(lues.length, 'pièce')}${a.le ? ` le ${esc(new Date(a.le).toLocaleDateString('fr-FR'))}` : ''}. Vérifie dans les pièces avant de déposer.</p>` : ''}`)}
+    <section class="card ax-x" data-v="x"><div class="bandh"><h2>Exigences</h2><span class="sub"><b data-axn="v">${k.v} / ${k.n}</b> vérifiées</span></div>
+      <div class="ao-barre ax-barre"><i id="axbarre" style="width:${k.n ? k.v / k.n * 100 : 0}%"></i></div>
+      <div class="ax-outils"><label class="pipe-q"><span class="sr">Chercher une exigence</span>${C.icon('search')}<input type="search" id="axq" placeholder="Délai, maintenance, art. 3…" value="${esc(x.q)}" autocomplete="off"></label>
+        ${filtreLot ? `<select id="axlot" aria-label="Lot"><option value="">Tous les lots</option>${lots.map(l => `<option value="${esc(numLot(l))}" ${x.lot === numLot(l) ? 'selected' : ''}>Lot ${esc(numLot(l))}, ${esc(l.intitule)}</option>`).join('')}</select>` : ''}
+        <div class="seg" role="radiogroup" aria-label="Exigences affichées">${[['toutes', 'Toutes'], ...(nuance ? [['obligatoires', 'Obligatoires']] : []), ['verifier', 'À vérifier']].map(([f, l]) => `<button role="radio" aria-checked="${x.f === f}" data-axf="${f}">${l}</button>`).join('')}</div></div>
+      <div id="axl">${listeEx(m)}</div></section>
+    ${(a.questions_acheteur || []).length ? bloc('e', "Questions à l'acheteur", `<button class="btn sm ghost" id="axcopier">${C.icon('copy')}Copier</button>`, `<ul class="ao-ul">${a.questions_acheteur.map(q => `<li>${esc(q)}</li>`).join('')}</ul>`, ' ax-fin') : ''}
+  </div>
+  <div class="ax-cote">
+    ${(a.points_attention || []).length ? bloc('e', 'À surveiller', '', `<ul class="ax-pts">${a.points_attention.map(p => `<li>${C.icon('alerte')}<span>${esc(p)}</span></li>`).join('')}</ul>`) : ''}
+    ${fournir.length ? bloc('f', 'À fournir', `<span class="sub"><b data-axn="p">${k.p} / ${k.np}</b> prêtes</span>`, fournir.map((p, i) => `<label class="check ao-check"><input type="checkbox" data-aopiece="${i}" ${prete(c, p, i) ? 'checked' : ''}><span>${esc(p.piece)}${p.detail ? `<small>${esc(p.detail)}</small>` : ''}</span></label>`).join('')) : ''}
+    ${(a.dates || []).length ? bloc('e', 'Dates', '', `<ul class="ax-dates">${a.dates.slice().sort((p, q) => String(p.date || '9').localeCompare(String(q.date || '9'))).map(d => `<li><b>${esc(fdateIso(d.date)) || 'Date à préciser'}${d.heure ? ` à ${esc(d.heure)}` : ''}</b><span>${esc(d.libelle)}</span><div class="ax-m">${sourceHtml(m, d.source)}</div></li>`).join('')}</ul>`) : ''}
+    ${(a.criteres || []).length ? bloc('e', 'Notation', '', a.criteres.map(q => `<div class="ao-crit"><div class="ao-crit-l"><b>${esc(q.libelle)}</b><span>${q.poids != null ? `${esc(q.poids)} %` : ''}</span></div>${q.poids != null ? `<div class="ao-barre"><i style="width:${Math.max(2, Math.min(100, +q.poids || 0))}%"></i></div>` : ''}${(q.sous_criteres || []).length ? `<small>${q.sous_criteres.map(esc).join('<br>')}</small>` : ''}</div>`).join('')) : ''}
+    ${lots.length ? bloc('e', lots.length > 1 ? `${lots.length} lots` : 'Lot unique', '', `<ul class="ax-lots">${lots.map(l => `<li>${lots.length > 1 ? `<span class="ax-num">${esc(numLot(l))}</span>` : ''}<div><b>${esc(l.intitule)}</b>${l.description ? `<small>${esc(l.description)}</small>` : ''}<small>${[metierLot(l.metier), esc(l.quantites || '')].filter(Boolean).join(' · ')}</small></div></li>`).join('')}</ul>`) : ''}
+  </div></div></div>`;
 };
+// Où en est la réponse, et l'affaire du pipeline : à côté des onglets.
+const suiviAo = m => { const r = M.reponse(m.id);
+  return `<div class="ao-suivi"><label><span>Suivi</span><select id="aostatut">${STATUTS.map(([k, l]) => `<option value="${k}" ${(r ? r.statut : 'a_etudier') === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    ${affaireDe(m.id) ? `<button class="btn" data-go="pipeline">${C.icon('check')}Affaire</button>` : `<button class="btn" data-opp="${esc(m.id)}">${C.icon('ajout')}Créer l'affaire</button>`}</div>`; };
 
 C.screens.marche = { render() {
   const m = M.marche(S.marche);
   if (!m) return `<div class="head"><div><h1>Appel d'offres introuvable</h1><p>Il a pu être retiré, ou sa date limite est passée.</p></div></div><section class="card"><div class="acts"><button class="btn" data-go="radar">${C.icon('fleche')}Revenir aux marchés publics</button></div></section>`;
-  const o = S.mOnglet || 'pieces', l = m._ligne || {}, n = M.pieces(m.id).length, a = M.analyse(m.id);
+  const o = S.mOnglet === 'exigences' ? 'exigences' : 'pieces', l = m._ligne || {}, n = M.pieces(m.id).length, a = M.analyse(m.id);
   return `<p class="ao-retour"><a href="#radar">← Marchés publics</a></p>
   <div class="head ao-head"><div><h1>${esc(m.titre)}</h1><p>${esc(m.acheteur)} · ${esc(m.type)} · ${esc(m.estim)}${m.lie ? ` · <a href="#" data-compte="${esc(m.lie)}">${esc((C.compte(m.lie) || {}).nom || 'compte')}</a>` : ''}</p>${saisie(m) && peut(m) ? `<p><button class="btn sm ghost" data-modmarche="${esc(m.id)}">${C.icon('fiche')}Modifier la consultation</button></p>` : ''}</div>
     <div class="ao-lim-g"><span class="borne ${m.limite.j <= 15 ? 'r' : ''}" style="--borne:var(--${C.mc(m.metier)})"><b>J-${m.limite.j}</b></span><span><small>Réponse avant le</small><b>${esc(jourLimite(l))}${heure(l) ? ` à ${esc(heure(l))}` : ''}</b></span></div></div>
-  <div class="seg ao-onglets" role="tablist">${ONGLETS.map(([k, t]) => `<button role="tab" aria-checked="${o === k}" aria-selected="${o === k}" data-aotab="${k}">${t}${k === 'pieces' && n ? ` <span class="ao-n">${n}</span>` : k === 'exigences' && a ? ` <span class="ao-n">${(a.exigences || []).length}</span>` : ''}</button>`).join('')}</div>
-  <div class="grid g2 mt">${o === 'exigences' ? ongletExigences(m) : o === 'reponse' ? ongletReponse(m) : ongletPieces(m)}</div>`;
+  <div class="ao-entre"><div class="seg ao-onglets" role="tablist">${ONGLETS.map(([k, t]) => `<button role="tab" aria-checked="${o === k}" aria-selected="${o === k}" data-aotab="${k}">${t}${k === 'pieces' && n ? ` <span class="ao-n">${n}</span>` : k === 'exigences' && a ? ` <span class="ao-n">${(a.exigences || []).length}</span>` : ''}</button>`).join('')}</div>${suiviAo(m)}</div>
+  ${o === 'exigences' ? ongletExigences(m) : `<div class="grid g2 mt">${ongletPieces(m)}</div>`}`;
 }, after() {
   document.querySelectorAll('[data-r="radar"]').forEach(a => a.setAttribute('aria-current', 'page'));
   const m = M.marche(S.marche); if (m) M.marquerVu(m.id).then(M.badge);
-  if (S.aoCible) { const el = document.getElementById(S.aoCible); S.aoCible = null; if (el) { el.scrollIntoView({ block: 'center' }); const ta = el.querySelector('textarea'); if (ta) ta.focus(); } }
   const z = document.getElementById('aodepot');
   if (z && m) {
     z.addEventListener('dragover', e => { e.preventDefault(); z.classList.add('sur'); });
@@ -447,16 +498,6 @@ const analyser = async id => {
   try { const a = await M.analyser(id); C.toast(`DCE analysé : ${pl((a.exigences || []).length, 'exigence relevée', 'exigences relevées')}`); S.mOnglet = 'exigences'; }
   catch (e) { C.toast(message(e)); } finally { occupe(id, null); }
 };
-const rediger = async id => {
-  occupe(id, 'redaction');
-  try { const n = await M.rediger(id, (i, t) => { S.aoAvance = t > 1 ? `Rédaction ${i + 1} / ${t}…` : 'Rédaction…'; C.rafraichir(); }); C.toast(n ? `${pl(n, 'réponse proposée', 'réponses proposées')} : relis-les` : 'Toutes les exigences ont déjà une réponse'); }
-  catch (e) { C.toast(message(e)); } finally { S.aoAvance = null; occupe(id, null); }
-};
-const voirDocument = id => {
-  const m = M.marche(id); if (!m) return;
-  C.modal(`<h2>Mémoire technique</h2><p class="sub">${esc(m.acheteur)}, ${esc(m.titre)}</p>
-    <div class="acts"><button class="btn pri" id="aoimprimer">${C.icon('print')}Imprimer ou PDF</button><button class="btn" data-close>Fermer</button></div>${M.document(id)}`, true);
-};
 const ecrire = (p, ok) => Promise.resolve(p).then(() => { if (ok) C.toast(ok); }).catch(e => C.toast(message(e)));
 
 document.addEventListener('click', e => {
@@ -477,17 +518,17 @@ document.addEventListener('click', e => {
   else if (t.id === 'aodce' && id) recuperer(id);
   else if (t.id === 'aofenetre' && S.aoManuel && fenetre()) fenetre().ouvrir(S.aoManuel.page, S.aoManuel.id).catch(err => C.toast(message(err)));
   else if ((t.id === 'aoimport' || t.id === 'aodepot') && id && !M.travail(id)) choisirEtImporter(id).catch(err => C.toast(message(err)));
-  else if (t.dataset.lire) M.lire(t.dataset.lire);
+  else if (t.dataset.lire) M.lire(t.dataset.lire, +t.dataset.page || 0);
   else if (t.dataset.aodl) enregistrerPiece(t.dataset.aodl).catch(err => C.toast(message(err)));
   else if (t.dataset.aopret) {
     if (t.dataset.confirme !== '1') { t.dataset.confirme = '1'; t.classList.remove('ico'); t.textContent = 'Confirmer'; return; }
     ecrire(St().supprimer('marches_pieces', t.dataset.aopret), 'Pièce retirée du dossier');
   }
   else if (t.id === 'aoanalyse' && id) analyser(id);
-  else if (t.dataset.aorepgo) { S.mOnglet = 'reponse'; S.aoCible = 'rep-' + t.dataset.aorepgo; C.rafraichir(); }
-  else if (t.id === 'aorediger' && id) rediger(id);
-  else if (t.id === 'aodoc' && id) voirDocument(id);
-  else if (t.id === 'aoimprimer') Promise.resolve(window.Natif.imprimer()).catch(err => C.toast(`Impression impossible : ${message(err)}`));
+  else if (t.dataset.axvue && id) { vueAx(id).vue = t.dataset.axvue; t.closest('.ax').dataset.vue = t.dataset.axvue;
+    document.querySelectorAll('[data-axvue]').forEach(b => b.setAttribute('aria-checked', String(b === t))); }
+  else if (t.dataset.axf && id) { vueAx(id).f = t.dataset.axf; majListe(M.marche(id)); }
+  else if (t.id === 'axcopier' && id) C.suivi.copier((M.analyse(id).questions_acheteur || []).join('\n')).then(ok => C.toast(ok ? 'Questions copiées' : "La copie n'est pas autorisée ici"));
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -497,15 +538,14 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('change', e => {
   const t = e.target, id = S.marche; if (!id || !t.closest || !t.closest('#view')) return;
-  if (t.dataset.rep) ecrire(M.repondre(id, t.dataset.rep, t.value));
-  else if (t.id === 'aocomp') ecrire(M.enregistrerReponse(id, {}, { comprehension: t.value.slice(0, 2500) }));
-  else if (t.id === 'aometh') ecrire(M.enregistrerReponse(id, {}, { methodologie: t.value.slice(0, 3000) }));
-  else if (t.id === 'aostatut') ecrire(M.enregistrerReponse(id, { statut: t.value }), 'Statut enregistré');
-  else if (t.id === 'aocompte') ecrire(M.enregistrerReponse(id, { compte_id: t.value || null }), t.value ? 'Compte rattaché' : 'Compte détaché');
-  else if (t.dataset.aoref) { const l = M.contenu(id).references.map(String).filter(x => x !== t.dataset.aoref); if (t.checked) l.push(t.dataset.aoref); ecrire(M.enregistrerReponse(id, {}, { references: l })); }
-  else if (t.dataset.aoschema) { const l = M.contenu(id).schemas.filter(x => x !== t.dataset.aoschema); if (t.checked) l.push(t.dataset.aoschema); ecrire(M.enregistrerReponse(id, {}, { schemas: l })); }
-  else if (t.dataset.aopiece) { const i = +t.dataset.aopiece, l = (M.contenu(id).pieces_ok || []).filter(x => x !== i); if (t.checked) l.push(i); ecrire(M.enregistrerReponse(id, {}, { pieces_ok: l })); }
+  if (t.id === 'aostatut') ecrire(M.enregistrerReponse(id, { statut: t.value }), 'Statut enregistré');
+  else if (t.id === 'axlot') { vueAx(id).lot = t.value; majListe(M.marche(id)); }
+  else if (t.dataset.axok || t.dataset.aopiece) {
+    const piece = !!t.dataset.aopiece, l = t.closest('.ax-e'); if (l) l.classList.toggle('ok', t.checked);
+    ecrire(M.cocher(id, piece ? 'piece' : 'exigence', piece ? +t.dataset.aopiece : t.dataset.axok, t.checked).then(() => { const m = M.marche(id); if (m) majCompteurs(m); }));
+  }
 });
+document.addEventListener('input', e => { if (e.target.id !== 'axq' || !S.marche) return; const m = M.marche(S.marche); if (m) { vueAx(m.id).q = e.target.value; majListe(m); } });
 document.addEventListener('submit', e => {
   if (e.target.id !== 'aourl_f') return;
   e.preventDefault();

@@ -1,7 +1,7 @@
 // Lecteur de documents : tout se lit dans Co'Pro, sans logiciel ni envoi à un service extérieur.
 // PDF, images, Word (.docx, .doc), Excel (.xlsx, .xlsm, .xlsb, .xls, .csv), PowerPoint (.pptx, .ppt), OpenDocument (.odt,
 // .ods, .odp), RTF, courriels (.eml, .msg), pages web, texte, et archives zip dont chaque fichier s'ouvre à son tour.
-// Lecteur.ouvrir({ nom, sous, lire: async () => octets }) : fenêtre de lecture
+// Lecteur.ouvrir({ nom, sous, page, lire: async () => octets }) : fenêtre de lecture (page : PDF ouvert à cette page)
 // Lecteur.contenu(octets, nom) -> Promise<{ html | feuilles | pieces | url… }> ; Lecteur.enHtml(octets, format) -> HTML sûr
 // Lecteur.nombre(valeur, format Excel, base1904) -> texte affiché (« 1 234,50 € », « 14/12/2026 »)
 // Classeur : { feuilles: [{ nom, lignes: [[{ v, s, t }]], fusions: [[l1, c1, l2, c2]], largeurs, colonnesCachees, lignesCachees }],
@@ -437,9 +437,9 @@ const alerte = (t, genre = 'info') => `<div class="alerte ${genre}">${C().icon(g
 const poids = n => (n ? D().taille(n) : '');
 const listePieces = l => `<div class="lx-pieces">${l.map((p, i) => `<button type="button" class="lx-piece" data-lxpiece="${i}">${C().icon('doc')}<span>${esc(p.nom)}</span><small>${esc(poids(p.taille))}</small></button>`).join('')}</div>`;
 const dessiner = r => {
-  const nom = pile[pile.length - 1].nom;
+  const { nom, page } = pile[pile.length - 1];
   if (r.genre === 'pdf') return navigator.pdfViewerEnabled === false ? `<p class="lx-seul"><a class="btn pri" href="${r.url}" target="_blank" rel="noopener">Ouvrir le PDF</a></p>`
-    : `<iframe class="ao-pdf" src="${r.url}" title="${esc(nom)}"></iframe><p class="foot-note">${C().icon('info')}Le PDF ne s'affiche pas ? <a href="${r.url}" target="_blank" rel="noopener">Ouvrir à part</a> ou enregistre-le.</p>`;
+    : `<iframe class="ao-pdf" src="${r.url}${page > 0 ? `#page=${+page}` : ''}" title="${esc(nom)}"></iframe><p class="foot-note">${C().icon('info')}Le PDF ne s'affiche pas ? <a href="${r.url}" target="_blank" rel="noopener">Ouvrir à part</a> ou enregistre-le.</p>`;
   if (r.genre === 'image') return `<img class="ao-img" src="${r.url}" alt="${esc(nom)}">`;
   if (r.genre === 'archive') return r.pieces.length ? `<p class="sub">Archive : choisis le fichier à lire.</p>${listePieces(r.pieces)}` : alerte('Cette archive est vide.');
   if (r.genre === 'courriel') return `<div class="ao-doc-lu">${r.html}</div>${r.pieces.length ? `<h3>Pièces jointes</h3>${listePieces(r.pieces)}` : ''}`;
