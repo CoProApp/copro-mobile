@@ -618,12 +618,14 @@ const preparer = async plans => {
   const viv = {}; TABLES.forEach(t => { viv[t] = S.lignes(t); });
   const E = {}; TABLES.forEach(t => { E[t] = []; });
   const parCle = new Map(viv.catalogue_produits.map(r => [`${r.famille}|${r.reference}`, String(r.id)])), ids = new Map();
+  // Les photos ne viennent pas des tarifs : un import de prix garde celles du produit.
+  const anciens = new Map(viv.catalogue_produits.map(r => [String(r.id), r])), photos = id => { const a = (anciens.get(id) || {}).attributs || {}; return { ...(a.image ? { image: a.image } : {}), ...(a.vues ? { vues: a.vues } : {}) }; };
   const idP = ([fa, ref]) => ids.get(`${fa}|${ref}`);
   for (const plan of plans) for (const p of plan.produits) {
     const k = `${p.famille}|${p.reference}`; if (ids.has(k)) continue;
     const id = parCle.get(k) || await idDe('produit:' + k); ids.set(k, id);
     E.catalogue_produits.push({ id, famille: p.famille, reference: p.reference, marque: p.marque || null, modele: p.modele || null, libelle: p.libelle, fournisseur: p.fournisseur || null,
-      pa: rd(p.pa), pv: rd(p.pv), fas_pa: rd(p.fas_pa), fas_pv: rd(p.fas_pv), periodicite: p.periodicite || 'unique', unite: p.unite || null, attributs: jsonb({ ...p.attributs, source: plan.source }),
+      pa: rd(p.pa), pv: rd(p.pv), fas_pa: rd(p.fas_pa), fas_pv: rd(p.fas_pv), periodicite: p.periodicite || 'unique', unite: p.unite || null, attributs: jsonb({ ...p.attributs, ...photos(id), source: plan.source }),
       cout_page_min_nb: rd(p.cout_page_min_nb, 5), cout_page_min_couleur: rd(p.cout_page_min_couleur, 5), pack_sav_min_trimestre: rd(p.pack_sav_min_trimestre),
       volume_min_trimestre_nb: rd(p.volume_min_trimestre_nb, 0), volume_min_trimestre_couleur: rd(p.volume_min_trimestre_couleur, 0), actif: p.actif !== false, valide_du: null, valide_au: null, deleted_at: null });
   }

@@ -148,6 +148,8 @@ const sql = () => (estTauri && T.sql) || null;
 // par la commande imprimer de l'appli (boîte d'impression du système).
 const estMac = /Macintosh|Mac OS X/i.test(navigator.userAgent);
 const imprimer = async () => {
+  // Photos du catalogue encore en route (offres) : sans cette attente, la page partirait sans elles.
+  if (window.Config && window.Config.imagesPretes) await window.Config.imagesPretes();
   if (estTauri && estMac) return invoke('imprimer');
   window.print();
 };

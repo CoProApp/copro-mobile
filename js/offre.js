@@ -103,16 +103,27 @@ const entretien = (d, m) => { const L = m.entretien; if (!d.entretien || !L.leng
 
 // ---------- Copieur : une page par machine, puis le budget ----------
 const PUCE = { g: 0, e: 0.018, k: 0.98 };
+const puce = (x, y) => `<div class="ofr" style="${boite(x, y - 12.5, 8, 8)};background:${BLEU};transform:rotate(45deg)"></div>`;
+// Colonne de droite : la photo (x.photo, celle du catalogue pour la configuration vendue, remplie après coup ; celle de la
+// fiche en attendant, ou à défaut), puis les équipements choisis. x.dessin : la démonstration seulement.
+const visuelMachine = (m, x) => { const f = x.fiche || {}, secours = f.photo && m.images[f.photo] || '', brut = (x.config || []).map(t => ({ t, n: lignes(t, 430, 11, PUCE) })), nb = brut.reduce((t, l) => t + l.n, 0);
+  const pas = 34 * Math.max(0.7, Math.min(1, 12 / Math.max(1, nb))), hc = nb ? 62 + nb * pas : 0, image = x.photo || secours || x.dessin, leg = image && x.approche ? 34 : 0, h = Math.min(nb ? 640 : 760, 2060 - 1120 - hc - leg - (nb ? 40 : 0));
+  // Liste longue : lettres plus petites, donc des lignes à recompter.
+  const corps = 11 * Math.min(1, pas / 31), conf = corps < 11 ? brut.map(l => ({ t: l.t, n: lignes(l.t, 430, corps, PUCE) })) : brut;
+  const c = !x.photo && secours && !nb && f.cadre, photo = !image ? '' : c ? I(secours, c.x, c.y, c.w, c.h, 'object-fit:contain')
+    : `<div class="ofm" style="${boite(930, 1120, 470, h)}">${x.photo || ''}${secours ? `<img class="mc" src="${secours}" alt="">` : x.photo ? '' : x.dessin}</div>`;
+  let y = image ? 1120 + h + leg + 48 : 1185; const t = nb ? T(930, y, 15, 'VOTRE CONFIGURATION', { c: VERT, k: 0.95, e: 0.045, m: 470 }) : ''; y += 48;
+  return `${photo}${leg ? T(1165, 1120 + h + 24, 7.5, 'Photo non contractuelle', { g: 0, c: '#7d848c', a: 'c' }) : ''}${t}${conf.map(l => { const b = `${puce(940, y)}${P(966, y, 430, corps, pas, esc(l.t), PUCE)}`; y += l.n * pas; return b; }).join('')}`; };
 const materiel = (d, m, x) => { const f = x.fiche || {}, perso = f.haut && m.images[f.haut], hh = perso && f.haut_h ? f.haut_h : 731; let y = 1185;
   const titre = `${x.q > 1 ? x.q + ' x ' : ''}${f.titre || x.nom}`.toLocaleUpperCase('fr-FR'), nl = l => lignes(l, 690, 11, PUCE);
   // Fiche plus longue que celle du modèle : l'interligne se resserre pour rester sur la page.
   const sect = x.sections.filter(s => s.lignes.length), n = sect.reduce((t, s) => t + s.lignes.reduce((a, l) => a + nl(l), 0), 0), pas = 37.5 * Math.max(0.6, Math.min(1, (2050 - 1140 - sect.length * 135) / Math.max(1, n * 37.5)));
   const corps = sect.map(s => { const t = T(152, y, 23, esc(s.titre), { c: VERT, k: 0.95, e: 0.045, m: 700 }); let z = y + 55;
-    const l = s.lignes.map(q => { const b = `<div class="ofr" style="${boite(164.5, z - 12.5, 8, 8)};background:${BLEU};transform:rotate(45deg)"></div>${P(196, z, 690, 11 * Math.min(1, pas / 33), pas, esc(q), PUCE)}`; z += nl(q) * pas; return b; }).join('');
+    const l = s.lignes.map(q => { const b = `${puce(164.5, z)}${P(196, z, 690, 11 * Math.min(1, pas / 33), pas, esc(q), PUCE)}`; z += nl(q) * pas; return b; }).join('');
     y = z + 89; return t + l; }).join('');
-  const c = f.cadre || { x: 940, y: 1131, w: 440, h: 730 }, photo = f.photo && m.images[f.photo] && !x.vue ? I(m.images[f.photo], c.x, c.y, c.w, c.h, 'object-fit:contain') : `<div class="ofm" style="${boite(930, 1120, 470, 760)}">${x.photo || ''}</div>`;
+
   return page('materiel', `${perso ? bandeau(perso, hh, f.haut_g || 81.6, 100) : (m.images.materiel_haut ? I(m.images.materiel_haut, 0, -28, 1488, 731, `object-fit:cover;object-position:100% 50%;${biais(80.4, 99.9)}`) : bandeau('', 703, 81.6, 100))}${perso ? R(0, 370, 149, 446, VERT) : R(0, 259, 143, 446, VERT)}${T(746, 898, 30, 'MATERIEL PROPOSÉ', { e: 0.02, l: 748, a: 'c' })}
-    ${T(748, 970, 19, `<span class="ofs">${esc(titre)}</span>`, { k: 0.86, e: 0.055, m: 1180, a: 'c' })}${corps}${photo}`)
+    ${T(748, 970, 19, `<span class="ofs">${esc(titre)}</span>`, { k: 0.86, e: 0.055, m: 1180, a: 'c' })}${corps}${visuelMachine(m, x)}`)
     + (f.suite && f.suite.length && f.suite.some(z => m.images[z.image]) ? page('suite', f.suite.map(z => I(m.images[z.image], z.x, z.y, z.w, z.h, 'object-fit:contain')).join('')) : ''); };
 
 // Budget : des blocs posés l'un sous l'autre ; ce qui ne tient pas passe sur une page « suite ».

@@ -100,13 +100,22 @@ const genre = p => { const t = `${p.nom || ''} ${p.g || ''} ${p.d || ''}`;
   if (/projecteur/i.test(p.nom || '')) return 'projecteur'; if (/traceur|grand format|plotter/i.test(t)) return 'traceur'; if (/projecteur/i.test(t)) return 'projecteur';
   if (p.f === 'copieurs' || /copieur|multifonction|imprimante/i.test(t)) return /\bA4\b/.test(t) ? 'a4' : 'a3';
   return 'autre'; };
-const modulesDe = opts => { const m = { tiroirs: 0, meuble: false, grand: false, lct: false, fin: null, fax: false, badge: false, wifi: false, bacs: 0 };
-  (opts || []).forEach(id => { const o = opt(id); if (!o) return; const n = o.nom || '', k = natureDe(id);
-    if (k === 'meuble') { m.meuble = true; const x = n.match(/(\d)\s*(bacs?|tiroirs?|cassettes?)/i); if (x) m.tiroirs = Math.max(m.tiroirs, +x[1]); else if (/\bbac\b|cassette|tiroir/i.test(n)) m.tiroirs = Math.max(m.tiroirs, 1); if (/grande capacit|\blct\b/i.test(n)) m.grand = true; }
-    else if (k === 'papier') { if (/grande capacit|\blct\b/i.test(n)) { if (o.g && /socle/i.test(o.g)) { m.meuble = true; m.grand = true; } else m.lct = true; } else m.bacs++; }
-    else if (k === 'finition') m.fin = /brochure|livret/i.test(n) ? 'brochure' : /ext/i.test(n) || /finiss/i.test(n) && !/int/i.test(n) ? 'externe' : m.fin || 'interne';
-    else if (k === 'connectivite') { if (/fax/i.test(n)) m.fax = true; if (/wi-?fi|sans fil/i.test(n)) m.wifi = true; }
-    else if (k === 'securite') { if (/badge|carte|lecteur/i.test(n)) m.badge = true; } });
+// Modules lus dans le nom des options. Verrous, kits, supports de lecteur, unités de transport, perforation, pliage…
+// portent le nom d'un module sans en être un : ils ne changent pas l'allure de la machine.
+const ACCESSOIRE = /verr?ou|docuware|\bkits?\b|guide|m[ée]moire|lecteur|compteur|cartadis|plafond|mural|bobine|rouleau|c[âa]bles?\b|connecteur|garantie|licence|formation|installation|livraison|reprise|abonnement|ticket|appel|technique|sortie|r[ée]cup|enveloppe|transport|trieu|^\s*(?:module de |unit[ée] (?:de )?)?(?:perfor|pliage)|^\s*unit[ée] sans/i;
+const FINISSEUR = /agraf|finiss|finition|brochure|livret/i, MEUBLE = /socle|meuble|chariot|pi[ée]tement|roulettes|^\s*supports?\b/i, PAPIER = /\bbacs?\b|cassette|magasin|tiroir/i;
+const GRANDE = /grande? capa|\blct\b|\bk7\b|tandem/i;
+const nbBacs = n => { const x = n.match(/(\d)\s*(?:[x*×]\s*\d{3}|bacs?\b|tiroirs?\b|cassettes?\b|magasins?\b)/i); return x ? +x[1] : 0; };
+const modulesDe = opts => { const m = { tiroirs: 0, meuble: false, grand: false, lct: false, fin: null, fax: false, badge: false, wifi: false, bacs: 0 }, force = { interne: 1, externe: 2, brochure: 3 };
+  (opts || []).forEach(id => { const o = opt(id); if (!o) return; const n = String(o.nom || '').replace(/\((?:pour|max|pas)\b[^)]*\)/gi, ' '), k = natureDe(id), socle = MEUBLE.test(n) || /socle|meuble/i.test(o.g || '');
+    if (k === 'connectivite') { if (/fax/i.test(n)) m.fax = true; if (/wi-?fi|sans fil/i.test(n)) m.wifi = true; return; }
+    if (k === 'securite') { if (/badge|carte|lecteur/i.test(n)) m.badge = true; return; }
+    if (k === 'logiciels' || ACCESSOIRE.test(n)) return;
+    // Grande capacité : sous la machine (socle, tandem), sinon posée à côté.
+    if (GRANDE.test(n)) { if (!/lat[ée]ral/i.test(n) && (socle || /tandem/i.test(n))) { m.meuble = true; m.grand = true; } else m.lct = true; }
+    else if (socle) { m.meuble = true; m.tiroirs = Math.max(m.tiroirs, nbBacs(n) || (PAPIER.test(n) ? 1 : 0)); }
+    else if (FINISSEUR.test(n)) { const f = /brochure|livret/i.test(n) ? 'brochure' : /\bint/i.test(n) ? 'interne' : /ext/i.test(n) || /finiss|finition/i.test(n) ? 'externe' : 'interne'; if (!m.fin || force[f] > force[m.fin]) m.fin = f; }
+    else if (PAPIER.test(n)) m.bacs += nbBacs(n) || 1; });
   return m; };
 const tiroir = (x, y, w, h, cls) => `<rect class="${cls}" x="${x}" y="${y}" width="${w}" height="${h}" rx="2"/><rect class="mc-poi" x="${x + w / 2 - 14}" y="${y + h / 2 - 2.5}" width="28" height="5" rx="2.5"/>`;
 // Copieur de face : le corps (scanner, sortie, moteur avec ses bacs), posé sur son meuble ou au sol, modules autour.
@@ -149,11 +158,15 @@ const disponible = () => !!(window.Supa && window.Copro && !window.Copro.estDemo
 const lienImage = async chemin => { if (!chemin || !disponible()) return null; const c = liens.get(chemin); if (c && c.exp > Date.now()) return c.url;
   try { const url = await window.Supa.lienSigne(chemin, 3600, SEAU); if (url) liens.set(chemin, { url, exp: Date.now() + 50 * 60e3 }); return url; } catch (e) { console.warn('Photo du catalogue :', e.message); return null; } };
 const imageDonnees = async chemin => { if (donnees.has(chemin)) return donnees.get(chemin); const url = await lienImage(chemin); if (!url) return null;
-  try { const b = await (await fetch(url)).blob(); const d = await new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = ko; r.readAsDataURL(b); }); donnees.set(chemin, d); return d; } catch (e) { return url; } };
+  try { const rep = await fetch(url); if (!rep.ok) { liens.delete(chemin); return null; } const b = await rep.blob(); const d = await new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = ko; r.readAsDataURL(b); }); donnees.set(chemin, d); return d; } catch (e) { return url; } };
 // Images marquées data-cfgimg="chemin" dans une zone : remplies quand le lien arrive ; sans photo, le dessin reste.
-const remplirImages = async zone => { if (!zone) return; await Promise.all([...zone.querySelectorAll('img[data-cfgimg]')].map(async img => {
-  const d = await imageDonnees(img.dataset.cfgimg); if (!d || !img.isConnected) return; img.src = d; img.hidden = false; const alt = img.parentNode.querySelector('.mc'); if (alt && img.dataset.remplace !== undefined) alt.hidden = true;
-  const fig = img.closest('figure'), src = fig && fig.querySelector('[data-cfgsrc]'); if (src) src.hidden = false; })); };
+// Ce qui se charge est gardé dans « enCours » : l'impression l'attend (imagesPretes), 15 secondes au plus.
+const enCours = new Set();
+const remplirImages = zone => { if (!zone) return Promise.resolve(); const p = Promise.all([...zone.querySelectorAll('img[data-cfgimg]')].map(async img => {
+  const d = await imageDonnees(img.dataset.cfgimg); if (!d || !img.isConnected) return; if (!await new Promise(ok => { img.onload = () => ok(true); img.onerror = () => ok(false); img.src = d; })) return; img.hidden = false; const alt = img.parentNode.querySelector('.mc'); if (alt && img.dataset.remplace !== undefined) alt.hidden = true;
+  const fig = img.closest('figure'), src = fig && fig.querySelector('[data-cfgsrc]'); if (src) src.hidden = false; })).then(() => {});
+  enCours.add(p); p.catch(() => {}).then(() => enCours.delete(p)); return p; };
+const imagesPretes = () => (enCours.size ? Promise.race([Promise.allSettled([...enCours]), new Promise(ok => setTimeout(ok, 15000))]).then(() => {}) : Promise.resolve());
 // Photo envoyée par un administrateur : réduite (1 200 px au plus, JPEG sur fond blanc), déposée, reliée au produit.
 const preparerPhoto = fichier => new Promise((ok, ko) => { if (!/^image\/(jpeg|png|webp)$/.test(fichier.type)) return ko(new Error('Photo en JPEG, PNG ou WebP'));
   if (fichier.size > 15e6) return ko(new Error('Photo trop lourde (15 Mo au plus)'));
@@ -171,20 +184,46 @@ const deposerPhoto = async (produitId, fichier, source) => { const St = window.S
   await St.enregistrer('catalogue_produits', { id: String(produitId), attributs: { ...a, image: { chemin, source: src, le: window.Outils.jourISO(new Date()) } } });
   return chemin; };
 
-// ---------- Vues avec finisseur ----------
-// attributs.vues d'un modèle : [{ chemin, source, finition: 'interne' | 'externe' | 'brochure' }]. La photo montrée suit
-// le finisseur choisi ; un finisseur externe prend la vue « brochure » à défaut (même module posé à côté), sinon la photo du modèle.
+// ---------- Vues par configuration ----------
+// attributs.vues d'un modèle : [{ chemin, source, finition: null | 'interne' | 'externe' | 'brochure', bacs: 0 à 4 (magasins
+// ajoutés), grand (magasin grande capacité sous la machine), lateral (grande capacité à côté), socle (meuble simple) }].
+// attributs.image, la photo du modèle, montre la machine nue, sauf si elle porte sa propre « vue ».
+// La photo montrée est celle de la configuration choisie, sinon la plus proche ; photoDe dit alors ce qui diffère.
 const VUES = ['interne', 'externe', 'brochure'];
 const attrs = r => (r && r.attributs && typeof r.attributs === 'object' && !Array.isArray(r.attributs) ? r.attributs : {});
+const CHAMPS_VUE = ['finition', 'bacs', 'grand', 'lateral', 'socle'];
+// Vue lue (ancienne écriture : le seul nom du finisseur) ; null si elle n'est pas reconnue.
+const lireVue = v => { if (typeof v === 'string') v = { finition: v }; if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const finition = v.finition == null ? null : v.finition, bacs = v.bacs == null ? 0 : v.bacs; if ((finition !== null && !VUES.includes(finition)) || !Number.isInteger(bacs) || bacs < 0 || bacs > 4) return null;
+  return { finition, bacs, grand: v.grand === true, lateral: v.lateral === true, socle: v.socle === true }; };
+const cleVue = v => CHAMPS_VUE.map(c => String(v[c])).join('|'), NUE = lireVue({}), estNue = v => cleVue(v) === cleVue(NUE);
 const vuesDe = id => { const St = window.Store, r = St && St.ligne ? St.ligne('catalogue_produits', String(id)) : null, v = attrs(r).vues;
-  return Array.isArray(v) ? v.filter(x => x && typeof x.chemin === 'string' && x.chemin && VUES.includes(x.finition)) : []; };
-const photoDe = (p, opts) => { if (!p) return null; const fin = modulesDe(opts).fin, v = fin ? vuesDe(p.id) : [];
-  const x = v.find(y => y.finition === fin) || (fin === 'externe' || fin === 'brochure' ? v.find(y => y.finition !== 'interne') : null);
-  return x ? { chemin: x.chemin, source: String(x.source || ''), vue: x.finition } : p.image || null; };
+  return Array.isArray(v) ? v.map(x => { const l = x && typeof x.chemin === 'string' && x.chemin ? lireVue(x) : null; return l && { ...l, chemin: x.chemin, source: String(x.source || '') }; }).filter(Boolean) : []; };
+const configDe = opts => { const m = modulesDe(opts); return { finition: m.fin, bacs: Math.min(4, m.tiroirs + m.bacs), grand: m.grand, lateral: m.lct, socle: m.meuble && !m.grand && !m.tiroirs }; };
+// Écart entre la configuration et une vue : jamais un finisseur qui n'a pas été choisi (seul le finisseur externe peut tenir
+// lieu de finisseur brochure) ; montrer un module en trop coûte plus que d'en oublier un (le client ne doit pas croire qu'il l'a).
+const ecartVue = (c, v) => { let n = 0;
+  if (v.finition !== c.finition) { if (v.finition && !(v.finition === 'externe' && c.finition === 'brochure')) return Infinity; n += v.finition ? 10 : 40; }
+  const d = v.bacs - c.bacs; n += d > 0 ? d * 5 : -d * 3;
+  if (v.grand !== c.grand) n += v.grand ? 9 : 6; if (v.lateral !== c.lateral) n += v.lateral ? 8 : 4; if (v.socle !== c.socle) n += v.socle ? 2 : 1;
+  return n; };
+const MODULE = { interne: 'finisseur interne', externe: 'finisseur externe', brochure: 'finisseur brochure' }, mag = n => `${n} magasin${n > 1 ? 's' : ''} papier`;
+// Ce que la photo montre en plus ou en moins, en toutes lettres (le détail d'un socle simple n'est dit que sans magasin dessous).
+const ecartTexte = (c, v) => { const moins = [], plus = [];
+  if (c.finition !== v.finition) { if (c.finition) moins.push(MODULE[c.finition]); if (v.finition) plus.push(MODULE[v.finition]); }
+  if (v.bacs < c.bacs) moins.push(mag(c.bacs - v.bacs)); if (v.bacs > c.bacs) plus.push(mag(v.bacs - c.bacs));
+  [['grand', 'magasin grande capacité'], ['lateral', 'magasin latéral']].forEach(([k, t]) => { if (c[k] && !v[k]) moins.push(t); if (v[k] && !c[k]) plus.push(t); });
+  if (c.socle !== v.socle && !c.bacs && !c.grand && !v.bacs && !v.grand) (c.socle ? moins : plus).push('socle');
+  return [moins.length ? `sans ${moins.join(' ni ')}` : '', plus.length ? `avec ${plus.join(' et ')} en plus` : ''].filter(Boolean).join(', '); };
+const photoDe = (p, opts) => { if (!p) return null; const c = configDe(opts), im = p.image;
+  const L = [...(im && im.chemin ? [{ ...(lireVue(im.vue || {}) || NUE), chemin: im.chemin, source: String(im.source || '') }] : []), ...vuesDe(p.id)];
+  let x = null, n = Infinity; L.forEach(v => { const e = ecartVue(c, v); if (e < n) { n = e; x = v; } });
+  if (!x) return null; const ecart = ecartTexte(c, x); return { chemin: x.chemin, source: x.source, vue: x.finition, exacte: !ecart, ecart }; };
 
 // ---------- Import groupé des photos ----------
 // Un dossier préparé : les photos et manifeste.json, { photos: [{ fichier, type: 'modele' | 'option', cles: [...],
-// source: 'https://… (page du constructeur)', vue?: 'interne' | 'externe' | 'brochure' }] }. Une clé est un modèle ou un
+// source: 'https://… (page du constructeur)', vue?: { finition, bacs, grand, lateral, socle }, principale?: true }] }.
+// Sans vue : la photo du modèle ; avec « principale », la photo du modèle montre cette configuration. Une clé est un modèle ou un
 // code d'option, comparé à une suite de mots du libellé sans espaces ni tirets : « IM C2010 » trouve « Ricoh IMC 2010 »
 // et « Ricoh IM C2010 », pas « Ricoh IMC 2010A » ; « TA-20 » trouve « TA 20/24' » ; « SR3310 » trouve « FINISSEUR INTERNE SR3310 ».
 const compact = s => String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -197,42 +236,49 @@ const lireManifeste = brut => { let d; try { d = typeof brut === 'string' ? JSON
   if (!d || !Array.isArray(d.photos)) throw new Error('manifeste.json : la liste « photos » manque');
   const photos = [], ecarts = [];
   d.photos.slice(0, 500).forEach((x, i) => { x = x && typeof x === 'object' ? x : {};
-    const fichier = String(x.fichier || ''), source = String(x.source || '').trim(), vue = x.vue ? String(x.vue) : null;
+    const fichier = String(x.fichier || ''), source = String(x.source || '').trim(), vue = x.vue ? lireVue(x.vue) : null, principale = !vue || x.principale === true;
     const cles = Array.isArray(x.cles) ? x.cles.map(c => String(c).trim()).filter(c => c && c.length <= 60 && compact(c).length >= 3).slice(0, 20) : [];
     if (!PHOTO.test(fichier) || /[\\/]|^\./.test(fichier) || fichier.length > 120) return ecarts.push(`Photo ${i + 1} : nom de fichier refusé`);
     if (x.type !== 'modele' && x.type !== 'option') return ecarts.push(`${fichier} : type « modele » ou « option » attendu`);
     if (!cles.length) return ecarts.push(`${fichier} : aucun modèle ni code d'option`);
     if (!/^https:\/\/[^\s]+$/i.test(source) || source.length > 500) return ecarts.push(`${fichier} : page source https:// manquante`);
-    if (vue && (x.type !== 'modele' || !VUES.includes(vue))) return ecarts.push(`${fichier} : vue inconnue`);
-    photos.push({ fichier, type: x.type, cles, source, vue }); });
+    if (x.vue && (x.type !== 'modele' || !vue || (estNue(vue) && !principale))) return ecarts.push(`${fichier} : vue inconnue`);
+    photos.push({ fichier, type: x.type, cles, source, vue, principale }); });
   return { photos, ecarts }; };
 // Modèle (matériel) ou option : les autres produits (abonnements, services…) n'ont pas de photo.
 const genreLigne = r => (r.famille === 'option_copieur' || attrs(r).option === true ? 'option' : MATERIEL.includes(r.famille) ? 'modele' : null);
+const memeVue = (v, w) => { const l = lireVue(v); return !!l && cleVue(l) === cleVue(w); };
 // Plan : pour chaque photo, son fichier et les produits qu'elle illustre. Une photo déjà en place est gardée, sauf « remplacer ».
 const planPhotos = (manifeste, fichiers, lignes, { remplacer = false } = {}) => {
   const parNom = new Map([...(fichiers || [])].filter(f => PHOTO.test(f.name)).map(f => [f.name.toLowerCase(), f]));
   const prods = (lignes || []).filter(r => r && !r.deleted_at && r.actif !== false && String(r.libelle || '').trim() && genreLigne(r));
   const plan = manifeste.photos.map(ph => { const file = parNom.get(ph.fichier.toLowerCase()) || null;
     const cibles = prods.filter(r => genreLigne(r) === ph.type && ph.cles.some(k => correspond(r.libelle, k) || correspond(r.modele, k))).map(r => { const a = attrs(r);
-      const deja = ph.vue ? Array.isArray(a.vues) && a.vues.some(v => v && v.finition === ph.vue) : !!(a.image && a.image.chemin);
+      const deja = ph.principale ? !!(a.image && a.image.chemin) : Array.isArray(a.vues) && a.vues.some(v => memeVue(v, ph.vue));
       return { id: String(r.id), nom: String(r.libelle), deja, garde: deja && !remplacer }; });
     return { ...ph, file, cibles }; });
-  const couverts = new Set(plan.filter(x => x.file && !x.vue).flatMap(x => x.cibles.map(c => c.id)));
+  const couverts = new Set(plan.filter(x => x.file && x.principale).flatMap(x => x.cibles.map(c => c.id)));
   const sans = prods.filter(r => genreLigne(r) === 'modele' && r.famille !== 'materiel_occasion' && !(attrs(r).image && attrs(r).image.chemin) && !couverts.has(String(r.id))).map(r => String(r.libelle));
   return { lignes: plan, sans, ecarts: manifeste.ecarts || [] }; };
-// Envoi : chaque photo est réduite et déposée une fois, puis reliée à ses produits (photo du modèle ou vue avec finisseur).
-const importerPhotos = async (plan, progres = () => {}) => { const St = window.Store, faits = new Set(), erreurs = [];
-  const aFaire = plan.lignes.filter(x => x.file && x.cibles.some(c => !c.garde));
+// Envoi : chaque photo est réduite et déposée une fois, puis reliée à ses produits (photo du modèle ou vue d'une configuration).
+// Un produit est enregistré une seule fois, quand sa dernière photo est envoyée.
+const importerPhotos = async (plan, progres = () => {}) => { const St = window.Store, faits = new Set(), erreurs = [], recues = new Map(); let photos = 0;
+  const aFaire = plan.lignes.filter(x => x.file && x.cibles.some(c => !c.garde)), ids = x => x.cibles.filter(c => !c.garde).map(c => c.id), derniere = new Map();
+  aFaire.forEach((x, i) => ids(x).forEach(id => derniere.set(id, i)));
+  const relier = async id => { const L = recues.get(id), r = St.ligne('catalogue_produits', id); if (!L || !r) return; const att = { ...attrs(r) };
+    L.forEach(({ x, chemin, le }) => { if (x.principale) att.image = { chemin, source: x.source, le, ...(x.vue && !estNue(x.vue) ? { vue: x.vue } : {}) };
+      else att.vues = [...(Array.isArray(att.vues) ? att.vues.filter(v => v && !memeVue(v, x.vue)) : []), { ...x.vue, chemin, source: x.source, le }]; });
+    try { await St.enregistrer('catalogue_produits', { id, attributs: att }); faits.add(id); } catch (e) { erreurs.push(`${String(r.libelle)} : ${e.message || 'photos non reliées'}`); } };
   for (let i = 0; i < aFaire.length; i++) { const x = aFaire[i]; progres(i, aFaire.length, x.fichier);
     try { const b = await preparerPhoto(x.file), chemin = `produits/import/${window.Outils.uuid()}.jpg`, le = window.Outils.jourISO(new Date());
-      await window.Supa.deposer(chemin, b, 'image/jpeg', SEAU);
-      for (const c of x.cibles.filter(y => !y.garde)) { const r = St.ligne('catalogue_produits', c.id); if (!r) continue; const a = attrs(r);
-        const att = x.vue ? { ...a, vues: [...(Array.isArray(a.vues) ? a.vues.filter(v => v && v.finition !== x.vue) : []), { chemin, source: x.source, finition: x.vue, le }] }
-          : { ...a, image: { chemin, source: x.source, le } };
-        await St.enregistrer('catalogue_produits', { id: c.id, attributs: att }); faits.add(c.id); } }
-    catch (e) { erreurs.push(`${x.fichier} : ${e.message || 'non importée'}`); } }
+      await window.Supa.deposer(chemin, b, 'image/jpeg', SEAU); photos++;
+      ids(x).forEach(id => recues.set(id, [...(recues.get(id) || []), { x, chemin, le }])); }
+    catch (e) { erreurs.push(`${x.fichier} : ${e.message || 'non importée'}`); }
+    for (const id of ids(x)) if (derniere.get(id) === i) await relier(id); }
   progres(aFaire.length, aFaire.length, '');
-  return { photos: aFaire.length - erreurs.length, produits: faits.size, erreurs }; };
+  return { photos, produits: faits.size, erreurs }; };
+// Nom d'une vue dans la fenêtre d'import : « finisseur interne, 2 magasins papier ».
+const nomVue = v => [v.finition ? MODULE[v.finition] : '', v.bacs ? mag(v.bacs) : '', v.grand ? 'magasin grande capacité' : '', v.lateral ? 'magasin latéral' : '', v.socle ? 'socle' : ''].filter(Boolean).join(', ');
 
 // Fenêtre d'import (administrateur) : choix du dossier, aperçu photo par photo, puis envoi. retour() rouvre l'écran d'avant.
 const ouvrirImport = ({ retour } = {}) => { const C = window.Copro; if (!C || !C.isAdmin() || C.estDemo()) return;
@@ -244,7 +290,7 @@ const ouvrirImport = ({ retour } = {}) => { const C = window.Copro; if (!C || !C
   const afficher = () => { liberer(); const L = plan.lignes, n = nbAEnvoyer(), prods = new Set(L.filter(x => x.file).flatMap(x => x.cibles.filter(c => !c.garde).map(c => c.id))).size;
     const sansProd = L.filter(x => x.file && !x.cibles.length).length, absents = L.filter(x => !x.file).length, gardees = L.filter(x => x.file && x.cibles.length && x.cibles.every(c => c.garde)).length;
     const ligneHTML = x => { const u = x.file ? URL.createObjectURL(x.file) : ''; if (u) urls.push(u);
-      const quoi = x.vue ? `vue avec finisseur ${x.vue === 'brochure' ? 'brochure' : x.vue}` : x.type === 'option' ? 'option' : 'modèle';
+      const quoi = x.vue && !estNue(x.vue) ? `${x.principale ? 'modèle' : 'vue'} avec ${nomVue(x.vue)}` : x.type === 'option' ? 'option' : 'modèle';
       const cib = !x.file ? 'Fichier absent du dossier' : !x.cibles.length ? `Aucun produit du catalogue ne correspond (${x.cles.join(', ')})`
         : x.cibles.map(c => `${esc(c.nom)}${c.deja ? ` <em>${c.garde ? '(a déjà une photo, gardée)' : '(photo remplacée)'}</em>` : ''}`).join(', ');
       const ok = x.file && x.cibles.some(c => !c.garde);
@@ -280,6 +326,6 @@ const ouvrirImport = ({ retour } = {}) => { const C = window.Copro; if (!C || !C
   z.addEventListener('change', e => { const t = e.target; if (t.id === 'impdos' || t.id === 'impfic') { lire(t.files); t.value = ''; } if (t.id === 'imprempl') calculer(); });
   return { lire, envoyer }; };
 
-window.Config = { NATURES: NOM_NATURE, natureDe, ordonner, optionsDe, etat, basculer, aucun, normaliser, resume, modulesDe, dessin, lienImage, imageDonnees, remplirImages, preparerPhoto, deposerPhoto,
-  photoDe, vuesDe, correspond, lireManifeste, planPhotos, importerPhotos, ouvrirImport };
+window.Config = { NATURES: NOM_NATURE, natureDe, ordonner, optionsDe, etat, basculer, aucun, normaliser, resume, modulesDe, dessin, lienImage, imageDonnees, remplirImages, imagesPretes, preparerPhoto, deposerPhoto,
+  configDe, photoDe, vuesDe, correspond, lireManifeste, planPhotos, importerPhotos, ouvrirImport };
 }

@@ -260,6 +260,10 @@ const recM = x => CAT.parMois(x.total, x.per) + x.rec.reduce((t, r) => t + CAT.p
 const OF = () => window.Offre;
 // Location ou achat : un choix par offre (s.fin.modes), sinon celui de la simulation (s.fin.mode).
 const modeDe = (s, k) => { const v = (s.fin.modes || {})[k]; return v === 'loc' || v === 'achat' ? v : s.fin.mode; };
+// Installation du matériel, offre par offre (s.fin.pose) : pv, le prix pour le client ; pa, ce qu'elle coûte (interne) ;
+// dans : comprise dans le loyer (ou le prix du matériel) au lieu d'être facturée à part. Vide : rien d'indiqué.
+const poseDe = (s, k) => { const p = (s.fin.pose || {})[k] || {}, n = v => v !== '' && v != null && +v >= 0 && Number.isFinite(+v) ? r2(+v) : null; return { pv: n(p.pv), pa: n(p.pa), dans: p.dans === true }; };
+const SANS_POSE = { pv: null, pa: null, dans: false };
 const modeRachat = s => { const o = totaux(s).offres.find(x => x.rach); return o ? o.mode : s.fin.mode; };
 const offreRachat = (s, offres) => { const avec = offres.filter(o => o.L.length), choix = avec.find(o => o.k === s.rachat.offre);
   return (choix || avec.find(o => o.k === 'copieur') || avec.find(o => o.mat > 0) || avec[0] || offres.find(o => o.k === 'copieur')).k; };
@@ -276,11 +280,13 @@ const totaux = (s = sim()) => {
   toutes.forEach(o => { const achat = o.mode === 'achat';
     o.L.forEach(x => { const p = parM[x.m]; p.n++; p.prop += recM(x); if (x.per === 'u' && (!x.p.fin || achat)) p.unique += x.total; if (x.fas) p.unique += x.fas.pv; });
     // Matériel à payer, rachat compris ; le loyer se répartit entre les métiers de l'offre selon leur part.
-    o.brut = o.mat + o.rach; o.base = r2(o.brut); o.loc = !achat && o.base > 0 ? CAT.loyer(s.fin, o.base) : null;
+    o.pose = o.mat > 0 ? poseDe(s, o.k) : SANS_POSE; o.poseF = o.pose.dans ? o.pose.pv || 0 : 0; o.poseU = o.pose.dans ? 0 : o.pose.pv || 0;
+    o.brut = o.mat + o.rach + o.poseF; o.base = r2(o.brut); o.loc = !achat && o.base > 0 ? CAT.loyer(s.fin, o.base) : null;
     const matDe = m => o.fin.filter(x => x.m === m).reduce((t, x) => t + x.total, 0), porteur = o.metiers.slice().sort((a, b) => matDe(b) - matDe(a))[0];
-    o.metiers.forEach(m => { const v = matDe(m) + (m === porteur ? o.rach : 0); if (!v || !o.brut) return; parM[m].touche = true;
+    parM[porteur].unique += o.poseU;
+    o.metiers.forEach(m => { const v = matDe(m) + (m === porteur ? o.rach + o.poseF : 0); if (!v || !o.brut) return; parM[m].touche = true;
       if (o.loc && o.loc.ok) parM[m].prop += o.loc.mois * v / o.brut;
-      if (achat && m === porteur) parM[m].unique += o.rach; }); });
+      if (achat && m === porteur) parM[m].unique += o.rach + o.poseF; }); });
   parM.Copieurs.prop += cp.total;
   toutes.forEach(o => { o.maint = (o.k === 'copieur' ? cp.total : 0) + o.L.filter(x => x.p.maint).reduce((t, x) => t + recM(x), 0);
     o.mois = o.metiers.reduce((t, m) => t + parM[m].prop, 0); o.unique = o.metiers.reduce((t, m) => t + parM[m].unique, 0); });
@@ -293,8 +299,10 @@ const totaux = (s = sim()) => {
   const actuel = comp.reduce((t, x) => t + x.act, 0), propose = comp.reduce((t, x) => t + x.prop, 0), unique = C.METIERS.reduce((t, m) => t + parM[m].unique, 0), eco = actuel - propose;
   const offre = C.METIERS.reduce((t, m) => t + (change(m) ? parM[m].prop : 0), 0);
   const fas = L.filter(x => x.fas && x.fas.pa != null), U = L.filter(x => x.per === 'u');
-  // Marge sur la vente (matériel, frais d'accès).
-  const margeU = U.reduce((t, x) => t + x.marge, 0) + fas.reduce((t, x) => t + x.fas.pv - x.fas.pa, 0), achatU = U.reduce((t, x) => t + x.achat, 0) + fas.reduce((t, x) => t + x.fas.pa, 0);
+  // Marge sur la vente (matériel, frais d'accès, installation dont le coût est connu).
+  const poses = toutes.map(o => o.pose).filter(p => p.pa != null);
+  const margeU = U.reduce((t, x) => t + x.marge, 0) + fas.reduce((t, x) => t + x.fas.pv - x.fas.pa, 0) + poses.reduce((t, p) => t + (p.pv || 0) - p.pa, 0);
+  const achatU = U.reduce((t, x) => t + x.achat, 0) + fas.reduce((t, x) => t + x.fas.pa, 0) + poses.reduce((t, p) => t + p.pa, 0);
   const margeR = L.reduce((t, x) => t + CAT.parMois(x.marge, x.per) + x.rec.reduce((u, r) => u + CAT.parMois(r.pv - r.pa, r.per), 0), 0);
   const duree = loc ? s.fin.duree * 3 : 60;
   const T = { L, offres, mat, rach, brut, base, loc, cp, maint, parM, comp, actuel, propose, offre, unique, eco, eco5: eco * 60 - unique, margeU, achatU, pct: achatU ? margeU / achatU * 100 : 0, margeR, duree, retour: eco > 0 && unique > 0 ? Math.ceil(unique / eco) : eco > 0 ? 0 : null };
@@ -382,7 +390,9 @@ const Cfg = () => window.Config;
 const photo = (p, opts) => (C.estDemo() ? null : Cfg().photoDe(p, opts));
 const visuel = (p, opts, neuf = []) => { const ph = photo(p, opts);
   return `${ph ? `<img class="cfg-ph" data-cfgimg="${esc(ph.chemin)}" data-remplace alt="${esc(p.nom)}" hidden>` : ''}${Cfg().dessin(p, opts, { neuf })}`; };
-const credit = (p, opts, h) => { const ph = photo(p, opts); return ph && ph.source && hote(ph.source) ? h(hote(ph.source)) : ''; };
+// Provenance de la photo et, si la configuration exacte n'a pas sa photo, ce que celle-ci montre en plus ou en moins.
+const credit = (p, opts, h) => { const ph = photo(p, opts), src = ph && ph.source ? hote(ph.source) : ''; if (!ph || (!src && ph.exacte)) return '';
+  return h(`${src ? `Photo du constructeur : ${src}` : 'Photo du catalogue'}${ph.exacte ? '' : `. Vue la plus proche, ${ph.ecart}`}`); };
 const optionsHTML = (l, p, opts) => { if (!opts.length) return '';
   return `<div class="ln-o ln-cfg"><span class="cfg-v" aria-hidden="true">${visuel(p, l.opts)}</span><span class="cfg-r">${esc(Cfg().resume(p, l.opts))}</span><button class="btn sm" data-lcfg aria-label="Configurer ${esc(p.nom)}">${C.icon('filtre')}Configurer</button></div>`; };
 const cfgLigne = () => { const c = S.cfg; return c ? sim().lignes.find(x => x.uid === c.uid) || null : null; };
@@ -414,14 +424,14 @@ const photoAdmin = (p, e) => `<details class="cfg-adm"><summary>${C.icon('upload
   <button class="btn sm" id="cfgpadd">${C.icon('upload')}Choisir la photo</button><input type="file" id="cfgpfile" accept="image/jpeg,image/png,image/webp" hidden>
   <small class="sub">Vue de face sur fond blanc. Rangée dans l'espace privé du catalogue, visible des seuls utilisateurs connectés.</small>
   <button class="btn sm" id="cfgpimp">${C.icon('upload')}Importer un dossier de photos</button>
-  <small class="sub">Toutes les photos d'un coup, avec leur fichier manifeste.json (modèles, options, vues avec finisseur et pages des constructeurs).</small></div></details>`;
+  <small class="sub">Toutes les photos d'un coup, avec leur fichier manifeste.json (modèles, options, configurations et pages des constructeurs).</small></div></details>`;
 const cfgHTML = () => { const l = cfgTravail(); if (!l) return ''; const p = P(l.ref), e = Cfg().etat(p, l), x = CAT.calc(l), adm = C.isAdmin() && !C.estDemo() && CAT.source === 'base';
   const rec = x.rec.map(r => `${e2(r.pv)} par ${PER_OPT[r.per]}`).join(', ');
   return `<div class="cfg${S.simCli ? ' cli' : ''}" id="cfg">
   <h2>Configurer : ${esc(p.nom)}</h2><p class="sub">${esc(p.d || '')}${l.q > 1 ? `${p.d ? ', ' : ''}${l.q} machines` : ''}</p>
   <div class="cfg-g">
     <figure class="cfg-vis"><div class="cfg-im">${visuel(p, e.opts, S.cfg.neuf)}</div><figcaption id="cfgres">${esc(Cfg().resume(p, e.opts))}</figcaption>
-      ${credit(p, e.opts, h => `<small class="sub" data-cfgsrc hidden>Photo du constructeur : ${esc(h)}</small>`)}${adm ? photoAdmin(p, e) : ''}</figure>
+      ${credit(p, e.opts, h => `<small class="sub" data-cfgsrc hidden>${esc(h)}</small>`)}${adm ? photoAdmin(p, e) : ''}</figure>
     <div class="cfg-opts">${e.sections.map(sec => sectionCfg(sec, l, p)).join('') || '<p class="empty">Aucune option pour ce modèle.</p>'}</div>
   </div>
   <div class="cfg-pied"><div class="cfg-prix"><small>Prix de vente HT${l.q > 1 ? ', par machine' : ''}</small><b id="cfgprix">${e2(x.pvU)}</b>
@@ -462,7 +472,7 @@ const lignesMetier = L => { const plusieurs = new Set(L.map(x => x.p.f + '|' + x
   return L.map((x, i) => `${plusieurs && (!i || L[i - 1].p.f + '|' + L[i - 1].p.g !== x.p.f + '|' + x.p.g) ? `<div class="ln-cat">${esc(x.p.g || 'Autres')}</div>` : ''}${ligneHTML(x)}`).join(''); };
 const sousTotal = (T, m) => { const o = T.parM[m]; return `${eur(o.prop)} par mois${o.unique ? ` + ${eur(o.unique)} à l'installation` : ''}`; };
 // Financement, offre par offre : matériel, rachat ajouté, puis le loyer ou le prix à la commande.
-const finOffre = (s, o) => { const l = [o.mat ? ['Matériel', o.mat] : null, o.rach ? [s.type === 'rachat2x' ? 'Rachat, 1re étape (loyers pris en charge)' : 'Rachat du contrat en cours', o.rach] : null].filter(Boolean);
+const finOffre = (s, o) => { const l = [o.mat ? ['Matériel', o.mat] : null, o.rach ? [s.type === 'rachat2x' ? 'Rachat, 1re étape (loyers pris en charge)' : 'Rachat du contrat en cours', o.rach] : null, o.poseF ? ['Installation', o.poseF] : null].filter(Boolean);
   const det = l.length > 1 ? l.map(([a, v]) => `<div class="fi"><span>${a}</span><b>${v < 0 ? '−' : ''}${eur(Math.abs(v))}</b></div>`).join('') : '';
   if (o.mode === 'achat') return `${det}<div class="fi tot"><span>Payé à la commande</span><b>${eur(o.base)} HT</b></div>`;
   if (!o.loc) return det;
@@ -693,6 +703,19 @@ const maintPropHTML = (s, T) => { const mp = produitMaint(), lm = mp && s.lignes
     ${T.cp.has ? `<div class="grid g2 mt"><label class="f">Prix page noir<span class="unit"><input type="number" step="0.0001" min="0" value="${s.cpc.nb}" data-cpc="nb"><i>€</i></span><small class="sub int">minimum ${cpcF(T.cp.minNb)}</small></label><label class="f">Prix page couleur<span class="unit"><input type="number" step="0.0001" min="0" value="${s.cpc.coul}" data-cpc="coul"><i>€</i></span><small class="sub int">minimum ${cpcF(T.cp.minCoul)}</small></label>
       <label class="f">Pages noir par mois<span class="unit"><input type="number" min="0" value="${s.volumes.nb}" data-vol="nb"><i>pages</i></span></label><label class="f">Pages couleur par mois<span class="unit"><input type="number" min="0" value="${s.volumes.coul}" data-vol="coul"><i>pages</i></span></label></div>` : ''}
     <div id="copinfo" class="mt">${copInfo(s, T)}</div></section>`; };
+// Installation : une ligne par offre qui a du matériel, avec ce que le client lira.
+const dejaPose = o => [...o.L.filter(enService).map(x => x.p.nom), ...o.L.flatMap(x => x.l.opts.filter(id => typeOpt(id) === 'pose').map(nomOpt))];
+const poseInfo = o => { const p = o.pose, loc = o.mode === 'loc', dit = `«\u00a0compris${loc ? ' dans la location' : ''}\u00a0»`, m = p.pa != null ? (p.pv || 0) - p.pa : null, deja = dejaPose(o);
+  const t = p.pv > 0 ? p.dans ? `${e2(p.pv)} HT ajoutés au ${loc ? 'montant financé' : 'prix du matériel'} : l'offre dit ${dit}` : `${e2(p.pv)} HT payés une fois, en plus du ${loc ? 'loyer' : 'matériel'}`
+    : p.pv === 0 || p.pa != null ? `Offerte au client : l'offre dit ${dit}` : deja.length ? `L'offre dit ${dit}` : "Vide : l'offre ne parle pas d'installation";
+  return `${t}${m == null ? '' : `<span class="int">, ${m < 0 ? `ta marge baisse de ${e2(-m)}` : `${e2(m)} de marge`}</span>`}.${deja.length ? ` Déjà dans ta proposition : ${esc(deja[0])}. N'ajoute un montant ici que pour un supplément.` : ''}`; };
+const poseHTML = (s, T) => { const L = T.offres.filter(o => o.mat > 0), z = v => v == null ? '' : v; if (!L.length) return '';
+  return `<section class="card" id="simpose"><div class="bandh"><h2>Installation du matériel</h2><span class="sub">livraison, pose et paramétrage</span></div>
+    ${L.map(o => `<div class="pose">${L.length > 1 ? `<h3>${esc(o.nom)}</h3>` : ''}<div class="pose-c">
+      <label class="f">Prix pour le client HT<span class="unit"><input type="number" min="0" step="any" value="${z(o.pose.pv)}" data-pose="pv" data-poseof="${o.k}"><i>€</i></span></label>
+      <label class="f int">Ce qu'elle te coûte HT<span class="unit"><input type="number" min="0" step="any" value="${z(o.pose.pa)}" data-pose="pa" data-poseof="${o.k}"><i>€</i></span></label>
+      <label class="f">Dans l'offre<select data-pose="dans" data-poseof="${o.k}"><option value="">Facturée à part</option><option value="1" ${o.pose.dans ? 'selected' : ''}>Comprise dans le ${o.mode === 'loc' ? 'loyer' : 'prix'}</option></select></label></div>
+      <p class="sub" data-posei="${o.k}">${poseInfo(o)}</p></div>`).join('')}</section>`; };
 const vueOffre = (s, T) => { const b = CAT.location[s.fin.bailleur], maj = b ? b.majoration || CAT.majoration : CAT.majoration, fin = T.mat > 0 || T.rach > 0, mt = maintPropHTML(s, T), avecL = T.offres.filter(o => o.L.length), finL = T.offres.filter(o => o.brut > 0);
   return `${s.retirees && s.retirees.length ? `<div class="alerte warn">${C.icon('alerte')}<span>${s.retirees.length > 1 ? `${s.retirees.length} produits ne sont plus` : 'Un produit n\'est plus'} au catalogue, retiré${pl(s.retirees.length)} de la proposition : ${esc(s.retirees.join(', '))}.</span></div>` : ''}
   <section class="card flush"><div class="bandh pad"><h2>Ta proposition</h2><button class="btn sm" id="catalogue">${C.icon('search')}Chercher un produit</button></div>
@@ -704,6 +727,7 @@ const vueOffre = (s, T) => { const b = CAT.location[s.fin.bailleur], maj = b ? b
       <label class="check mt"><input type="checkbox" data-fin="mandat" ${s.fin.mandat ? 'checked' : ''}> Mandat administratif ou virement (+${pctF((maj - 1) * 100)} %)</label>` : ''}
       ${T.rach && avecL.length > 1 ? `<label class="f mt">Rachat intégré à<select data-fin="rachat">${avecL.map(o => `<option value="${o.k}" ${o.rach ? 'selected' : ''}>${esc(o.nom)}</option>`).join('')}</select></label>` : ''}
       <div id="fininfo" class="mt">${finInfo(s, T)}</div></section>` : ''}${mt}${fin || mt ? '</div>' : ''}
+  ${poseHTML(s, T)}
   <section class="card int" id="alertes"><div class="bandh"><h2>Points de vigilance</h2></div><div id="alertes-l" class="alertes">${alertesHTML(T)}</div></section>
   <div class="acts end"><button class="btn pri" data-simtab="fin">${T.actuel > 0 ? 'Voir le comparatif et ' : 'Voir '}${T.offres.length > 1 ? 'les offres' : "l'offre"} ${C.icon('fleche')}</button></div>`; };
 
@@ -714,7 +738,7 @@ const chiffresOffre = (s, o) => [['Par mois', `${eur(o.mois)} HT`, `soit ${eur(o
   o.loc ? o.loc.ok ? ['Loyer', `${e2(o.loc.trim)} HT`, `par trimestre, sur ${s.fin.duree} trimestres`] : ['Loyer', '<span class="pill red">à revoir</span>', 'voir les points de vigilance'] : null,
   o.maint ? ['Maintenance', `${eur(o.maint)} HT`, o.k === 'copieur' ? 'par mois, contrat distinct' : 'par mois'] : null,
   o.rach ? [s.type === 'rachat2x' ? 'Rachat, 1re étape' : 'Rachat', `${eur(o.rach)} HT`, o.mode === 'loc' ? 'compris dans le loyer' : 'compris dans le prix'] : null,
-  o.unique > 0 ? [o.mode === 'achat' ? 'À la commande' : "À l'installation", `${eur(o.unique)} HT`, 'une fois'] : null].filter(Boolean);
+  o.unique > 0 ? [o.mode === 'achat' ? 'À la commande' : "À l'installation", `${eur(o.unique)} HT`, o.poseU > 0 && o.unique - o.poseU > 0.004 ? `une fois, dont ${eur(o.poseU)} d'installation` : 'une fois'] : null].filter(Boolean);
 const logoRegle = () => !!(C.pilotage && C.pilotage.logo && C.pilotage.logo());
 // Modèle d'offre de l'équipe (photos, partenaires, références, fiches) : importé une fois par un administrateur.
 const modeleAvis = () => C.estDemo() || OF().modele().importe ? '' : `<div class="alerte info mt">${C.icon('info')}<span>${C.isAdmin() ? "Le modèle d'offre de ton équipe n'est pas encore importé : l'offre sort avec des pages neutres, sans photos, partenaires ni références." : "Le modèle d'offre de ton équipe n'est pas encore importé : demande à ton administrateur de l'ajouter dans Administration."}</span>${C.isAdmin() ? `<button class="btn sm" id="ofmodele">${C.icon('import')}Importer le modèle</button>` : ''}</div>`;
@@ -847,7 +871,7 @@ const maj = () => { const s = sim(), T = totaux(s), set = (q, h) => { const el =
   document.querySelectorAll('[data-v]').forEach(b => { b.textContent = valeurOnglet(s, T, b.dataset.v); });
   T.L.forEach(x => { const el = C.$(`.ln[data-uid="${x.l.uid}"]`); if (!el) return; el.querySelector('[data-pv]').textContent = e2(x.total); el.querySelector('[data-pvu]').textContent = sousPV(x); });
   document.querySelectorAll('[data-grp]').forEach(g => { if (T.L.some(x => x.m === g.dataset.grp)) g.querySelector('.gst').textContent = sousTotal(T, g.dataset.grp); });
-  set('#fininfo', finInfo(s, T)); set('#copinfo', copInfo(s, T)); set('#alertes-l', alertesHTML(T));
+  set('#fininfo', finInfo(s, T)); set('#copinfo', copInfo(s, T)); set('#alertes-l', alertesHTML(T)); T.offres.forEach(o => set(`[data-posei="${o.k}"]`, poseInfo(o)));
   const at = C.$('#actot'); if (at) at.textContent = eur(T.actuel) + ' HT par mois';
   const rd = C.$('#rachdet'); if (rd) { const ouvert = !!rd.querySelector('details[open]'); rd.innerHTML = rachatDetail(s); if (ouvert) { const d = rd.querySelector('details'); if (d) d.open = true; } }
   if (s.tab === 'fin' && C.$('#fig-db')) { C.fig('fig-db', drawDB); C.fig('fig-cumul', drawCumul); } };
@@ -887,18 +911,33 @@ const MACHINES = ['copieur', 'traceur', 'videoprojecteur', 'materiel_occasion'];
 const estMachine = x => x.per === 'u' && OF().offreDe(x.m) === 'copieur' && (x.p.famille ? MACHINES.includes(x.p.famille) : !!(x.p.min || (x.p.opts || []).length));
 const enService = x => x.per === 'u' && !estMachine(x) && /livraison|installation|parametrage|mise en service|portabilite|formation|raccordement|frais d.?acces/.test(O.norm(x.p.nom));
 const montantHT = n => `${OF().euro(n)}HT`, prixPage = n => n.toLocaleString('fr-FR', { minimumFractionDigits: 3, maximumFractionDigits: 4 }) + ' €';
-const optsDe = x => Cfg().ordonner(x.l.opts).filter(o => CAT.options[o]).map(o => CAT.options[o].nom);
-const avecOpts = x => `${x.l.q}x ${x.p.nom}${x.l.opts.length ? ` (${optsDe(x).join(', ')})` : ''}`, avecQte = x => `${x.l.q > 1 ? x.l.q + 'x ' : ''}${x.p.nom}`;
+// Une option est un équipement (il se voit sur la page de la machine) ou une prestation : pose, reprise de l'ancien matériel.
+const nomOpt = id => String((CAT.options[id] || {}).nom || '').replace(/\s+/g, ' ').replace(/(\d)\s*\*\s*(\d)/g, '$1 x $2').replace(/\s*\((?:ricoh|epson)\)/gi, '').replace(/[\s/]+$/, '').trim();
+const typeOpt = id => { const t = O.norm((CAT.options[id] || {}).nom); return /\breprise\b/.test(t) && !/hors reprise/.test(t) ? 'reprise' : /livraison|installation|portage|poste supplementaire|mise en service|parametrage|^pose\b/.test(t) ? 'pose' : 'equipement'; };
+const optsDe = x => Cfg().ordonner(x.l.opts).filter(o => CAT.options[o] && typeOpt(o) === 'equipement').map(nomOpt);
+const avecOpts = x => { const o = optsDe(x); return `${x.l.q}x ${x.p.nom}${o.length ? ` (${o.join(', ')})` : ''}`; }, avecQte = x => `${x.l.q > 1 ? x.l.q + 'x ' : ''}${x.p.nom}`;
 const caracteristiques = p => (p.specs && p.specs.length ? p.specs : String(p.d || '').split(/,\s+/)).map(t => String(t).trim()).filter(Boolean).map(t => t.charAt(0).toUpperCase() + t.slice(1));
-// Page d'une machine : sa fiche du modèle (sinon les caractéristiques du catalogue), puis les options choisies.
-const machineOffre = x => { const f = OF().ficheDe(x.p.nom), car = caracteristiques(x.p), o = optsDe(x), opts = o.length > 7 ? [...o.slice(0, 6), o.slice(6).join(', ')] : o;
-  const base = f && f.sections.length ? f.sections : car.length ? [{ titre: 'CARACTERISTIQUES', lignes: car }] : [], i = base.findIndex(z => z.titre === 'EQUIPEMENTS');
-  const ph = photo(x.p, x.l.opts), sections = !opts.length ? base : i < 0 ? [...base, { titre: 'EQUIPEMENTS', lignes: opts }] : base.map((z, j) => j === i ? { ...z, lignes: [...z.lignes, ...opts.filter(t => !z.lignes.includes(t))] } : z);
-  // La vue du constructeur avec le finisseur choisi passe avant la photo de la fiche.
-  return { nom: x.p.nom, q: x.l.q, fiche: f, sections, photo: visuel(x.p, x.l.opts), vue: !!(ph && x.p.image && ph.chemin !== x.p.image.chemin) }; };
+// Page d'une machine : sa fiche du modèle (sinon les caractéristiques du catalogue), la photo du constructeur dans la
+// configuration vendue (elle passe avant celle de la fiche) et les équipements choisis. Le dessin : en démonstration seulement.
+const machineOffre = x => { const f = OF().ficheDe(x.p.nom), car = caracteristiques(x.p), o = optsDe(x), ph = photo(x.p, x.l.opts);
+  return { nom: x.p.nom, q: x.l.q, fiche: f, sections: f && f.sections.length ? f.sections : car.length ? [{ titre: 'CARACTERISTIQUES', lignes: car }] : [],
+    config: o.length > 10 ? [...o.slice(0, 9), o.slice(9).join(', ')] : o, approche: !!ph && !ph.exacte, dessin: C.estDemo() ? Cfg().dessin(x.p, x.l.opts) : '',
+    photo: ph ? `<img data-cfgimg="${esc(ph.chemin)}" data-remplace data-nom="${esc(x.p.nom)}" alt="${esc(x.p.nom)}" hidden>` : '' }; };
+// Ce que la photo des machines d'une offre a d'incomplet : aucune photo, ou une photo qui n'est pas celle de la configuration.
+const photosOffre = o => { const L = C.estDemo() ? [] : [...new Map(o.L.filter(estMachine).map(x => [`${x.p.id}|${x.l.opts.join()}`, x])).values()].map(x => ({ x, ph: photo(x.p, x.l.opts), fiche: !!(OF().ficheDe(x.p.nom) || {}).photo }));
+  return { sans: [...new Set(L.filter(y => !y.ph && !y.fiche).map(y => y.x.p.nom))], fiche: [...new Set(L.filter(y => !y.ph && y.fiche && optsDe(y.x).length).map(y => y.x.p.nom))], proches: L.filter(y => y.ph && !y.ph.exacte).map(y => `${y.x.p.nom} ${y.ph.ecart}`) }; };
+const photosAvis = o => { const { sans, fiche, proches } = photosOffre(o), adm = C.isAdmin() && CAT.source === 'base', av = (k, t, b) => `<div class="alerte ${k} mt">${C.icon(k === 'warn' ? 'alerte' : 'info')}<span>${t}</span>${b && adm ? `<button class="btn sm" id="ofphotos">${C.icon('upload')}Importer les photos</button>` : ''}</div>`;
+  const aide = adm ? '' : ' Demande à ton administrateur de l\'ajouter au catalogue.';
+  return [sans.length ? av('warn', `Pas de photo au catalogue pour ${esc(sans.join(', '))} : l'offre sort sans image de ${sans.length > 1 ? 'ces machines' : 'cette machine'}.${aide}`, true) : '',
+    fiche.length ? av('info', `${esc(fiche.join(', '))} : la photo est celle de la fiche du modèle, pas celle de la configuration choisie.${aide}`, !sans.length) : '',
+    proches.length ? av('info', `Photo la plus proche de la configuration : ${esc(proches.join(' ; '))}. L'offre porte la mention « Photo non contractuelle ».`) : ''].join(''); };
 // Mise en service payée une fois, puis les autres prestations payées une fois.
-const conditionsService = (o, titre) => { const L = o.L.filter(enService), du = L.filter(x => !x.p.fin).reduce((t, x) => t + x.total, 0) + o.L.reduce((t, x) => t + (x.fas ? x.fas.pv : 0), 0);
-  return [du > 0 ? { t: titre, v: montantHT(du) } : L.length ? { t: titre, v: o.mode === 'loc' ? 'compris dans la location' : 'compris' } : null,
+// Installation saisie dans le simulateur : ajoutée à ce montant, ou dite comprise (dans le loyer, offerte, ou déjà dans les options).
+const conditionsService = (o, titre) => { const L = o.L.filter(enService), du = L.filter(x => !x.p.fin).reduce((t, x) => t + x.total, 0) + o.L.reduce((t, x) => t + (x.fas ? x.fas.pv : 0), 0) + o.poseU;
+  const compris = `compris${o.mode === 'loc' ? ' dans la location' : ''}`, opts = [...new Set(o.L.flatMap(x => x.l.opts))], rep = opts.filter(id => typeOpt(id) === 'reprise');
+  const inclus = L.length || o.poseF > 0 || o.pose.pv === 0 || (o.pose.pv == null && o.pose.pa != null) || opts.some(id => typeOpt(id) === 'pose');
+  return [du > 0 ? { t: titre, v: `${montantHT(du)}${o.mode === 'loc' ? ', en une seule fois' : ''}` } : inclus ? { t: titre, v: compris } : null,
+    rep.length ? { t: `Reprise de votre ancien matériel${rep.some(id => /livraison/.test(O.norm(nomOpt(id)))) ? ' et retour à votre fournisseur' : ''}`, v: compris.replace('compris', 'comprise') } : null,
     ...o.L.filter(x => x.per === 'u' && !x.p.fin && !enService(x)).map(x => ({ t: avecQte(x), v: montantHT(x.total) }))].filter(Boolean); };
 // Rachat : une phrase par étape, précédée du nom de la société ; « estimé » tant que le bailleur n'a pas écrit son solde.
 const phrasesRachat = (s, o) => { const rc = o.rach ? rachatCalc(s) : null; if (!rc) return []; const d = rc.deux, m = rc.maint ? ', engagement de maintenance compris' : '';
@@ -935,9 +974,11 @@ const papierOffre = (c, s, T, k) => { const o = T.offres.find(x => x.k === k) ||
 const offre = k => { const s = sim(), T = totaux(s), c = C.compte(simId()), o = T.offres.find(x => x.k === k) || T.offres[0]; if (!o) return;
   S.simOf = o.k;
   C.modal(`<h2>${esc(o.nom)} : ${esc(court(c.nom))}</h2><p class="sub">À remettre au client : ni prix d'achat ni marge</p>
-    ${T.offres.length > 1 ? `<div class="chips of-choix" role="group" aria-label="Offre affichée">${T.offres.map(x => `<button class="chip" data-offre="${x.k}" aria-pressed="${x.k === o.k}">${esc(x.nom)}</button>`).join('')}</div>` : ''}${modeleAvis() || logoAvis()}${papierOffre(c, s, T, o.k)}
+    ${T.offres.length > 1 ? `<div class="chips of-choix" role="group" aria-label="Offre affichée">${T.offres.map(x => `<button class="chip" data-offre="${x.k}" aria-pressed="${x.k === o.k}">${esc(x.nom)}</button>`).join('')}</div>` : ''}${modeleAvis() || logoAvis()}${photosAvis(o)}<div id="ofrate" aria-live="polite"></div>${papierOffre(c, s, T, o.k)}
     <div class="acts"><button class="btn pri" id="simimprimer">${C.icon('print')}Imprimer ou PDF</button><button class="btn" data-ofmail="${o.k}">${C.icon('mail')}Envoyer par email</button><button class="btn" data-close>Fermer</button></div>`, true);
-  Cfg().remplirImages(C.$('#sheet')); };
+  const z = C.$('#sheet .paper.ofd');
+  Cfg().remplirImages(z).then(() => { const r = C.$('#ofrate'); if (!r || C.$('#sheet .paper.ofd') !== z) return; const n = [...new Set([...z.querySelectorAll('img[data-nom][hidden]')].map(i => i.dataset.nom))];
+    if (n.length) r.innerHTML = `<div class="alerte warn mt">${C.icon('alerte')}<span>Photo non chargée pour ${esc(n.join(', '))} : vérifie ta connexion, puis rouvre l'offre avant de l'imprimer.</span></div>`; }); };
 // E-mail : résumé court dans la messagerie de l'ordinateur ; le PDF se joint à la main (bouton Imprimer ou PDF).
 const courriel = cle => { const s = sim(), T = totaux(s), c = C.compte(simId()), o = T.offres.find(x => x.k === cle) || T.offres[0], k = (c.contacts || []).find(x => x.email); if (!o) return;
   const L = ['Bonjour,', '', `Suite à notre échange, voici le résumé de notre ${o.nom.toLowerCase()} pour ${c.nom} :`];
@@ -1296,10 +1337,12 @@ document.addEventListener('click', e => {
   if (t.id === 'oflogo') { const i = C.$('#oflogofile'); if (i) i.click(); }
   if (t.id === 'rachadd') { const id = 'a' + O.uuid().slice(0, 8); s.rachat.autres = [...(s.rachat.autres || []), { id, l: '', prix: null, qte: null, pct: null }]; modifie(s); redessiner(`[data-ral="${id}"]`); }
   if (t.dataset.radel) { s.rachat.autres = (s.rachat.autres || []).filter(x => x.id !== t.dataset.radel); modifie(s); redessiner('#rachadd'); }
+  if (t.id === 'ofphotos') Cfg().ouvrirImport({ retour: () => offre(S.simOf) });
   if (t.id === 'simimprimer') window.Natif.imprimer().catch(err => C.toast(err.message));
   if (t.dataset.ofmail) courriel(t.dataset.ofmail);
   if (t.id === 'creeraff') creerAffaire();
 });
+const definirPose = (s, k, champ, v) => { s.fin.pose = { ...(s.fin.pose || {}), [k]: { ...((s.fin.pose || {})[k] || {}), [champ]: v } }; };
 // Le fond (simulateur) se met à jour pendant que le catalogue reste ouvert.
 const redessinerFond = () => { const v = C.$('#view'); if (!v) return; const y = window.scrollY; v.innerHTML = `<div>${C.screens.simulateur.render()}</div>`; C.screens.simulateur.after(); window.scrollTo(0, y); };
 document.addEventListener('input', e => { const el = e.target; if (!el.closest || !C.$('#view #bilan')) return; const s = sim();
@@ -1308,6 +1351,7 @@ document.addEventListener('input', e => { const el = e.target; if (!el.closest |
   if (l && el.hasAttribute('data-lm')) { if (v != null) { l.mv = v; maj(); modifie(s); } }
   if (el.dataset.cpc) { if (v >= 0) { s.cpc[el.dataset.cpc] = v; maj(); modifie(s); } }
   if (el.dataset.vol) { if (v >= 0) { s.volumes[el.dataset.vol] = v; majContrat(s); modifie(s); } }
+  if (el.dataset.pose && el.dataset.pose !== 'dans') { const t = el.value.trim(); if (t === '' || v >= 0) { definirPose(s, el.dataset.poseof, el.dataset.pose, t === '' ? null : v); maj(); modifie(s); } }
   if (el.dataset.av) { const a = s.actuel.find(x => x.id === el.dataset.av); if (a && !a.auto && v >= 0) { a.v = v; maj(); modifie(s); } }
   if (el.dataset.al) { const a = s.actuel.find(x => x.id === el.dataset.al); if (a && !a.auto) { a.l = el.value; modifie(s); } }
   if (el.dataset.k && el.tagName !== 'SELECT') { const k = el.dataset.k, texte = ['bailleur', 'fournisseur', 'fin', 'finMaint', 'debut'].includes(k);
@@ -1349,6 +1393,7 @@ document.addEventListener('change', e => { const el = e.target; if (!C.$('#view 
   if (el.dataset.fin === 'bailleur') { s.fin.bailleur = el.value; normaliserFin(s); modifie(s); redessiner('[data-fin="bailleur"]'); }
   if (el.dataset.fin === 'rachat') { s.rachat.offre = el.value; modifie(s); redessiner('[data-fin="rachat"]'); }
   if (el.dataset.fin === 'mandat') { s.fin.mandat = el.checked; maj(); modifie(s); }
+  if (el.dataset.pose === 'dans') { definirPose(s, el.dataset.poseof, 'dans', el.value === '1'); maj(); modifie(s); }
   if (el.dataset.k && el.tagName === 'SELECT') { s.contrat[el.dataset.k] = el.value; majContrat(s); majRachatChamps(s); modifie(s); if (['taxe', 'taxeM', 'perLoyer', 'perMaint'].includes(el.dataset.k)) redessiner(`[data-k="${el.dataset.k}"]`); }
   if (el.dataset.r === 'decompte') { s.rachat.decompte = el.value === 'prorata' ? 'prorata' : 'echeances'; s.rachat.n = null; modifie(s); redessiner('[data-r="decompte"]'); }
   if (el.hasAttribute('data-rmaint')) { s.rachat.maint = el.checked; modifie(s); redessiner('[data-rmaint]'); }

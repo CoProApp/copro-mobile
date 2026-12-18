@@ -147,8 +147,8 @@ const COLL = new Intl.Collator('fr');
 const num = v => (v === null || v === undefined || v === '' || !isFinite(+v) ? null : +v);
 const nf = n => Math.round(n).toLocaleString('fr-FR');
 const attr = r => (r && r.attributs && typeof r.attributs === 'object' && !Array.isArray(r.attributs) ? r.attributs : {});
-// Photo d'un produit (configurateur, offre) : attributs.image = { chemin dans le stockage privé « catalogue », source }.
-const imageDe = a => a.image && typeof a.image === 'object' && typeof a.image.chemin === 'string' && a.image.chemin ? { chemin: a.image.chemin, source: String(a.image.source || '') } : null;
+// Photo d'un produit (configurateur, offre) : attributs.image = { chemin dans le stockage privé « catalogue », source, vue si elle montre des modules }.
+const imageDe = a => a.image && typeof a.image === 'object' && typeof a.image.chemin === 'string' && a.image.chemin ? { chemin: a.image.chemin, source: String(a.image.source || ''), ...(a.image.vue ? { vue: a.image.vue } : {}) } : null;
 // Caractéristiques clés d'un modèle (offre) : attributs.caracteristiques, liste de textes courts.
 const specsDe = a => Array.isArray(a.caracteristiques) ? a.caracteristiques.map(String).map(x => x.trim()).filter(Boolean).slice(0, 8) : null;
 

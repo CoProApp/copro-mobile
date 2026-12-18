@@ -122,10 +122,15 @@ P.resumeVisibilite = p => { if (!p) return '';
   if (p.role === 'admin') return 'Tout, modifie tout';
   const v = p.visibilite || 'portefeuille', n = (p.voit || []).length, mod = p.modifie_visibles ? ', modifie' : ', lecture seule';
   return v === 'equipe' ? `Toute l'équipe${mod}` : v === 'choix' && n ? `${pl(n, 'collègue')}${mod}` : 'Son portefeuille'; };
-// f : { role, visibilite, voit (identifiants), modifie (booléen), secteur, quota (plafond IA en dollars, vide = défaut),
+// f : { nom (« Présenté par » des offres), role, visibilite, voit (identifiants), modifie (booléen), secteur, quota (plafond IA en dollars, vide = défaut),
 // objectif (€ par mois, vide = défaut) }.
 P.modifierProfil = async (id, f = {}) => {
   exigerAdmin(); const p = profil(id), l = { id: String(p.id) };
+  if ('nom' in f) {
+    const n = texte(f.nom, 120) || '';
+    if (!n && p.nom_complet) throw erreur('Indique le prénom et le nom : ils figurent sur les offres.');
+    if (n !== (p.nom_complet || '')) l.nom_complet = n;
+  }
   if ('role' in f && f.role !== p.role) {
     if (!P.ROLES[f.role]) throw erreur('Rôle inconnu.');
     if (String(p.id) === droits().moi) throw erreur('Ton propre rôle se change par un autre administrateur.');
@@ -1104,6 +1109,7 @@ const modalProfil = u => {
   const autres = D.equipe.filter(x => x.id !== u.id && x.statut !== 'en attente');
   C.modal(`<h2>${esc(u.nom)}</h2><p class="sub">${u.email ? esc(u.email) + ', ' : ''}${esc(u.statut)}</p>
   <form id="pf_f" class="grid mt2" data-id="${esc(u.id)}"><div class="grid g2">
+    <label class="f">Prénom et nom<input type="text" id="pf_nom" maxlength="120" autocomplete="off" value="${val(p.nom_complet)}" placeholder="Sur les offres : « Présenté par »"></label>
     <label class="f">Rôle<select id="pf_role" ${soi ? 'disabled' : ''}>${Object.entries(P.ROLES).map(([k, l]) => `<option value="${k}" ${k === role ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label class="f pf-vis" ${role === 'admin' ? 'hidden' : ''}>Voit les comptes et les actions de<select id="pf_vis">${Object.entries(P.VISIBILITES).map(([k, l]) => `<option value="${k}" ${k === vis ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <fieldset class="f pf-voit wide" id="pf_voit" ${role === 'admin' || vis !== 'choix' ? 'hidden' : ''}><legend>Collègues dont il voit les comptes</legend>
@@ -1310,11 +1316,11 @@ document.addEventListener('submit', e => {
     metier: v('#am_metier'), montant: v('#am_montant'), procedure: v('#am_proc'), source: v('#am_source'), url: v('#am_url') };
     if (id) ecrire(() => P.modifierMarche(id, champs), 'Consultation modifiée', () => C.close());
     else ecrire(() => P.ajouterMarche(champs), "Consultation créée : dépose son DCE ici quand tu l'as", l => { C.close(); if (C.marches && C.marches.ouvrir) C.marches.ouvrir(l.id); }); }
-  if (f.id === 'pf_f') { const role = C.$('#pf_role'), champs = { secteur: v('#pf_secteur'), quota: v('#pf_quota'), objectif: v('#pf_obj') };
+  if (f.id === 'pf_f') { const role = C.$('#pf_role'), champs = { nom: v('#pf_nom'), secteur: v('#pf_secteur'), quota: v('#pf_quota'), objectif: v('#pf_obj') };
     if (role && !role.disabled) champs.role = role.value;
     if (!role || role.value !== 'admin') Object.assign(champs, { visibilite: v('#pf_vis'), voit: [...f.querySelectorAll('input[name="pf_voit"]:checked')].map(x => x.value),
       modifie: !!(C.$('#pf_mod') || {}).checked && v('#pf_vis') !== 'portefeuille' });
-    ecrire(() => P.modifierProfil(f.dataset.id, champs), `Profil de ${nomDe(f.dataset.id)} enregistré`, () => C.close()); }
+    ecrire(() => P.modifierProfil(f.dataset.id, champs), 'Profil enregistré', () => C.close()); }
   if (f.id === 'nq_f') ecrire(() => P.ajouterQuestion({ section: v('#nq_s'), libelle: v('#nq_l'), type: v('#nq_t'), options: v('#nq_o'), aide: v('#nq_a') }), 'Question ajoutée au questionnaire', () => {
     if (f.dataset.retour) modalQuestionnaire(); else C.close(); });
   if (f.id === 'eq_f') ecrire(() => P.modifierQuestion(f.dataset.qid, { libelle: v('#eq_l'), aide: v('#eq_a'), options: v('#eq_o') }), 'Question enregistrée', modalQuestionnaire);

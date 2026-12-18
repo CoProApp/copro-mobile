@@ -82,6 +82,23 @@ function siretAcheteur(donnees) {
   return null;
 }
 
+// Heure limite (même règle que la fonction serveur, boamp.ts) : l'API range l'heure écrite dans l'avis sous « +00:00 »,
+// même quand c'est une heure de Paris. L'avis d'origine (« gestion ») fait foi.
+const HORLOGE = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/Paris', hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+const decalageParis = t => {
+  const p = Object.fromEntries(HORLOGE.formatToParts(t).map(x => [x.type, Number(x.value)]));
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(t / 1000) * 1000;
+};
+function dateLimite(gestion, api) {
+  const g = typeof gestion === 'string' ? gestion : JSON.stringify(gestion == null ? '' : gestion);
+  const v = (/"DATE_LIMITE_REPONSE"\s*:\s*"([^"]{10,40})"/.exec(g) || [])[1] || '';
+  const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::\d\d(?:\.\d+)?)?(Z|[+-]\d\d:\d\d)?$/.exec(v);
+  if (!m) return String(api);
+  if (m[6] && !/^(Z|[+-]00:00)$/.test(m[6])) return new Date(v).toISOString();
+  const mur = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  return new Date(mur - decalageParis(mur - decalageParis(mur))).toISOString();
+}
+
 async function page(params, signal) {
   let r;
   try { r = await fetch(`${API}?${new URLSearchParams(params)}`, { signal, headers: { Accept: 'application/json' } }); }
@@ -96,7 +113,7 @@ const ligneDe = (x, metier, siret) => {
   return {
     source: 'boamp', reference: ref, titre: net(x.objet, 500), acheteur_nom: net(x.nomacheteur, 200) || null, acheteur_siret: siret || null,
     type_procedure: x.procedure_libelle && !/\bNC$/.test(x.procedure_libelle) ? net(x.procedure_libelle, 120) : null, metier,
-    date_publication: /^\d{4}-\d{2}-\d{2}$/.test(x.dateparution || '') ? x.dateparution : null, date_limite: x.datelimitereponse,
+    date_publication: /^\d{4}-\d{2}-\d{2}$/.test(x.dateparution || '') ? x.dateparution : null, date_limite: dateLimite(x.gestion, x.datelimitereponse),
     url: /^https:\/\//.test(x.url_avis || '') ? x.url_avis : `https://www.boamp.fr/pages/avis/?q=idweb:${encodeURIComponent(ref)}`,
     details: { departements: liste(x.code_departement).map(String).slice(0, 20), descripteurs: liste(x.descripteur_libelle).map(String).slice(0, 10) }
   };
@@ -108,7 +125,7 @@ async function chercher(deps, { signal } = {}) {
   if (navigator.onLine === false) throw new Error('Hors connexion : le BOAMP sera consulté au retour du réseau.');
   const codes = [...new Set(d.flatMap(x => (/^0\d$/.test(x) ? [x, x.slice(1)] : [x])))];
   const where = `nature="APPEL_OFFRE" and datelimitereponse>=now() and (${codes.map(x => `code_departement="${x}"`).join(' or ')})`;
-  const select = 'idweb,objet,nomacheteur,code_departement,dateparution,datelimitereponse,descripteur_code,descripteur_libelle,procedure_libelle,type_marche,url_avis';
+  const select = 'idweb,objet,nomacheteur,code_departement,dateparution,datelimitereponse,descripteur_code,descripteur_libelle,procedure_libelle,type_marche,url_avis,gestion';
   const vus = [];
   for (let offset = 0; offset < MAX; offset += PAR_PAGE) {
     const j = await page({ where, select, order_by: 'datelimitereponse', limit: String(PAR_PAGE), offset: String(offset) }, signal);
@@ -128,5 +145,5 @@ async function chercher(deps, { signal } = {}) {
   return { vus: vus.length, lignes: retenus.map(({ x, metier }) => ligneDe(x, metier, sirets.get(x.idweb))) };
 }
 
-window.Boamp = { chercher, metierDe, siretAcheteur, departements, API };
+window.Boamp = { chercher, metierDe, siretAcheteur, dateLimite, departements, API };
 }
