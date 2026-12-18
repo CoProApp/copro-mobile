@@ -59,6 +59,14 @@ const ICON = {
   ajout: 'M12 5v14M5 12h14',
   moins: 'M5 12h14',
   filtre: 'M3 5h18l-7 8v6l-4 2v-8z',
+  copieur: 'M4 10h16v8H4zM7 10V5h10v5M8 14h5M6 18v2M18 18v2',
+  ecran: 'M3 5h18v11H3zM9 20h6M12 16v4',
+  outil: 'M14.5 6.5a4 4 0 0 1 5-1l-2.6 2.6 1.5 1.5L21 7a4 4 0 0 1-5.4 5L8 19.6a2 2 0 0 1-2.8-2.8L12.8 9a4 4 0 0 1 1.7-2.5z',
+  casque: 'M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v6H5a1 1 0 0 1-1-1zM20 14h-3v6h2a1 1 0 0 0 1-1z',
+  mobile: 'M7 3h10v18H7zM11 18h2',
+  wifi: 'M3 9a13 13 0 0 1 18 0M6 12.5a8.5 8.5 0 0 1 12 0M9 16a4.2 4.2 0 0 1 6 0M12 19.2v.3',
+  serveur: 'M4 4h16v7H4zM4 13h16v7H4zM7.5 7.5h.5M7.5 16.5h.5M12 7.5h5M12 16.5h5',
+  camera: 'M3 7h12v10H3zM15 11l6-3v8l-6-3z',
   lien: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
   cadenas: 'M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0v4',
   upload: 'M12 16V4M7 9l5-5 5 5M4 20h16',
@@ -159,6 +167,19 @@ C.modal = (html, large) => {
   $('#sheet').innerHTML = `<button class="btn ghost ico x" data-close aria-label="Fermer">${C.icon('x')}</button>` + html;
   $('#modal').hidden = false; $('#sheet').scrollTop = 0; $('#sheet .x').focus();
 };
+// Boutons d'une feuille (.paper) ouverte dans la fenêtre, seule partie imprimée (ecrans.css, @media print). nom : morceaux du nom du fichier (« Offre copieur »,
+// commune, date) ; second : boutons discrets, quand la fenêtre a déjà son action principale.
+C.boutonsPapier = (nom, { second = false } = {}) => {
+  const n = [].concat(nom).map(x => (x instanceof Date ? x.toLocaleDateString('fr-FR').replace(/\//g, '-') : String(x || '').trim())).filter(Boolean).join(' - '), cl = second ? 'btn' : 'btn pri';
+  return window.Natif.pdfDirect ? `<button class="${cl}" data-papier="pdf" data-nom="${esc(n)}">${C.icon('doc')}Enregistrer en PDF</button><button class="btn" data-papier="imp" data-nom="${esc(n)}">${C.icon('print')}Imprimer</button>`
+    : `<button class="${cl}" data-papier="imp" data-nom="${esc(n)}">${C.icon('print')}Imprimer ou PDF</button>`; };
+const sortirPapier = async b => {
+  if (!$('#modal .paper')) { C.toast('Rien à imprimer ici'); return; }
+  const N = window.Natif, pdf = b.dataset.papier === 'pdf'; b.disabled = true;
+  try { if (!pdf) await N.imprimer(b.dataset.nom); else if (await N.enregistrerPdf(b.dataset.nom)) C.toast('PDF enregistré'); }
+  catch (err) { C.toast((err && err.message) || String(err || (pdf ? 'PDF impossible' : 'Impression impossible'))); }
+  finally { b.disabled = false; } };
+document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-papier]'); if (b) sortirPapier(b); });
 C.close = () => { if ($('#modal').hidden) return; $('#modal').hidden = true; C.hideTip(); if (C._back && C._back.isConnected) C._back.focus(); };
 // Action qui demande un serveur (analyse IA, import, création) : vrai si elle n'est pas encore disponible ici.
 C.pasEncore = quoi => { if (C.estDemo()) return false; C.toast(`${quoi} : pas encore disponible dans cette version`); return true; };

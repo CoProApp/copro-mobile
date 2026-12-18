@@ -1,9 +1,9 @@
 // Import des tarifs (administrateur, double authentification validée) dans le catalogue de la base.
 // Copro.tarifs.ouvrirImport() : fenêtre d'import (appelée par l'administration et par le simulateur).
 // Fichiers lus : les classeurs TARIFS de l'équipe (copieurs avec options et taux de location, téléphonie avec
-// Yeastar et 3CX, informatique, prestations informatiques, matériel d'occasion), les catalogues constructeurs (tarif
-// Ricoh par modèle avec ses options, catalogue Epson, catalogue des solutions Ricoh, tarif HP par quantité et Care
-// Packs) et le modèle Co'Pro (.xlsx, .xlsb ou .csv).
+// Yeastar et 3CX, informatique, prestations informatiques, matériel d'occasion), les catalogues du constructeur (tarif
+// Ricoh par modèle avec ses options, catalogue des solutions Ricoh) et le modèle Co'Pro (.xlsx, .xlsb ou .csv).
+// Les marques arrêtées (Canon, Epson, HP) ne sont jamais importées, même quand un classeur les contient encore.
 // Chaque fichier donne un plan (analyser) ; l'aperçu compare le plan à la base ; la confirmation écrit par lots
 // (appliquer) : produits, paliers, options compatibles, règles, grilles de location et tranches.
 // Identifiants déterministes (même produit, même identifiant d'un import à l'autre). Un nouvel import d'une même
@@ -35,7 +35,7 @@ const NOM_FAMILLE = { copieur: 'Copieurs', option_copieur: 'Options et services 
   forfait_mobile: 'Forfaits mobiles', service_informatique: 'Services', nas: 'Stockage', pare_feu: 'Pare-feu', microsoft_365: 'Microsoft 365', materiel_occasion: 'Occasion' };
 const SOURCES = { modele: "Modèle Co'Pro", tarifs_copieurs: 'Tarifs copieurs', tarifs_telephonie: 'Tarifs téléphonie', tarifs_informatique: 'Tarifs informatique',
   presta_informatique: 'Prestations informatiques', occasion: "Matériel d'occasion", grilles: 'Taux de location',
-  catalogue_ricoh: 'Catalogue Ricoh', catalogue_epson: 'Catalogue Epson', solutions_ricoh: 'Solutions Ricoh', catalogue_hp: 'Catalogue HP' };
+  catalogue_ricoh: 'Catalogue Ricoh', solutions_ricoh: 'Solutions Ricoh', contrats_services: 'Contrats de services', tarif_alarme: 'Tarif alarme et caméras', tarif_ecrans: 'Tarif écrans', stock_occasion: "Stock d'occasion" };
 
 // ---------- Plan ----------
 // index : produits par « famille|référence » ; cles : options déjà reliées ; apres : étapes après la lecture de toutes les feuilles.
@@ -141,7 +141,10 @@ const lireTable = (f, plan, famille) => {
         if (/^obligatoire/.test(tete)) plan.regles.push({ sujet: [m.famille, m.reference], regle: 'requiert', cible: [op.famille, op.reference], message: `${m.libelle} : ajoute l'option « ${nom} » (obligatoire)` }); });
       continue;
     }
-    const p = produit(plan, { famille, libelle: nom, pa, pv, periodicite: 'unique', attributs: { groupe: video ? (e.groupe || 'Vidéoprojecteurs') : 'Prestations', ...(video ? { financable: true } : {}) } });
+    // Les prestations informatiques sont les frais d'accès des services (« WeSend », « Nom de domaine »…), sauf les installations.
+    const pose = /^(installation|mise en service|frais d acces)/.test(norm(nom)), service = !video && !pose;
+    const p = produit(plan, { famille, reference: slug(nom), libelle: service ? `Frais d'accès : ${nom}` : nom, pa, pv, periodicite: 'unique',
+      attributs: { groupe: video ? (e.groupe || 'Vidéoprojecteurs') : `Installation et frais d'accès · ${service ? "Frais d'accès aux services" : 'Prestations'}`, ...(video ? { financable: true } : {}) } });
     if (p) modeles.push(p);
   }
   if (!video && plan.produits.some(p => p.famille === famille)) plan.avertissements.push(`${f.nom} : périodicité non précisée, prestations comptées une fois`);
@@ -433,46 +436,6 @@ const lireRicoh = (f, plan) => {
   if (sansPrix) plan.infos.push(`${f.nom} : ${sansPrix} options sans prix net, non importées`);
 };
 
-// ---------- Catalogue Epson : une feuille par modèle, des feuilles d'options par gamme, les logiciels ----------
-// Feuille de modèle : la machine (référence C11…) puis ses configurations et garanties ; en ligne 1, le lien
-// « Options X » vers la feuille « Options et Consos X » (plus long début commun). Prix : « Prix revendeur indicatif ».
-const groupeEpson = d => { const n = norm(d);
-  return `Epson · ${/imprimante/.test(n) ? 'Imprimantes' : 'Multifonctions'}${/couleur/.test(n) ? ' couleur' : /mono/.test(n) ? ' N&B' : ''} ${/\b(sr)?a3\b/.test(n) ? 'A3' : 'A4'}`; };
-const lireEpson = (f, plan) => {
-  const E = plan.epson || (plan.epson = { machines: [], options: [], conso: 0 });
-  if (!plan.apres.includes(lierEpson)) plan.apres.push(lierEpson);
-  const L = f.lignes, nf = norm(f.nom), logiciels = /^logiciel/.test(nf), feuilleOptions = /^options?\b/.test(nf);
-  const lien = ligneDe(L, 0).map(txt).find(x => /^options?\s/i.test(x)) || '';
-  let H = null, section = '', conso = false; const machines = [], locales = [];
-  for (let r = 0; r < L.length; r++) {
-    const l = ligneDe(L, r), t = l.map(norm), iS = t.indexOf('sku'), pleins = l.map(txt).filter(Boolean);
-    if (iS >= 0) { H = { s: iS, d: t.indexOf('description'), p: t.findIndex(x => /^prix/.test(x)) }; continue; }
-    if (pleins.length === 1 && !/^[*<]/.test(pleins[0]) && !/^total$/i.test(pleins[0]) && (!H || prix(l[H.p]) == null)) {
-      section = pleins[0]; conso = /consommable|encre|cartouche|toner/.test(norm(section)); continue; }
-    if (!H) continue;
-    const sku = code(l[H.s]), p = prix(l[H.p]), d = txt(l[H.d]).replace(/\s*\*+\s*$/, '');
-    if (!sku || !codeOk(sku) || p == null || !d) continue;
-    if (conso) { E.conso++; continue; }
-    if (logiciels) { produit(plan, { famille: 'option_copieur', reference: sku, marque: 'Epson', libelle: d, pa: p,
-      attributs: { option: true, vendable_seul: true, metier: 'solutions', groupe: `Epson · ${titre(section) || 'Logiciels'}`, financable: true } }); continue; }
-    if (/^c11/i.test(sku) && !feuilleOptions) {
-      const [nom, ...reste] = d.split(/\s+[-–]\s+/), m = produit(plan, { famille: 'copieur', reference: sku, marque: 'Epson', modele: nom, libelle: `Epson ${nom}`, pa: p,
-        attributs: { groupe: groupeEpson(d), financable: true, ...(reste.length ? { description: reste.join(', ').replace(/\*+/g, '') } : {}) } });
-      if (m && !machines.includes(m)) machines.push(m); continue; }
-    locales.push({ sku, d, p, section, garantie: /garantie/.test(norm(section)) || /^cp\d/i.test(sku) });
-  }
-  if (feuilleOptions) E.options.push({ cle: nf.replace(/^options?( et consos?)?\s+/, ''), nom: f.nom, items: locales });
-  else { locales.forEach(o => machines.forEach(m => compat(plan, m, optionEpson(plan, o), o.p, 0)));
-    if (machines.length && lien) E.machines.push({ cle: norm(lien).replace(/^options?\s+/, ''), lien, machines }); }
-};
-const optionEpson = (plan, o) => produit(plan, { famille: 'option_copieur', reference: o.sku, marque: 'Epson', libelle: o.d, pa: null,
-  attributs: { option: true, groupe: titre(o.section) || 'Options', ...(o.garantie ? { groupe_exclusif: 'garantie' } : {}) } });
-const lierEpson = plan => { const E = plan.epson; if (!E) return;
-  E.machines.forEach(x => { const o = E.options.filter(f => x.cle.startsWith(f.cle)).sort((a, b) => b.cle.length - a.cle.length)[0];
-    if (!o) { plan.infos.push(`« ${x.lien} » : pas de feuille d'options correspondante, seules les options de la feuille du modèle sont reliées`); return; }
-    o.items.forEach(it => { const op = optionEpson(plan, it); x.machines.forEach(m => compat(plan, m, op, it.p, 0)); }); });
-  if (E.conso) plan.infos.push(`${E.conso} consommables Epson non importés (compris dans le coût copie)`); };
-
 // ---------- Catalogue des solutions Ricoh (lecteurs de badges, scanners, GED, gestion des impressions…) ----------
 // Tableaux : en-tête avec « EDP » et « Prix de cession revendeurs » (prix d'achat), parfois « Prix de vente conseillé »
 // ou « Prix public » (prix de vente) et « Prix tarif ». Les lignes d'un seul texte sont des sous-titres (groupe).
@@ -510,44 +473,19 @@ const bilanSolutions = plan => { const s = plan.solutions; if (!s) return;
   plan.avertissements.push(`Solutions Ricoh : ${s.mois} prix comptés par mois et ${s.an} par an (écrit dans le fichier) ; les licences à durée (12 mois, 1 an, 3 ans…) sont comptées une fois pour toute leur durée`);
   if (s.sansPrix) plan.infos.push(`Solutions Ricoh : ${s.sansPrix} lignes sans prix, non importées`); };
 
-// ---------- Tarif HP (PC, écrans, stations, clients légers, accessoires) et Care Packs ----------
-// Prix d'achat par quantité (« 1 unité », « 2 à 4 unités », « 5 unités et + »… : paliers) ; prix liste et promotion gardés
-// pour information. La matrice de compatibilité des accessoires n'est pas importée.
-const QTES_HP = [[/^1 unite/, 1], [/^2 a 4/, 2], [/^5 (unites|pieces|a 9)/, 5], [/^10 a 49/, 10], [/^plus de 50/, 50]];
-const GROUPES_HP = [[/portable/, 'Portables'], [/bureau/, 'PC de bureau'], [/ecran/, 'Écrans'], [/station/, 'Stations de travail'], [/client/, 'Clients légers et TPV'], [/docking/, "Stations d'accueil"], [/peripheral/, 'Accessoires']];
-const lireHP = (f, plan) => {
-  const L = f.lignes, h = L.findIndex(l => (l || []).some(v => norm(v) === 'reference')); if (h < 0) return;
-  const H = L[h].map(norm), col = re => H.findIndex(x => re.test(x)), de = (l, c) => (c >= 0 ? txt(l[c]) : '');
-  const cR = H.indexOf('reference'), qtes = QTES_HP.map(([re, q]) => [col(re), q]).filter(([c]) => c >= 0);
-  const cL = col(/^prix liste/), cPromo = col(/^prix promotion/), cD = H.indexOf('description'), cPl = H.indexOf('plateforme'), cG = H.indexOf('generation'), cPr = H.indexOf('processeur'),
-    cM = H.indexOf('memoire'), cS = H.indexOf('stockage'), cE = col(/^ecran$|^taille d ecran/), cOs = H.indexOf('os'), cFin = H.indexOf('new end'), cCat = col(/^categorie de produit/);
-  const nf = norm(f.nom), base = (GROUPES_HP.find(([re]) => re.test(nf)) || [null, titre(f.nom)])[1]; let sansPrix = 0;
-  for (let r = h + 1; r < L.length; r++) {
-    const l = ligneDe(L, r), ref = code(l[cR]); if (!ref || !codeOk(ref)) continue;
-    const prixQ = qtes.map(([c, q]) => [q, prix(l[c])]).filter(([, v]) => v != null && v > 0).sort((a, b) => a[0] - b[0]);
-    if (!prixQ.length) { sansPrix++; continue; }
-    const d = de(l, cD), pl = de(l, cPl), specs = [cPr, cM, cS].map(c => de(l, c)).filter(x => x && x !== '-');
-    let lib = d ? (pl && !norm(d).includes(norm(pl)) ? `${pl}, ${d}` : d) : [pl, de(l, cG)].filter(Boolean).join(' ') + (specs.length ? ', ' + specs.join(', ') : '');
-    if (!/^hp\b/i.test(lib)) lib = 'HP ' + lib;
-    const fin = /end/i.test(de(l, cFin)), cat = de(l, cCat), desc = [de(l, cE), de(l, cOs), fin ? 'fin de série' : ''].filter(x => x && x !== '-').join(', ');
-    const pl1 = prix(l[cL]), promo = prix(l[cPromo]);
-    const p = produit(plan, { famille: 'service_informatique', reference: ref, marque: 'HP', libelle: lib, pa: prixQ[0][1],
-      attributs: { groupe: `HP · ${cat ? titre(cat) : base}`, financable: true, ...(desc ? { description: desc } : {}), ...(pl1 != null ? { prix_liste: pl1 } : {}), ...(promo != null ? { prix_promotion: promo } : {}), ...(fin ? { fin_de_serie: true } : {}) } });
-    if (p && prixQ.length > 1) prixQ.forEach(([q, v]) => plan.paliers.push({ ref: [p.famille, p.reference], qte_min: q, pa: rd(v, 4), pv: null }));
-  }
-  if (sansPrix) plan.infos.push(`${f.nom} : ${sansPrix} références sans prix (configurations sur demande), non importées`);
-};
-const lireCarePacks = (f, plan) => {
-  const L = f.lignes, h = L.findIndex(l => (l || []).some(v => norm(v) === 'ref') && (l || []).some(v => /^prix liste/.test(norm(v)))); if (h < 0) return;
-  const H = L[h].map(norm), D = ligneDe(L, h - 1).map(txt), T = D.map(norm), paires = [];
-  H.forEach((x, c) => { if (x === 'ref' && /^prix liste/.test(H[c + 1] || '')) paires.push([c, c + 1, D[c] || D[c + 1] || '']); });
-  const cType = T.findIndex(x => /type de produit/.test(x)), cProd = T.indexOf('produit'), cDesc = T.indexOf('description');
-  for (let r = h + 1; r < L.length; r++) { const l = ligneDe(L, r), desc = cDesc >= 0 ? txt(l[cDesc]) : ''; if (!desc) continue;
-    const type = cType >= 0 ? txt(l[cType]) : '', pour = cProd >= 0 ? txt(l[cProd]) : '';
-    paires.forEach(([cr, cp, duree]) => { const ref = code(l[cr]), p = prix(l[cp]); if (!ref || !codeOk(ref) || p == null) return;
-      produit(plan, { famille: 'service_informatique', reference: ref, marque: 'HP', libelle: `HP Care Pack ${duree ? duree.toLowerCase() + ' ' : ''}: ${desc}`, pv: p,
-        attributs: { groupe: `HP · Care Packs${type ? ' ' + type.toLowerCase() : ''}`, ...(pour ? { description: `Pour ${pour}` } : {}) } }); }); }
-  plan.avertissements.push(`${f.nom} : Care Packs au prix liste (prix de vente), sans prix d'achat`);
+// ---------- Marques arrêtées ----------
+// Un article part avec sa marque : son nom ou sa marque la cite, ou c'est un vidéoprojecteur EB… (Epson), un traceur
+// TA, TM ou TX (Canon) dont le tarif ne donne que le modèle. Une option qui n'allait qu'avec ces machines part aussi.
+const ARRETEES = /\b(canon|epson|hp)\b/;
+const estArretee = p => ARRETEES.test(norm(p.marque)) || ARRETEES.test(norm(p.libelle)) || (p.famille === 'videoprojecteur' && /^eb ?[a-z]*\d/.test(norm(p.libelle))) || (p.famille === 'traceur' && /^t[amx] ?\d/.test(norm(p.libelle)));
+const retirerArretees = plan => {
+  const cle = p => `${p.famille}|${p.reference}`, hors = new Set(plan.produits.filter(estArretee).map(cle)); if (!hors.size) return;
+  const avec = new Map(); plan.compat.forEach(c => { const o = c.option.join('|'); avec.set(o, avec.get(o) || !hors.has(c.modele.join('|'))); });
+  plan.produits.forEach(p => { if (p.attributs.option && !p.attributs.vendable_seul && avec.get(cle(p)) === false) hors.add(cle(p)); });
+  const reste = ref => !ref || !hors.has(ref.join('|'));
+  plan.produits = plan.produits.filter(p => !hors.has(cle(p))); plan.index = null;
+  plan.paliers = plan.paliers.filter(x => reste(x.ref)); plan.compat = plan.compat.filter(x => reste(x.modele) && reste(x.option)); plan.regles = plan.regles.filter(x => reste(x.sujet) && reste(x.cible));
+  plan.infos.push(`${hors.size} article${hors.size > 1 ? 's' : ''} Canon, Epson ou HP non importé${hors.size > 1 ? 's' : ''} : marques arrêtées`);
 };
 
 // ---------- Analyse d'un classeur ----------
@@ -555,10 +493,10 @@ const genreDe = f => {
   const n = norm(f.nom), L = f.lignes.slice(0, 40), cellules = L.flat().map(norm);
   const tete = f.lignes.slice(0, 80).flat().map(norm);
   if (tete.includes('code edp') && tete.includes('code gpc')) return 'ricoh';
-  if (tete.includes('sku') && tete.some(x => /^prix revendeur/.test(x))) return 'epson';
+  if (tete.includes('sku') && tete.some(x => /^prix revendeur/.test(x))) return 'arret'; // catalogue Epson
   if (tete.some(x => /\bedp\b/.test(x)) && tete.some(x => /cession|revendeur/.test(x) && !/total/.test(x))) return 'solutions';
-  if (tete.includes('reference') && tete.some(x => /^1 unite/.test(x))) return 'hp';
-  if (tete.includes('ref') && tete.some(x => /^prix liste/.test(x))) return 'hp_care';
+  if (tete.includes('reference') && tete.some(x => /^1 unite/.test(x))) return 'arret'; // tarif HP par quantité
+  if (tete.includes('ref') && tete.some(x => /^prix liste/.test(x))) return 'arret'; // Care Packs HP
   if (/^taux loc/.test(n)) return 'taux';
   if (L.some(l => norm((l || [])[0]) === 'materiel')) return 'matrice';
   if (n === 'ipbx') return 'ipbx';
@@ -576,10 +514,10 @@ const genreDe = f => {
 };
 const LECTEURS = { taux: lireTaux, matrice: lireMatrice, ipbx: lireIpbx, postes: lirePostes, casques: lireCasques, centrex: (f, p) => lireAbonnements(f, p, 'centrex'), trunk: (f, p) => lireAbonnements(f, p, 'trunk'),
   fibre: lireFibre, mobiles: lireMobiles, presta_tel: lirePrestaTel, sections: lireSections, occasion: lireOccasion, video: (f, p) => lireTable(f, p, 'videoprojecteur'), presta: (f, p) => lireTable(f, p, 'service_informatique'),
-  ricoh: lireRicoh, epson: lireEpson, solutions: lireSolutions, hp: lireHP, hp_care: lireCarePacks };
+  ricoh: lireRicoh, solutions: lireSolutions, arret: (f, p) => p.infos.push(`Feuille « ${f.nom} » : marque arrêtée (Epson ou HP), non importée`) };
 const SOURCE_DE = [['tarifs_copieurs', ['matrice', 'video']], ['tarifs_telephonie', ['ipbx', 'postes', 'casques', 'centrex', 'trunk', 'fibre', 'mobiles', 'presta_tel']],
   ['tarifs_informatique', ['sections']], ['presta_informatique', ['presta']], ['occasion', ['occasion']], ['grilles', ['taux']],
-  ['catalogue_ricoh', ['ricoh']], ['catalogue_epson', ['epson']], ['solutions_ricoh', ['solutions']], ['catalogue_hp', ['hp', 'hp_care']]];
+  ['catalogue_ricoh', ['ricoh']], ['solutions_ricoh', ['solutions']]];
 const analyser = (classeur, fichier = '') => {
   const plan = nouveauPlan(fichier), feuilles = (classeur && classeur.feuilles) || [];
   if (estModele(feuilles)) { lireModele(feuilles, plan); plan.source = 'modele'; }
@@ -590,6 +528,7 @@ const analyser = (classeur, fichier = '') => {
     plan.apres.forEach(fn => { try { fn(plan); } catch (e) { console.error(e); plan.avertissements.push(`Lecture incomplète : ${e.message}`); } });
     plan.source = (SOURCE_DE.find(([, g]) => g.some(x => plan.genres.has(x))) || [null])[0];
   }
+  retirerArretees(plan);
   plan.grilles.forEach((g, i) => { if (!g.bailleur) g.bailleur = `${SOURCES[plan.source] || 'Grille'} : bailleur ${i + 1}`; });
   const I = indexDe(plan), existe = ([fa, ref]) => I.has(`${fa}|${ref}`);
   plan.paliers = plan.paliers.filter(x => existe(x.ref) || !plan.avertissements.push(`Palier pour « ${x.ref[1]} » : produit absent, ignoré`));

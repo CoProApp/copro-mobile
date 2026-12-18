@@ -147,12 +147,18 @@ const sql = () => (estTauri && T.sql) || null;
 // aperçu) et dans le navigateur ; la vue web de macOS l'ignore, on passe alors
 // par la commande imprimer de l'appli (boîte d'impression du système).
 const estMac = /Macintosh|Mac OS X/i.test(navigator.userAgent);
-const imprimer = async () => {
-  // Photos du catalogue encore en route (offres) : sans cette attente, la page partirait sans elles.
+// Feuille prête à sortir : photos du catalogue arrivées (sans cette attente, la page partirait sans elles), et titre
+// du document le temps du travail (il devient celui du PDF et le nom proposé par la boîte d'impression).
+const avecFeuille = async (nom, faire) => {
   if (window.Config && window.Config.imagesPretes) await window.Config.imagesPretes();
-  if (estTauri && estMac) return invoke('imprimer');
-  window.print();
+  const titre = document.title; if (nom) document.title = nom;
+  try { return await faire(); } finally { document.title = titre; }
 };
+const imprimer = nom => avecFeuille(nom, () => (estTauri && estMac ? invoke('imprimer') : window.print()));
+// PDF écrit par l'appli elle-même (Windows) : elle demande où l'enregistrer, l'écrit et l'ouvre. -> chemin, ou null si
+// l'utilisateur annule. Ailleurs (macOS, téléphone, navigateur), la boîte d'impression du système propose le PDF.
+const pdfDirect = estTauri && !estMac;
+const enregistrerPdf = nom => avecFeuille(nom, () => invoke('enregistrer_pdf', { nom: String(nom || '') }));
 
 // Mises à jour de l'appli de bureau (src-tauri/src/maj.rs) : la vérification reçoit le jeton
 // de session ; l'installation envoie sa progression puis relance Co'Pro.
@@ -177,5 +183,5 @@ const plateforme = {
   surFichier: fn => T.event.listen('plateforme', e => fn(e.payload))
 };
 
-window.Natif = { estTauri, estMobile, invoke, config, secret, lienAutorise, ouvrirLien, a3cx, appeler, choisirFichier, choisirFichiers, nomFichier, lireFichier, enregistrerFichier, ouvrirFichier, notificationsPossibles, notifier, sql, imprimer, maj, plateforme };
+window.Natif = { estTauri, estMobile, invoke, config, secret, lienAutorise, ouvrirLien, a3cx, appeler, choisirFichier, choisirFichiers, nomFichier, lireFichier, enregistrerFichier, ouvrirFichier, notificationsPossibles, notifier, sql, imprimer, pdfDirect, enregistrerPdf, maj, plateforme };
 }

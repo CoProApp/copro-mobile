@@ -16,8 +16,9 @@ const r2 = n => Math.round((+n || 0) * 100) / 100;
 const nombre = v => { const n = parseFloat(String(v).replace(/\s/g, '').replace(',', '.')); return isFinite(n) ? n : null; };
 const METIER_DB = { Copieurs: 'copieurs', 'Téléphonie': 'telephonie', Internet: 'internet', Informatique: 'informatique' };
 let uid = 1;
-const ligne = (ref, q = 1, extra = {}) => { const p = P(ref), tarif = p.pv != null && p.pa != null;
-  return { uid: uid++, ref, q, mu: tarif ? '€' : '%', mv: tarif ? +(p.pv - p.pa).toFixed(2) : CAT.margeCible, opts: [], ...extra }; };
+// Marge de départ : celle du tarif quand il donne l'achat et la vente, sinon la marge cible.
+const margeDepart = p => (p.pv != null && p.pa != null ? { mu: '€', mv: +(p.pv - p.pa).toFixed(2) } : { mu: '%', mv: CAT.margeCible });
+const ligne = (ref, q = 1, extra = {}) => ({ uid: uid++, ref, q, ...margeDepart(P(ref)), opts: [], ...extra });
 
 // ---------- Contrats copieur en cours : location et maintenance, deux contrats distincts ----------
 // Location : le bailleur finance le copieur (loyers, échéances, fin) ; c'est elle seule que l'on rachète.
@@ -325,7 +326,7 @@ const alertes = (s, T) => { const a = [], cp = T.cp;
   (CAT.regles || []).forEach(r => { const l = sujetDe(s, r); if (!l) return; const cible = present(s, r.cibleProduit, r.cibleFamille), sujet = nomDe(r.sujetProduit || l.ref), c = nomDe(r.cibleProduit, r.cibleFamille);
     if (r.regle === 'requiert' && !cible) a.push(['bad', r.message || `${sujet} : à vendre avec ${c}`]);
     if (r.regle === 'incompatible' && cible) a.push(['bad', r.message || `${sujet} et ${c} ne vont pas ensemble`]);
-    if (r.regle === 'recommande' && !cible) a.push(['info', r.message || `${sujet} : pense à ${c}`]); });
+    if (r.regle === 'recommande' && !cible && !a.some(x => x[2] === r.cibleProduit && r.cibleProduit)) a.push(['info', r.message || `${sujet} : pense à ${c}`, r.cibleProduit]); });
   T.offres.filter(o => o.loc && !o.loc.ok).forEach(o => a.push(['bad', T.offres.length > 1 ? `${o.nom} : ${o.loc.msg}. Passe cette offre en achat, ou complète-la.` : o.loc.msg]));
   if (T.achatU && T.pct < CAT.margeCible) a.push(['warn', `Marge de ${Math.round(T.pct)} % : sous ton objectif de ${CAT.margeCible} %`]);
   if (cp.has && cp.forfait) a.push(['info', `Forfait SAV minimum appliqué : ${eur(cp.sav * 3)} par trimestre`]);
@@ -351,7 +352,7 @@ const titre = (s, T) => { const c = C.compte(simId()), n = court(c.nom);
 
 // ---------- Morceaux d'interface ----------
 const ICO_A = { bad: 'alerte', warn: 'alerte', info: 'info' };
-const alertesHTML = T => T.alertes.length ? T.alertes.map(([k, x]) => `<div class="alerte ${k}">${C.icon(ICO_A[k])}<span>${esc(x)}</span></div>`).join('') : `<div class="alerte ok">${C.icon('check')}<span>Rien à signaler</span></div>`;
+const alertesHTML = T => T.alertes.length ? T.alertes.map(([k, x, id]) => `<div class="alerte ${k}">${C.icon(ICO_A[k])}<span>${esc(x)}</span>${id && P(id) ? `<button class="btn sm" data-aladd="${esc(id)}" aria-label="Ajouter ${esc(P(id).nom)}">${C.icon('ajout')}Ajouter</button>` : ''}</div>`).join('') : `<div class="alerte ok">${C.icon('check')}<span>Rien à signaler</span></div>`;
 const miniDB = (T, imprime) => { const mx = Math.max(...T.comp.flatMap(x => [x.act, x.prop]), 1);
   return T.comp.map(x => { const d = x.prop - x.act, a = x.act / mx * 100, b = x.prop / mx * 100;
     return `<div class="mdb" ${imprime ? '' : `tabindex="0" data-tip="${esc(x.m)}\nAujourd'hui : ${e2(x.act)} par mois\nProposition : ${e2(x.prop)} par mois"`}><span>${esc(x.m)}</span><div class="trk"><em style="left:${Math.min(a, b)}%;width:${Math.abs(b - a)}%"></em><i class="a" style="left:${a}%"></i><i class="b" style="left:${b}%"></i></div><b>${!x.change ? 'inchangé' : (d <= 0 ? '−' : '+') + eur(Math.abs(d))}</b></div>`; }).join(''); };
@@ -389,7 +390,7 @@ const Cfg = () => window.Config;
 // Photo du constructeur (la vue avec le finisseur choisi s'il y en a une), sinon le dessin, qui suit les options.
 const photo = (p, opts) => (C.estDemo() ? null : Cfg().photoDe(p, opts));
 const visuel = (p, opts, neuf = []) => { const ph = photo(p, opts);
-  return `${ph ? `<img class="cfg-ph" data-cfgimg="${esc(ph.chemin)}" data-remplace alt="${esc(p.nom)}" hidden>` : ''}${Cfg().dessin(p, opts, { neuf })}`; };
+  return `${ph ? `<img class="cfg-ph" data-cfgimg="${esc(ph.chemin)}" data-remplace alt="${esc(p.nom)}" hidden>` : ''}${Cfg().dessin(p, opts, { neuf, cache: !!ph })}`; };
 // Provenance de la photo et, si la configuration exacte n'a pas sa photo, ce que celle-ci montre en plus ou en moins.
 const credit = (p, opts, h) => { const ph = photo(p, opts), src = ph && ph.source ? hote(ph.source) : ''; if (!ph || (!src && ph.exacte)) return '';
   return h(`${src ? `Photo du constructeur : ${src}` : 'Photo du catalogue'}${ph.exacte ? '' : `. Vue la plus proche, ${ph.ecart}`}`); };
@@ -746,7 +747,7 @@ const logoAvis = () => logoRegle() || C.estDemo() ? '' : C.isAdmin()
   ? `<div class="alerte info mt">${C.icon('info')}<span>Ton logo n'est pas encore réglé : il s'affichera en tête du comparatif et des autres documents remis au client.</span><button class="btn sm" id="oflogo">${C.icon('import')}Ajouter le logo</button><input type="file" id="oflogofile" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden></div>`
   : `<div class="alerte info mt">${C.icon('info')}<span>Le logo de ta société n'est pas encore réglé : demande à ton administrateur de l'ajouter dans Administration.</span></div>`;
 const carteOffre = (s, o) => `<article class="of-carte" data-ofcarte="${o.k}"><b>${esc(o.nom)}</b><dl>${chiffresOffre(s, o).map(([k, v, sub]) => `<div><dt>${k}</dt><dd>${v}</dd><dt>${sub}</dt></div>`).join('')}</dl>
-  <div class="acts"><button class="btn pri" data-offre="${o.k}">${C.icon('doc')}Voir et imprimer</button><button class="btn" data-ofmail="${o.k}">${C.icon('mail')}Envoyer par email</button></div></article>`;
+  <div class="acts"><button class="btn pri" data-offre="${o.k}">${C.icon('doc')}Voir et créer le PDF</button><button class="btn" data-ofmail="${o.k}">${C.icon('mail')}Envoyer par email</button></div></article>`;
 const vueFin = (s, T) => { const cmp = T.actuel > 0 && T.L.length > 0;
   return `${cmp ? `<section class="card"><div class="bandh"><h2>Par métier, chaque mois</h2><button class="btn sm ghost twinb" data-twin="fig-db" aria-pressed="false">${C.icon('filtre')}Tableau</button></div>
     <div class="legend"><span><i class="dot-a"></i>Aujourd'hui</span><span><i class="dot-b"></i>Proposition</span></div>
@@ -880,29 +881,70 @@ const majContrat = s => { syncContrat(s); const el = C.$('#aclignes'); if (el) e
   const m = C.$('#simmres'); if (m) m.textContent = resumeMaint(s); const b = C.$('#simkbasc'); if (b) b.innerHTML = basculeHTML(s); maj(); };
 const redessiner = focusSel => { if (!C.$('#view #bilan')) return; const y = window.scrollY; C.render(); window.scrollTo(0, y); if (focusSel) { const f = C.$(focusSel); if (f) f.focus(); } };
 
-// ---------- Catalogue ----------
-// Catalogues constructeurs : des milliers de produits. Au-delà de 150 produits, une famille montre ses groupes repliés
-// (puces avec leur nombre) ; un groupe ouvert montre ses 40 premiers produits (« Afficher les N autres »).
-// Une recherche (nom, description, groupe ou référence) montre 120 résultats au plus.
-const CAT_MAX = 40, CAT_MAX_Q = 120, CAT_REPLI = 150, catTextes = new WeakMap();
-const catTexte = p => { let t = catTextes.get(p); if (t == null) { t = O.norm(`${p.nom} ${p.d} ${p.g} ${p.reference || ''}`); catTextes.set(p, t); } return t; };
-const catLigne = p => { const n = (S.catAj || {})[p.id] || 0;
-  const prix = p.pa != null ? `<small>achat</small>${e2(p.pa)}` : p.paliersPa ? `<small>achat dès</small>${e2(p.paliersPa[p.paliersPa.length - 1][1])}` : p.paliers ? `<small>dès</small>${e2(p.paliers[p.paliers.length - 1][1])}` : `<small>tarif</small>${e2(p.pv || 0)}`;
-  const no = (p.opts || []).filter(o => CAT.options[o]).length;
-  return `<div class="catr"><div class="t"><b>${esc(p.nom)}</b><small>${esc(p.d)}${no ? ` · ${no} option${no > 1 ? 's' : ''} au choix` : ''}</small></div><span class="catp">${prix}${p.per !== 'u' ? `<small>${perTxt(p)}</small>` : ''}</span><button class="btn sm ${n ? '' : 'pri'}" data-catadd="${esc(p.id)}">${n ? `${C.icon('check')}Ajouté${n > 1 ? ' ×' + n : ''}` : `${C.icon('ajout')}Ajouter`}</button></div>`; };
-const catListe = () => { const q = O.norm((S.catQ || '').trim()), f = S.catF || 'copieurs', ouv = S.catOuv || {};
-  const l = CAT.produits.filter(p => q ? catTexte(p).includes(q) : p.f === f);
-  if (!l.length) return `<p class="empty">${q ? 'Aucun produit ne correspond.' : 'Aucun produit dans cette famille.'}</p>`;
-  const trop = q && l.length > CAT_MAX_Q, vus = trop ? l.slice(0, CAT_MAX_Q) : l, grp = new Map();
-  vus.forEach(p => { if (!grp.has(p.g)) grp.set(p.g, []); grp.get(p.g).push(p); });
-  const replie = !q && l.length > CAT_REPLI, fermes = replie ? [...grp].filter(([g]) => !ouv[g]) : [];
-  return (trop ? `<p class="sub">${l.length} produits trouvés : les ${CAT_MAX_Q} premiers sont affichés, précise ta recherche.</p>` : '')
-    + [...grp].filter(([g]) => !replie || ouv[g]).map(([g, lg]) => { const tout = q || ouv[g] === 'tout' || lg.length <= CAT_MAX + 5;
-      return `<h3>${esc(g)}${lg.length > 1 ? ` <small>${lg.length}</small>` : ''}</h3>${(tout ? lg : lg.slice(0, CAT_MAX)).map(catLigne).join('')}${tout ? '' : `<button class="btn sm" data-catplus="${esc(g)}" data-tout="1">${C.icon('ajout')}Afficher les ${lg.length - CAT_MAX} autres</button>`}`; }).join('')
-    + (fermes.length ? `<p class="sub">${l.length} produits : choisis un groupe ou cherche un nom, une référence.</p><div class="chips" role="group" aria-label="Groupes">${fermes.map(([g, lg]) => `<button class="chip" data-catplus="${esc(g)}">${esc(g)} <small>${lg.length}</small></button>`).join('')}</div>` : ''); };
-const catalogue = f => { S.catAj = {}; S.catOuv = {}; if (f) { S.catF = f; S.catQ = ''; } C.modal(`<h2>Ajouter au devis</h2>${!C.estDemo() && CAT.source === 'exemple' ? '<p class="sub">Prix d\'exemple : les tarifs de l\'équipe n\'ont pas encore été importés.</p>' : ''}<div class="catbar"><span class="search-in">${C.icon('search')}<input type="search" id="catq" placeholder="P550, casque, fibre, Microsoft 365…" value="${esc(S.catQ || '')}" aria-label="Rechercher dans le catalogue" autocomplete="off"></span>
-  <div class="chips" role="group" aria-label="Familles">${CAT.familles.map(([k, l]) => `<button class="chip" data-catf="${esc(k)}" aria-pressed="${(S.catF || 'copieurs') === k && !S.catQ}">${esc(l)}</button>`).join('')}</div></div><div class="catlist${S.simCli ? ' cli' : ''}" id="catlist">${catListe()}</div>
-  <div class="acts end"><button class="btn pri" data-close>Terminé</button></div>`, true); };
+// ---------- Sélecteur de produits (fenêtre) ----------
+// Le même pour toutes les familles : la recherche et les familles en haut, les rayons à gauche (en bande sur téléphone),
+// les produits à droite en fiches, le bilan des ajouts en bas. Un rayon de plus de 60 produits montre une section à la
+// fois (liste déroulante) ; une section longue, ses 40 premiers (« Afficher les N autres »). Une recherche porte sur tout
+// le catalogue et range ses résultats par rayon (120 au plus).
+const CAT_MAX = 40, CAT_RAYON = 60, CAT_MAX_Q = 120;
+// Nom très long (fiche technique collée dans le nom) : coupé au mot, la suite passe en description.
+const nomCourt = p => { const n = String(p.nom || ''), d = String(p.d || ''); if (n.length <= 90) return [n, d];
+  const par = n.indexOf(' (', 20), i = par > 0 && par <= 64 ? par : n.lastIndexOf(' ', 64), k = i > 20 ? i : 64; return [n.slice(0, k).replace(/[\s,(/-]+$/, ''), [n.slice(k).trim(), d].filter(Boolean).join(', ')]; };
+// Prix de vente conseillé (marge de départ d'une nouvelle ligne, ou prix du tarif) ; le prix d'achat reste interne.
+const catPrix = p => { const pal = p.paliersPa || p.paliers, x = CAT.calc({ ref: p.id, q: pal ? pal[pal.length - 1][0] : 1, ...margeDepart(p), opts: [] });
+  return `<b>${pal && pal.length > 1 ? '<small>dès</small> ' : ''}${e2(x.pvU)}</b><small>${p.per !== 'u' ? perTxt(p) : 'HT'}</small>${x.paU != null ? `<small>achat ${e2(x.paU)}</small>` : ''}`; };
+const catQte = p => sim().lignes.reduce((t, l) => t + (l.ref === p.id ? l.q : 0), 0);
+const catFiche = p => { const n = catQte(p), no = (p.opts || []).filter(o => CAT.options[o]).length, [nom, d] = nomCourt(p), r = CAT.placeDe(p), ph = photo(p, []), ic = (CAT.rayons(p.f).find(x => x.nom === r.rayon) || {}).icone || 'portefeuille', id = esc(p.id);
+  const ph0 = !ph && C.estDemo() && (p.opts || []).length && Cfg().dessin(p, []);
+  return `<article class="cat-o${n ? ' on' : ''}" data-catp="${id}"><span class="cat-v" aria-hidden="true">${ph ? `<img data-cfgimg="${esc(ph.chemin)}" alt="" hidden>` : ''}${ph0 || `<span class="cat-ic">${C.icon(ic)}</span>`}</span>
+    <div class="cat-t"><b title="${esc(p.nom)}">${esc(nom)}</b>${d ? `<small title="${esc(d)}">${esc(d)}</small>` : ''}${no ? `<small class="cat-no">${C.icon('filtre')}${no} option${pl(no)} au choix</small>` : ''}</div>
+    <div class="cat-p int">${catPrix(p)}</div>
+    <div class="cat-a">${n && !no ? `<span class="cat-q" role="group" aria-label="Quantité de ${esc(nom)}"><button class="btn sm ico" data-catmoins="${id}" aria-label="Un de moins">${C.icon('moins')}</button><b>${n}</b><button class="btn sm ico" data-catadd="${id}" aria-label="Un de plus">${C.icon('ajout')}</button></span>`
+    : `${n ? `<small class="cat-n">${C.icon('check')}${n} dans l'offre</small>` : ''}<button class="btn sm${n ? '' : ' pri'}" data-catadd="${id}" aria-label="Ajouter ${esc(nom)}">${C.icon('ajout')}Ajouter</button>`}</div></article>`; };
+const catFamille = () => (CAT.familles.some(f => f[0] === S.catF) ? S.catF : CAT.familles[0][0]);
+const catRayon = () => { const R = CAT.rayons(catFamille()); return R.find(r => r.nom === S.catR) || R[0] || null; };
+const catBloc = (titre, cle, l) => { const tout = l.length <= CAT_MAX + 5 || (S.catTout || {})[cle];
+  return `${titre ? `<h3>${esc(titre)} <small>${l.length}</small></h3>` : ''}<div class="cat-g">${(tout ? l : l.slice(0, CAT_MAX)).map(catFiche).join('')}</div>${tout ? '' : `<button class="btn sm cat-plus" data-cattout="${esc(cle)}">${C.icon('ajout')}Afficher les ${l.length - CAT_MAX} autres</button>`}`; };
+// Marques de sécurité souvent demandées : si le catalogue ne les a pas, la recherche mène au rayon où sont nos protections.
+const MARQUES_SECU = /\b(sophos|ut ?guard|watch ?guard|fortinet|fortigate|stormshield|bitdefender|eset|kaspersky|norton|avast|antivirus|anti virus|firewall)\b/;
+const catResultats = () => { const l = CAT.chercher(S.catQ), q = (S.catQ || '').trim(); if (!l.length) { const secu = MARQUES_SECU.test(O.norm(q)) && CAT.rayons('informatique').some(r => r.nom === 'Antivirus et sécurité');
+    return `<div class="empty cat-vide"><p>Aucun produit pour « ${esc(q)} » dans le catalogue.</p>${secu ? `<button class="btn" data-catvers="informatique|Antivirus et sécurité">${C.icon('admin')}Voir le rayon Antivirus et sécurité</button>` : '<p class="sub">Essaie un seul mot, une marque ou une référence.</p>'}</div>`; }
+  const vus = l.slice(0, CAT_MAX_Q), grp = new Map(), noms = new Map(CAT.familles.map(f => [f[0], f[1]]));
+  vus.forEach(p => { const k = `${noms.get(p.f) || ''} · ${CAT.placeDe(p).rayon}`; if (!grp.has(k)) grp.set(k, []); grp.get(k).push(p); });
+  return `<p class="sub">${l.length > CAT_MAX_Q ? `${l.length} produits trouvés : les ${CAT_MAX_Q} premiers sont affichés, précise ta recherche.` : `${l.length} produit${pl(l.length)} trouvé${pl(l.length)}`}</p>`
+    + [...grp].map(([k, lp]) => catBloc(k, 'q|' + k, lp)).join(''); };
+const catProduits = () => { if (O.norm(S.catQ || '')) return catResultats();
+  const r = catRayon(); if (!r) return '<p class="empty">Aucun produit dans cette famille.</p>';
+  const cle = s => `${catFamille()}|${r.nom}|${s.nom}`;
+  if (r.n <= CAT_RAYON || r.sections.length < 2) return r.sections.map(s => catBloc(r.sections.length > 1 ? s.nom : r.nom, cle(s), s.produits)).join('');
+  const s = r.sections.find(x => x.nom === S.catS) || r.sections[0];
+  return `<label class="cat-sec"><span>Section</span><select id="catsec">${r.sections.map(x => `<option value="${esc(x.nom)}"${x === s ? ' selected' : ''}>${esc(x.nom)} (${x.produits.length})</option>`).join('')}</select></label>${catBloc(r.nom, cle(s), s.produits)}`; };
+const catNav = () => { const cher = !!O.norm(S.catQ || ''), r = catRayon();
+  return CAT.rayons(catFamille()).map(x => `<button class="cat-r" data-catr="${esc(x.nom)}" aria-pressed="${!cher && !!r && x.nom === r.nom}">${C.icon(x.icone)}<span>${esc(x.nom)}</span><small>${x.n}</small></button>`).join(''); };
+const catFamilles = () => { const cher = !!O.norm(S.catQ || ''), f = catFamille(); return CAT.familles.map(([k, l]) => `<button class="chip" data-catf="${esc(k)}" aria-pressed="${!cher && f === k}">${esc(l)}</button>`).join(''); };
+const catBilan = () => { const n = Object.values(S.catAj || {}).reduce((t, x) => t + x, 0), L = sim().lignes.length;
+  return `<b>${n ? `${n} produit${pl(n)} ajouté${pl(n)}` : 'Aucun ajout pour le moment'}</b><small>${L ? `${L} ligne${pl(L)} dans l'offre` : 'L\'offre est vide'}</small>`; };
+const catHTML = () => `<div class="cat${S.simCli ? ' cli' : ''}" id="cat"><header class="cat-h"><h2>Ajouter à l'offre</h2>${!C.estDemo() && CAT.source === 'exemple' ? '<p class="sub">Prix d\'exemple : les tarifs de l\'équipe n\'ont pas encore été importés.</p>' : ''}
+    <span class="search-in">${C.icon('search')}<input type="search" id="catq" placeholder="Antivirus, pare-feu, forfait mobile, casque, une référence…" value="${esc(S.catQ || '')}" aria-label="Rechercher dans tout le catalogue" autocomplete="off"></span>
+    <div class="chips" role="group" aria-label="Familles" id="catfam">${catFamilles()}</div></header>
+  <div class="cat-c"><nav class="cat-nav" aria-label="Rayons" id="catnav">${catNav()}</nav><div class="cat-l" id="catlist" tabindex="-1">${catProduits()}</div></div>
+  <footer class="cfg-pied cat-pied"><div class="cfg-prix" id="catbilan" aria-live="polite">${catBilan()}</div><div class="acts"><button class="btn pri" data-close>${C.icon('check')}Terminé</button></div></footer></div>`;
+const catalogue = f => { S.catAj = {}; S.catTout = {}; if (f) { S.catF = f; S.catQ = ''; S.catR = S.catS = null; }
+  C.modal(catHTML(), true); C.$('#sheet').classList.add('cfg-sheet', 'cat-sheet'); Cfg().remplirImages(C.$('#catlist')); catVoir(); };
+// Redessin d'une partie de la fenêtre ; la liste garde son défilement, sauf quand on change de rayon ou de section.
+const catMaj = ({ haut = false, nav = true } = {}) => { const el = C.$('#catlist'); if (!el) return; const y = el.scrollTop;
+  el.innerHTML = catProduits(); el.scrollTop = haut ? 0 : y; C.$('#catbilan').innerHTML = catBilan(); Cfg().remplirImages(el);
+  if (nav) { C.$('#catnav').innerHTML = catNav(); C.$('#catfam').innerHTML = catFamilles(); catVoir(); } };
+// Sur téléphone, familles et rayons défilent : celui qui est choisi reste visible.
+const catVoir = () => ['#catfam', '#catnav'].forEach(q => { const z = C.$(q), a = z && z.querySelector('[aria-pressed="true"]');
+  if (a && z.scrollWidth > z.clientWidth) z.scrollLeft += a.getBoundingClientRect().left - z.getBoundingClientRect().left - 16; });
+// Une fiche seule est redessinée après un ajout ou un retrait : la liste ne bouge pas sous le doigt.
+const catMajFiche = (p, focus) => { document.querySelectorAll(`#catlist [data-catp="${CSS.escape(p.id)}"]`).forEach(el => { const b = document.createElement('div'); b.innerHTML = catFiche(p); const neuf = b.firstElementChild; el.replaceWith(neuf); Cfg().remplirImages(neuf); });
+  C.$('#catbilan').innerHTML = catBilan(); const b = C.$(`#catlist [data-cat${focus}="${CSS.escape(p.id)}"]`) || C.$(`#catlist [data-catadd="${CSS.escape(p.id)}"]`); if (b) b.focus({ preventScroll: true }); };
+// Ajout à l'offre : une ligne de plus pour un produit à configurer, une quantité de plus pour les autres.
+const catAjouter = (s, p) => { const ex = s.lignes.find(x => x.ref === p.id && !(p.opts || []).length); if (ex) ex.q++; else s.lignes.push(ligne(p.id)); s.retirees = []; modifie(s); };
+const catRetirer = (s, p) => { const ex = s.lignes.find(x => x.ref === p.id); if (!ex) return false; if (ex.q > 1) ex.q--; else s.lignes = s.lignes.filter(x => x !== ex); modifie(s); return true; };
+
 
 // ---------- Offres remises au client (ni prix d'achat ni marge) ----------
 // Une offre par document, dans la mise en page des modèles de l'équipe (window.Offre) : ici, seulement son contenu.
@@ -912,7 +954,7 @@ const estMachine = x => x.per === 'u' && OF().offreDe(x.m) === 'copieur' && (x.p
 const enService = x => x.per === 'u' && !estMachine(x) && /livraison|installation|parametrage|mise en service|portabilite|formation|raccordement|frais d.?acces/.test(O.norm(x.p.nom));
 const montantHT = n => `${OF().euro(n)}HT`, prixPage = n => n.toLocaleString('fr-FR', { minimumFractionDigits: 3, maximumFractionDigits: 4 }) + ' €';
 // Une option est un équipement (il se voit sur la page de la machine) ou une prestation : pose, reprise de l'ancien matériel.
-const nomOpt = id => String((CAT.options[id] || {}).nom || '').replace(/\s+/g, ' ').replace(/(\d)\s*\*\s*(\d)/g, '$1 x $2').replace(/\s*\((?:ricoh|epson)\)/gi, '').replace(/[\s/]+$/, '').trim();
+const nomOpt = id => String((CAT.options[id] || {}).nom || '').replace(/\s+/g, ' ').replace(/(\d)\s*\*\s*(\d)/g, '$1 x $2').replace(/\s*\(ricoh\)/gi, '').replace(/[\s/]+$/, '').trim();
 const typeOpt = id => { const t = O.norm((CAT.options[id] || {}).nom); return /\breprise\b/.test(t) && !/hors reprise/.test(t) ? 'reprise' : /livraison|installation|portage|poste supplementaire|mise en service|parametrage|^pose\b/.test(t) ? 'pose' : 'equipement'; };
 const optsDe = x => Cfg().ordonner(x.l.opts).filter(o => CAT.options[o] && typeOpt(o) === 'equipement').map(nomOpt);
 const avecOpts = x => { const o = optsDe(x); return `${x.l.q}x ${x.p.nom}${o.length ? ` (${o.join(', ')})` : ''}`; }, avecQte = x => `${x.l.q > 1 ? x.l.q + 'x ' : ''}${x.p.nom}`;
@@ -975,11 +1017,11 @@ const offre = k => { const s = sim(), T = totaux(s), c = C.compte(simId()), o = 
   S.simOf = o.k;
   C.modal(`<h2>${esc(o.nom)} : ${esc(court(c.nom))}</h2><p class="sub">À remettre au client : ni prix d'achat ni marge</p>
     ${T.offres.length > 1 ? `<div class="chips of-choix" role="group" aria-label="Offre affichée">${T.offres.map(x => `<button class="chip" data-offre="${x.k}" aria-pressed="${x.k === o.k}">${esc(x.nom)}</button>`).join('')}</div>` : ''}${modeleAvis() || logoAvis()}${photosAvis(o)}<div id="ofrate" aria-live="polite"></div>${papierOffre(c, s, T, o.k)}
-    <div class="acts"><button class="btn pri" id="simimprimer">${C.icon('print')}Imprimer ou PDF</button><button class="btn" data-ofmail="${o.k}">${C.icon('mail')}Envoyer par email</button><button class="btn" data-close>Fermer</button></div>`, true);
+    <div class="acts">${C.boutonsPapier([o.nom, court(c.nom), new Date()])}<button class="btn" data-ofmail="${o.k}">${C.icon('mail')}Envoyer par email</button><button class="btn" data-close>Fermer</button></div>`, true);
   const z = C.$('#sheet .paper.ofd');
   Cfg().remplirImages(z).then(() => { const r = C.$('#ofrate'); if (!r || C.$('#sheet .paper.ofd') !== z) return; const n = [...new Set([...z.querySelectorAll('img[data-nom][hidden]')].map(i => i.dataset.nom))];
     if (n.length) r.innerHTML = `<div class="alerte warn mt">${C.icon('alerte')}<span>Photo non chargée pour ${esc(n.join(', '))} : vérifie ta connexion, puis rouvre l'offre avant de l'imprimer.</span></div>`; }); };
-// E-mail : résumé court dans la messagerie de l'ordinateur ; le PDF se joint à la main (bouton Imprimer ou PDF).
+// E-mail : résumé court dans la messagerie de l'ordinateur ; le PDF se joint à la main.
 const courriel = cle => { const s = sim(), T = totaux(s), c = C.compte(simId()), o = T.offres.find(x => x.k === cle) || T.offres[0], k = (c.contacts || []).find(x => x.email); if (!o) return;
   const L = ['Bonjour,', '', `Suite à notre échange, voici le résumé de notre ${o.nom.toLowerCase()} pour ${c.nom} :`];
   if (o.loc && o.loc.ok) L.push(`- location du matériel : ${e2(o.loc.trim)} HT par trimestre sur ${s.fin.duree} trimestres${o.rach ? ', rachat de votre contrat en cours compris' : ''}`);
@@ -989,7 +1031,7 @@ const courriel = cle => { const s = sim(), T = totaux(s), c = C.compte(simId()),
   const pose = o.unique - (o.mode === 'achat' ? o.base : 0); if (pose > 0.004) L.push(`- mise en service : ${e2(pose)} HT`);
   const corps = [...L, '', 'Vous trouverez notre proposition détaillée en pièce jointe.', '', 'Bien cordialement,', C.me().nom].join('\n');
   const url = `mailto:${k ? encodeURIComponent(k.email) : ''}?subject=${encodeURIComponent(`${o.nom} : ${c.nom}`)}&body=${encodeURIComponent(corps)}`;
-  window.Natif.ouvrirLien(url).then(() => C.toast("Joins le PDF de l'offre (Imprimer ou PDF) avant d'envoyer")).catch(e => C.toast(e.message)); };
+  window.Natif.ouvrirLien(url).then(() => C.toast(`Joins le PDF de l'offre (${window.Natif.pdfDirect ? 'Enregistrer en PDF' : 'Imprimer ou PDF'}) avant d'envoyer`)).catch(e => C.toast(e.message)); };
 
 // ---------- Comparatif remis au client (à part des offres) : avant et après, rachat, montants HT et TTC ----------
 const ecart = v => `${v > 0.004 ? '+' : ''}${e2(v)}`;
@@ -1019,7 +1061,7 @@ const papierComparatif = (c, s, T) => { const loc = modeRachat(s) === 'loc', me 
   ${pied.length ? `<p class="of-pied">${pied.map(esc).join(' · ')}</p>` : ''}</div>`; };
 const comparatif = () => { const s = sim(), T = totaux(s), c = C.compte(simId());
   C.modal(`<h2>Comparatif : ${esc(court(c.nom))}</h2><p class="sub">À joindre aux offres si tu le souhaites : ni prix d'achat ni marge</p>${papierComparatif(c, s, T)}
-    <div class="acts"><button class="btn pri" id="simimprimer">${C.icon('print')}Imprimer ou PDF</button><button class="btn" data-close>Fermer</button></div>`, true); };
+    <div class="acts">${C.boutonsPapier(['Comparatif', court(c.nom), new Date()])}<button class="btn" data-close>Fermer</button></div>`, true); };
 // Logo réglé depuis l'offre (administrateur) : même enregistrement que dans Administration.
 const prendreLogo = fi => { const P = C.pilotage; if (!P || !P.preparerLogo || !P.definirLogo) { C.toast('Règle le logo dans Administration'); return; }
   P.preparerLogo(fi).then(P.definirLogo).then(() => { C.toast('Logo enregistré : il figure sur les documents remis au client'); if (C.$('#sheet .paper.ofd')) offre(S.simOf); else if (C.$('#sheet .offre')) comparatif(); else redessiner(); }).catch(e => C.toast(e.message || String(e))); };
@@ -1310,9 +1352,13 @@ document.addEventListener('click', e => {
   if (t.dataset.catouvre) catalogue(t.dataset.catouvre);
   if (t.id === 'simcli') { S.simCli = !S.simCli; redessiner('#simcli'); }
   if (t.hasAttribute('data-simbilan')) { const b = C.$('#view #bilan'); if (b) b.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
-  if (t.dataset.catplus) { const el = C.$('#catlist'), y = el.scrollTop; (S.catOuv || (S.catOuv = {}))[t.dataset.catplus] = t.dataset.tout ? 'tout' : 'ouvert'; el.innerHTML = catListe(); el.scrollTop = y; }
-  if (t.dataset.catf) { S.catF = t.dataset.catf; S.catQ = ''; C.$('#catq').value = ''; document.querySelectorAll('[data-catf]').forEach(b => b.setAttribute('aria-pressed', b.dataset.catf === S.catF)); C.$('#catlist').innerHTML = catListe(); }
-  if (t.dataset.catadd) { const p = P(t.dataset.catadd), ex = s.lignes.find(x => x.ref === p.id && !p.opts); if (ex) ex.q++; else { const nl = ligne(p.id); s.lignes.push(nl); } s.retirees = []; S.catAj[p.id] = (S.catAj[p.id] || 0) + 1; C.$('#catlist').innerHTML = catListe(); const b = C.$(`[data-catadd="${CSS.escape(p.id)}"]`); if (b) b.focus(); modifie(s); redessinerFond(); }
+  if (t.dataset.cattout) { (S.catTout || (S.catTout = {}))[t.dataset.cattout] = 1; catMaj({ nav: false }); }
+  if (t.dataset.catf || t.dataset.catr || t.dataset.catvers) { const [f, r] = t.dataset.catvers ? t.dataset.catvers.split('|') : [t.dataset.catf || catFamille(), t.dataset.catr || null];
+    S.catF = f; S.catR = r; S.catS = null; S.catQ = ''; C.$('#catq').value = ''; catMaj({ haut: true });
+    const b = C.$(t.dataset.catf ? `[data-catf="${CSS.escape(f)}"]` : `[data-catr="${CSS.escape(r)}"]`); if (b) b.focus({ preventScroll: true }); }
+  if (t.dataset.catadd) { const p = P(t.dataset.catadd); catAjouter(s, p); S.catAj[p.id] = (S.catAj[p.id] || 0) + 1; catMajFiche(p, 'add'); redessinerFond(); }
+  if (t.dataset.catmoins) { const p = P(t.dataset.catmoins); if (catRetirer(s, p)) { S.catAj[p.id] = Math.max(0, (S.catAj[p.id] || 0) - 1); catMajFiche(p, 'moins'); redessinerFond(); } }
+  if (t.dataset.aladd && P(t.dataset.aladd)) { const p = P(t.dataset.aladd); catAjouter(s, p); redessiner('#alertes'); C.toast(`${p.nom} ajouté à l'offre`); }
   if (t.dataset.finmode) { const v = t.dataset.finmode, k = t.dataset.finof, seule = totaux(s).offres.filter(o => o.brut > 0).length < 2;
     s.fin.modes = { ...(s.fin.modes || {}), [k]: v }; if (seule) s.fin.mode = v;
     modifie(s); redessiner(`[data-finof="${k}"][data-finmode="${v}"]`); }
@@ -1338,7 +1384,6 @@ document.addEventListener('click', e => {
   if (t.id === 'rachadd') { const id = 'a' + O.uuid().slice(0, 8); s.rachat.autres = [...(s.rachat.autres || []), { id, l: '', prix: null, qte: null, pct: null }]; modifie(s); redessiner(`[data-ral="${id}"]`); }
   if (t.dataset.radel) { s.rachat.autres = (s.rachat.autres || []).filter(x => x.id !== t.dataset.radel); modifie(s); redessiner('#rachadd'); }
   if (t.id === 'ofphotos') Cfg().ouvrirImport({ retour: () => offre(S.simOf) });
-  if (t.id === 'simimprimer') window.Natif.imprimer().catch(err => C.toast(err.message));
   if (t.dataset.ofmail) courriel(t.dataset.ofmail);
   if (t.id === 'creeraff') creerAffaire();
 });
@@ -1356,7 +1401,7 @@ document.addEventListener('input', e => { const el = e.target; if (!el.closest |
   if (el.dataset.al) { const a = s.actuel.find(x => x.id === el.dataset.al); if (a && !a.auto) { a.l = el.value; modifie(s); } }
   if (el.dataset.k && el.tagName !== 'SELECT') { const k = el.dataset.k, texte = ['bailleur', 'fournisseur', 'fin', 'finMaint', 'debut'].includes(k);
     if (texte || el.value === '' || v >= 0) { s.contrat[k] = texte ? el.value : el.value === '' ? null : v; majContrat(s); majRachatChamps(s); modifie(s); } }
-  if (el.id === 'catq') { S.catQ = el.value; document.querySelectorAll('[data-catf]').forEach(b => b.setAttribute('aria-pressed', !S.catQ && b.dataset.catf === (S.catF || 'copieurs'))); C.$('#catlist').innerHTML = catListe(); }
+  if (el.id === 'catq') { S.catQ = el.value; S.catTout = {}; catMaj({ haut: true }); }
   // Rachat : dates (texte) ; restant, soldes écrits, pénalité et engagement de maintenance : vides = calculés ou réglage ;
   // autres montants : vides = 0. Pénalité ou abattement : de −100 % à +100 %.
   if (el.dataset.r && el.tagName !== 'SELECT') { const k = el.dataset.r, R = s.rachat, vides = ['n', 'montant', 'montant2', 'prixM', 'pct'];
@@ -1381,6 +1426,7 @@ const majRachatChamps = s => { const rc = rachatCalc(s), n = C.$('[data-r="n"]')
 document.addEventListener('keydown', e => { if (e.key !== 'Enter' || !C.$('#view #bilan')) return;
   const b = ['nl', 'nv'].includes(e.target.id) ? C.$('#addact') : null; if (b) { e.preventDefault(); b.click(); } });
 document.addEventListener('change', e => { const el = e.target; if (!C.$('#view #bilan')) return; const s = sim();
+  if (el.id === 'catsec') { S.catS = el.value; catMaj({ haut: true, nav: false }); const b = C.$('#catsec'); if (b) b.focus(); return; }
   if (el.id === 'oflogofile') { const fi = el.files && el.files[0]; el.value = ''; if (fi) prendreLogo(fi); return; }
   // Configurateur : une option cochée ou décochée, « Aucun » dans un groupe, photo d'un administrateur.
   if (S.cfg && (el.dataset.cfgo || el.dataset.cfgaucun)) { cfgChoisir(el.dataset.cfgo, el.dataset.cfgaucun); return; }

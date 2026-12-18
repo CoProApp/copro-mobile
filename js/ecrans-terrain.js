@@ -323,7 +323,7 @@ const compteRendu = () => {
       ${s.contratsDeja.length ? `<p class="sub mt">Contrat déjà connu, rien à changer : ${esc(s.contratsDeja.join(", "))}.</p>` : ""}${s.contratsNous.length ? `<p class="sub mt">Équipé par nous, contrat gardé tel quel : ${esc(s.contratsNous.join(", "))}.</p>` : ""}
       ${s.deja.length ? `<p class="sub mt">Affaire déjà en cours, pas recréée : ${esc(s.deja.join(', '))}.</p>` : ''}
       ${s.affaires.some(x => x.montant != null) ? '<p class="sub mt">Montants estimés sur 12 mois à partir du loyer ou du budget mensuel relevés : à ajuster dans le pipeline.</p>' : ''}</div></div>
-    <div class="acts mt2">${lib ? `<button class="btn pri" id="creeropps" data-close ${ok ? '' : 'disabled'}>${lib}</button>` : ''}<button class="btn" id="lancerimpression">${C.icon('print')}PDF</button><button class="btn" data-close>Fermer</button></div>`);
+    <div class="acts mt2">${lib ? `<button class="btn pri" id="creeropps" data-close ${ok ? '' : 'disabled'}>${lib}</button>` : ''}${C.boutonsPapier(['Compte-rendu', a.raison || (c && c.nom), le], { second: true })}<button class="btn" data-close>Fermer</button></div>`);
 };
 const creerSuites = () => {
   const c = C.compte(S.ficheCompte); if (!c || !peutEcrire()) return;
@@ -338,8 +338,8 @@ const creerSuites = () => {
 // Une feuille A4 : pré-remplie avec ce que l'on sait déjà (le reste en blanc), ou vierge pour en avoir d'avance.
 const repTexte = (q, v) => q.ty === 'date' ? C.fdate(new Date(v + 'T12:00')) : q.ty === 'eur' ? v + ' €' : v;
 const feuille = (a, vierge, le, cls = '') => `<div class="paper${cls}">${C.entete('Fiche de prospection', 'Date : ' + (vierge ? '___ / ___ / ______' : C.fdate(le || new Date())))}
-  <p class="pm"><span>Structure : ${vierge ? '______________________________' : esc(a.raison || '')}</span><span>Commercial : ${vierge ? '______________' : esc(C.me().nom)}</span></p>
-  ${sections().map(s => `<div class="pb">${esc(s.titre)}</div><div class="pg">${s.qs.map(q => {
+  <p class="pm"><span>Structure : ${vierge ? '______________________________' : esc(a.raison || '')}</span> · <span>Commercial : ${vierge ? '______________' : esc(C.me().nom)}</span></p>
+  ${sections().map(s => `<div class="pg"><div class="pb">${esc(s.titre)}</div>${s.qs.map(q => {
     const v = vierge ? undefined : a[q.id], cond = q.show ? ` <i>(${esc(q.si || 'selon la réponse précédente')})</i>` : '';
     const rep = q.o ? `<span class="po">${q.o.map(o => { const on = Array.isArray(v) ? v.includes(o) : v === o; return `<span${on ? ' class="on"' : ''}>${on ? '☒' : '☐'} ${esc(o)}</span>`; }).join('')}</span>`
       : answered(v) ? `<span class="pa">${esc(repTexte(q, v))}</span>` : q.ty === 'long' ? '<span class="pl"></span><span class="pl"></span>' : '<span class="pl"></span>';
@@ -382,7 +382,7 @@ const imprimer = () => {
     ${sansLogo ? `<div class="alerte info">${C.icon('info')}<span>${admin ? "Aucun logo réglé : ajoute celui de ta société, il s'imprime en haut de la fiche et des documents remis aux clients." : "Aucun logo réglé : ton administrateur l'ajoute dans Administration, il s'imprimera en haut de la fiche."}</span>${admin ? `<button class="btn sm" id="fichelogo">${C.icon('import')}Choisir le logo</button><input type="file" id="fichelogofile" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden>` : ''}</div>` : ''}
     ${feuilleVierge()}
     <p class="sub" id="f1zoom"></p>
-    <div class="acts"><button class="btn pri" id="lancerimpression">${C.icon('print')}Imprimer ou PDF</button><button class="btn" data-close>Fermer</button></div>`, true);
+    <div class="acts">${C.boutonsPapier('Fiche de prospection')}<button class="btn" data-close>Fermer</button></div>`, true);
   ajusterFiche();
 };
 document.addEventListener('change', e => { const el = e.target; if (el.id !== 'fichelogofile') return; const fi = el.files && el.files[0]; el.value = ''; if (!fi || !C.pilotage) return;
@@ -403,8 +403,6 @@ document.addEventListener('click', e => {
   if (t.id === 'finir' || t.id === 'finir2') compteRendu();
   if (t.id === 'imprimerfiche') imprimer();
   if (t.id === 'fichelogo') { const i = C.$('#fichelogofile'); if (i) i.click(); }
-  // Impression de la feuille ouverte (les règles @media print de ecrans.css n'impriment que la feuille).
-  if (t.id === 'lancerimpression') { if (C.$('#modal .paper')) window.Natif.imprimer().catch(err => C.toast(err && err.message ? err.message : 'Impression impossible')); else C.toast('Rien à imprimer ici'); }
   if (t.id === 'voirpistes') C.$('#pistes').scrollIntoView({ behavior: 'smooth', block: 'start' });
   if (t.id === 'vider') {
     const c = compteFiche(), avant = !!S.ficheId;

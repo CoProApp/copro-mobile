@@ -144,12 +144,12 @@ const traceur = neuf => `<rect class="mc-b" x="40" y="150" width="280" height="5
   <path class="mc-l" d="M80 206 v70 M280 206 v70 M80 240 h200"/><circle class="mc-t" cx="80" cy="282" r="7"/><circle class="mc-t" cx="280" cy="282" r="7"/>`;
 const projecteur = () => `<rect class="mc-b" x="90" y="150" width="180" height="70" rx="12"/><circle class="mc-creux" cx="138" cy="185" r="22"/><circle class="mc-ecr2" cx="138" cy="185" r="12"/><path class="mc-l" d="M200 175 h50 M200 190 h50"/><rect class="mc-pied" x="110" y="220" width="16" height="6"/><rect class="mc-pied" x="234" y="220" width="16" height="6"/>`;
 const autre = () => `<rect class="mc-b" x="110" y="130" width="140" height="120" rx="10"/><rect class="mc-ecr" x="130" y="150" width="100" height="40" rx="4"/><path class="mc-l" d="M130 210 h100 M130 226 h70"/>`;
-const dessin = (p, opts, { neuf = [], titre } = {}) => { const g = genre(p), m = modulesDe(opts), cles = [];
+const dessin = (p, opts, { neuf = [], titre, cache } = {}) => { const g = genre(p), m = modulesDe(opts), cles = [];
   // Modules « neufs » : ceux des options venant d'être ajoutées (mis en valeur un instant).
   neuf.forEach(id => { const x = modulesDe([id]); Object.entries(x).forEach(([k, v]) => { if (v && v !== 0) cles.push(k === 'tiroirs' || k === 'grand' ? 'meuble' : k === 'lct' ? 'lct' : k); }); });
   const corps = g === 'a3' || g === 'a4' ? copieur(m, g === 'a4', cles) : g === 'traceur' ? traceur(cles) : g === 'projecteur' ? projecteur() : autre();
   const lbl = titre || `${p.nom}${opts && opts.length ? ', ' + resume(p, opts).replace(/^\d+ options? : /, 'avec ') : ''}`;
-  return `<svg class="mc" viewBox="0 0 360 300" role="img" aria-label="${esc(lbl)}"><path class="mc-sol" d="M20 292.5 h320"/>${corps}</svg>`; };
+  return `<svg class="mc"${cache ? ' hidden' : ''} viewBox="0 0 360 300" role="img" aria-label="${esc(lbl)}"><path class="mc-sol" d="M20 292.5 h320"/>${corps}</svg>`; };
 
 // ---------- Photos (stockage privé « catalogue ») ----------
 // Liens signés gardés 50 minutes ; contenu en data: pour l'impression de l'offre. Démonstration : pas de photo.
@@ -159,11 +159,15 @@ const lienImage = async chemin => { if (!chemin || !disponible()) return null; c
   try { const url = await window.Supa.lienSigne(chemin, 3600, SEAU); if (url) liens.set(chemin, { url, exp: Date.now() + 50 * 60e3 }); return url; } catch (e) { console.warn('Photo du catalogue :', e.message); return null; } };
 const imageDonnees = async chemin => { if (donnees.has(chemin)) return donnees.get(chemin); const url = await lienImage(chemin); if (!url) return null;
   try { const rep = await fetch(url); if (!rep.ok) { liens.delete(chemin); return null; } const b = await rep.blob(); const d = await new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = ko; r.readAsDataURL(b); }); donnees.set(chemin, d); return d; } catch (e) { return url; } };
-// Images marquées data-cfgimg="chemin" dans une zone : remplies quand le lien arrive ; sans photo, le dessin reste.
+// Images marquées data-cfgimg="chemin" dans une zone : remplies quand le lien arrive. data-remplace : le dessin, caché
+// à côté, ne sort que si la photo n'arrive pas (hors connexion). L'attribut, pas .hidden : un SVG n'a pas cette propriété.
 // Ce qui se charge est gardé dans « enCours » : l'impression l'attend (imagesPretes), 15 secondes au plus.
 const enCours = new Set();
 const remplirImages = zone => { if (!zone) return Promise.resolve(); const p = Promise.all([...zone.querySelectorAll('img[data-cfgimg]')].map(async img => {
-  const d = await imageDonnees(img.dataset.cfgimg); if (!d || !img.isConnected) return; if (!await new Promise(ok => { img.onload = () => ok(true); img.onerror = () => ok(false); img.src = d; })) return; img.hidden = false; const alt = img.parentNode.querySelector('.mc'); if (alt && img.dataset.remplace !== undefined) alt.hidden = true;
+  const d = await imageDonnees(img.dataset.cfgimg); if (!img.isConnected) return;
+  const ok = !!d && await new Promise(fin => { img.onload = () => fin(true); img.onerror = () => fin(false); img.src = d; });
+  const alt = img.dataset.remplace !== undefined && img.parentNode ? img.parentNode.querySelector('.mc') : null; if (alt) alt.toggleAttribute('hidden', ok);
+  if (!ok) return; img.hidden = false;
   const fig = img.closest('figure'), src = fig && fig.querySelector('[data-cfgsrc]'); if (src) src.hidden = false; })).then(() => {});
   enCours.add(p); p.catch(() => {}).then(() => enCours.delete(p)); return p; };
 const imagesPretes = () => (enCours.size ? Promise.race([Promise.allSettled([...enCours]), new Promise(ok => setTimeout(ok, 15000))]).then(() => {}) : Promise.resolve());

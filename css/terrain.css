@@ -41,5 +41,5 @@
 .f1q.c .f1o{margin-top:1px}
 @page fiche{size:A4 portrait;margin:9mm 10mm}
 @media print{
-.paper.fiche1{padding:0;border:0;font-size:8.4pt}
+.paper.fiche1{margin:0 auto;padding:0;border:0;font-size:8.4pt}
 }

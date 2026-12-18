@@ -34,8 +34,6 @@ const EX_PRODUITS = [
   { id: 'imc2510', f: 'copieurs', g: 'Multifonctions A3', nom: 'Ricoh IM C2510', d: 'A3 couleur, 25 pages/min', pa: 2990, per: 'u', fin: 1, opts: ['socle', 'socle1', 'socle2', 'k7', 'agrint', 'agrext', 'agrbro', 'fax'], min: { nb: 0.0038, coul: 0.038, sav: 48, engNb: 3000, engCoul: 600 } },
   { id: 'imc3010', f: 'copieurs', g: 'Multifonctions A3', nom: 'Ricoh IM C3010', d: 'A3 couleur, 30 pages/min', pa: 3290, per: 'u', fin: 1, opts: ['socle', 'socle1', 'socle2', 'k7', 'agrint', 'agrext', 'agrbro', 'fax'], min: { nb: 0.0036, coul: 0.036, sav: 54, engNb: 4500, engCoul: 900 } },
   { id: 'imc3010a', f: 'copieurs', g: 'Multifonctions A3', nom: 'Ricoh IM C3010A', d: 'A3 couleur, 30 pages/min, chargeur recto-verso', pa: 3490, per: 'u', fin: 1, opts: ['socle', 'socle1', 'socle2', 'k7', 'agrint', 'agrext', 'agrbro', 'fax'], min: { nb: 0.0036, coul: 0.036, sav: 54, engNb: 4500, engCoul: 900 } },
-  { id: 'amc4000', f: 'copieurs', g: 'Jet d\'encre Epson', nom: 'Epson AM-C4000', d: 'A3 couleur, 40 pages/min, jet d\'encre', pa: 3090, per: 'u', fin: 1, opts: ['socle1', 'agrint', 'fax'], min: { nb: 0.0035, coul: 0.03, sav: 45, engNb: 3000, engCoul: 900 } },
-  { id: 'amc6000', f: 'copieurs', g: 'Jet d\'encre Epson', nom: 'Epson AM-C6000', d: 'A3 couleur, 60 pages/min, jet d\'encre', pa: 4290, per: 'u', fin: 1, opts: ['socle1', 'agrint', 'agrbro', 'fax'], min: { nb: 0.0032, coul: 0.028, sav: 60, engNb: 6000, engCoul: 1500 } },
   { id: 'traceur', f: 'copieurs', g: 'Traceurs et projection', nom: 'Traceur grand format A1', d: 'Plans et affiches, encres incluses dans le Pack IT', pa: 1190, per: 'u', fin: 1, opts: ['packit'] },
   { id: 'ebfh52', f: 'copieurs', g: 'Traceurs et projection', nom: 'Vidéoprojecteur Full HD', d: 'Salle de conseil ou de réunion', pa: 540, per: 'u', fin: 1, opts: ['supportvp', 'installvp'] },
   { id: 'eb725', f: 'copieurs', g: 'Traceurs et projection', nom: 'Vidéoprojecteur interactif', d: 'Écriture au stylet, pour les écoles', pa: 1490, per: 'u', fin: 1, opts: ['supportvp', 'installvp', 'tactile'] },
@@ -247,11 +245,83 @@ const construire = (t, { maintenant = new Date() } = {}) => {
     familles: famillesDe(produits), durees, regles, produits, options, location };
 };
 
+// ---------- Rayons du sélecteur de produits ----------
+// Chaque famille est rangée en rayons, puis en sections. Un groupe « Rayon · Section » dont le rayon est connu donne les
+// deux ; sinon le premier motif qui convient au groupe et au nom du produit donne le rayon, et le groupe donne la section.
+const RAYONS = {
+  copieurs: { ordre: [['Multifonctions', 'copieur'], ['Imprimantes', 'print'], ['Grand format', 'simulateur'], ['Vidéoprojecteurs', 'ecran'], ['Occasion', 'refresh'], ['Services et maintenance', 'outil']],
+    motifs: [[/^occasion/, 'Occasion'], [/^services|^options|maintenance|^livraison|^reprise/, 'Services et maintenance'], [/projecteur/, 'Vidéoprojecteurs'], [/traceur|grand format/, 'Grand format'], [/imprimante/, 'Imprimantes'], [/./, 'Multifonctions']] },
+  telephonie: { ordre: [['Standards', 'tel'], ['Postes fixes', 'phoning'], ['Postes sans fil', 'phoning'], ['Casques', 'casque'], ['Salles de réunion', 'user'], ['Centrex et trunk SIP', 'globe'], ['Numéros', 'qr'], ['Installation et maintenance', 'outil']],
+    motifs: [[/installation|maintenance|studio/, 'Installation et maintenance'], [/casque|headset/, 'Casques'], [/reunion|conference/, 'Salles de réunion'], [/numero|portabilite|\bsda\b/, 'Numéros'], [/centrex|trunk/, 'Centrex et trunk SIP'],
+      [/standard|3cx|yeastar|licence/, 'Standards'], [/^postes? fixes?/, 'Postes fixes'], [/sans fil|\bdect\b/, 'Postes sans fil'], [/./, 'Postes fixes']] },
+  internet: { ordre: [['Fibre', 'fibre'], ['Forfaits mobiles', 'mobile'], ['Forfaits data', 'mobile'], ['Routeurs', 'wifi']],
+    motifs: [[/routeur/, 'Routeurs'], [/^forfaits? mobiles?/, 'Forfaits mobiles'], [/forfaits? data|secours 4g/, 'Forfaits data'], [/mobile/, 'Forfaits mobiles'], [/./, 'Fibre']] },
+  informatique: { ordre: [['Antivirus et sécurité', 'admin'], ['Sauvegarde et reprise', 'refresh'], ['Microsoft 365 et messagerie', 'mail'], ['Ordinateurs', 'ecran'], ['Serveurs et cloud', 'serveur'], ['Contrats et maintenance', 'contrats'],
+    ['Réseau et Wi-Fi', 'wifi'], ['Sites web et fichiers', 'globe'], ['Écrans interactifs et affichage', 'ecran'], ['Alarme et caméras', 'camera'], ['Accessoires', 'copieur'], ["Installation et frais d'accès", 'outil'], ['Autres', 'portefeuille']],
+    motifs: [[/^frais d acces|^prestations? |^installation|^mise en service/, "Installation et frais d'accès"], [/^assistance|contrat|prix pour le parc/, 'Contrats et maintenance'], [/sauvegarde|reprise d activite/, 'Sauvegarde et reprise'], [/antivirus|anti virus|pare ?feu|protections? info|supervision|antispam/, 'Antivirus et sécurité'],
+      [/\b365\b|microsoft 365|exchange|messagerie/, 'Microsoft 365 et messagerie'], [/\bnas\b|serveur/, 'Serveurs et cloud'], [/tp ?link|\bwi ?fi\b|switch|cable ethernet/, 'Réseau et Wi-Fi'], [/\bpc\b|portable/, 'Ordinateurs'], [/accessoire|onduleur|ecran|clavier|webcam|casque/, 'Accessoires'], [/./, 'Autres']] },
+  solutions: { ordre: [['Gestion des impressions', 'print'], ['GED et signature', 'doc'], ['Scanners', 'copieur'], ['PDF, OCR et dictée', 'fiche'], ['Numérisation et capture', 'eye'], ['Envoi de courrier', 'mail'], ['Fax', 'tel'], ['Lecteurs de badges', 'cadenas'], ['Cyber Box', 'admin'],
+    ['Accessoires Cartadis', 'portefeuille'], ['Packs DocuWare', 'doc'], ["Flux d'impression", 'fleche'], ['Impression mobile', 'mobile'], ['Autres', 'portefeuille']],
+    motifs: [[/^gestion impressions?\b|^gestion des impressions/, 'Gestion des impressions'], [/^ged\b/, 'GED et signature'], [/^scanners?\b/, 'Scanners'], [/^trait/, 'PDF, OCR et dictée'], [/^capture\b/, 'Numérisation et capture'], [/^courrier\b/, 'Envoi de courrier'], [/^fax\b/, 'Fax'],
+      [/^lecteurs?\b/, 'Lecteurs de badges'], [/^cyber/, 'Cyber Box'], [/^accessoires/, 'Accessoires Cartadis'], [/^packages?\b/, 'Packs DocuWare'], [/^flux/, "Flux d'impression"], [/^mobilite/, 'Impression mobile'], [/./, 'Autres']] }
+};
+// Sections dont le nom vient tel quel d'un classeur : un nom lisible.
+const SECTIONS = [[/^bluetooth headset/, 'Bluetooth'], [/^dect head.* base/, 'Sans fil DECT, avec base'], [/^dect portable/, 'Sans fil DECT, portables'], [/^usb headset/, 'Filaires USB'], [/^yhs headset/, 'Filaires pour poste'], [/^salle de reunion/, 'Salles de réunion'],
+  [/^postes sans fil/, 'Postes sans fil'], [/^serveurs? nas/, 'Serveurs NAS'], [/^pare ?feu$/, 'Pare-feu à l\'achat'], [/^protections info prix/, 'Contrats pour le parc'], [/^protections info/, 'Supervision et antivirus N-Able'], [/^assistance prix/, 'Contrats illimités'], [/^sauvegarde$/, 'Sauvegarde N-Able'],
+  [/^abonnement 365/, 'Abonnements Microsoft 365'], [/^achat 365/, 'Logiciels et création de comptes'], [/^prestations? info/, 'Prestations'], [/^mini pc fixe/, 'Mini PC'], [/^pc fixe/, 'PC fixes'], [/^pc portable 15/, 'PC portables 15 pouces'], [/^pc portable 17/, 'PC portables 17 pouces'],
+  [/\b(image|mage) scanner$|^scanner fuji/, 'Scanners']];
+// Petits mots laissés en capitales par le classeur : « Extensions DE garantie ».
+const PETITS = /\b(DE|DES|DU|LE|LA|LES|ET|EN|OU|AU|AUX|PAR|SUR|ON|FOR|ANS|AVEC|POUR)\b/g;
+const rayonDe = p => { const R = RAYONS[p.f] || RAYONS.informatique, g = String(p.g || ''), i = g.indexOf(' · '), tete = i > 0 ? g.slice(0, i) : g, suite = i > 0 ? g.slice(i + 3) : '';
+  const connu = R.ordre.some(([x]) => x === tete), t = `${O.norm(g)} ${O.norm(p.nom)} ${p.famille || ''}`.trim();
+  const rayon = connu && i > 0 ? tete : (R.motifs.find(([re]) => re.test(t)) || [null, 'Autres'])[1];
+  // « Ricoh · Multifonctions couleur A3 » : la marque n'est pas un rayon, sa suite fait la section.
+  let s = (suite || tete).replace(/^(Multifonctions|Imprimantes) (?=\S)/, '').replace(/\s*\(descendant \/ montant\)/i, '').replace(/^ftth ([a-z]+)(.*)$/i, (m, a, b) => /\//.test(b) ? 'FTTH Bouygues, Axione et Covage' : `FTTH ${/^(sfr|tdf)$/i.test(a) ? a.toUpperCase() : a.charAt(0).toUpperCase() + a.slice(1)}`);
+  const ns = O.norm(s), beau = SECTIONS.find(([re]) => re.test(ns)); if (beau) s = beau[1]; else if (p.f === 'solutions') s = s.replace(PETITS, x => x.toLowerCase());
+  if (rayon === 'Réseau et Wi-Fi' && s === 'Accessoires') s = 'Switchs, bornes et câbles';
+  s = s ? s.charAt(0).toUpperCase() + s.slice(1) : rayon;
+  return { rayon, section: s }; };
+// Rayons d'une famille, calculés une fois par version du catalogue : [{ nom, icone, n, sections: [{ nom, produits }] }].
+// Sections dans l'ordre du catalogue, celles des tarifs de l'équipe (groupe sans « · ») d'abord ; les logiciels, par ordre alphabétique.
+let rayonsDe = null, rayonsV = 0;
+const rangerRayons = () => { if (rayonsDe && rayonsV === CAT.version) return rayonsDe;
+  const F = new Map(), place = new Map();
+  CAT.produits.forEach(p => { const { rayon, section } = rayonDe(p); place.set(p.id, { rayon, section }); if (!F.has(p.f)) F.set(p.f, new Map());
+    const R = F.get(p.f); if (!R.has(rayon)) R.set(rayon, new Map()); const S = R.get(rayon); if (!S.has(section)) S.set(section, { nom: section, produits: [], tete: !/ · |^achat 365/i.test(p.g || '') }); S.get(section).produits.push(p); });
+  const par = new Map(); F.forEach((R, f) => { const ordre = (RAYONS[f] || RAYONS.informatique).ordre;
+    par.set(f, ordre.filter(([nom]) => R.has(nom)).map(([nom, icone]) => { const sections = [...R.get(nom).values()];
+      if (f === 'solutions') sections.sort((a, b) => (b.nom === 'Scanners') - (a.nom === 'Scanners') || COLL.compare(a.nom, b.nom)); else sections.sort((a, b) => b.tete - a.tete);
+      return { nom, icone, n: sections.reduce((t, s) => t + s.produits.length, 0), sections }; })); });
+  rayonsV = CAT.version; return (rayonsDe = { par, place }); };
+
+// ---------- Recherche ----------
+// Tous les mots doivent se trouver dans le nom, la description, le groupe, le rayon ou la référence, dans n'importe quel
+// ordre ; l'index comprend les autres façons de dire (« anti-virus », « téléphone portable », « headset »…).
+const SYNONYMES = [[/\bantivirus\b|ransomware|\bedr\b/, 'antivirus anti virus securite'], [/\bpare ?feu\b/, 'pare feu parefeu firewall utm securite'], [/\bantispam\b/, 'antispam anti spam antivirus mail'], [/forfaits? (mobile|data)|\bsms\b/, 'telephone portable smartphone carte sim gsm mobile'],
+  [/\bcasque|headset/, 'casque headset micro oreillette'], [/\bwi ?fi\b/, 'wifi wi fi borne'], [/\b365\b|exchange/, 'office outlook word excel teams mail messagerie'], [/sauvegarde/, 'backup'], [/\bpc\b|terra mobile/, 'pc ordinateur'], [/terra mobile|pc portable/, 'laptop portable'],
+  [/multifonctions?\b/, 'copieur photocopieur imprimante'], [/ecran interactif/, 'tableau blanc tni tbi vpi'], [/alarme et cameras/, 'securite surveillance intrusion'], [/\bcamera|dome ip/, 'videosurveillance camera video'], [/standard|\bipbx\b/, 'pabx autocom standard'], [/mots? de passe/, 'coffre fort'], [/\bdect\b/, 'sans fil']];
+const textes = new WeakMap();
+const texteDe = p => { let t = textes.get(p); if (t == null) { const r = rangerRayons().place.get(p.id) || {};
+  t = ` ${O.norm(`${p.nom} ${p.d} ${p.g} ${r.rayon || ''} ${r.section || ''} ${p.reference || ''} ${p.marque || ''}`)}`; t += ' ' + SYNONYMES.filter(([re]) => re.test(t)).map(x => x[1]).join(' '); textes.set(p, t); } return t; };
+// Mots cherchés : sans pluriel, « wi-fi », « anti-virus » et « pare-feu » en un mot ; un mot de 3 lettres ou moins compte en début de mot.
+const unMot = t => O.norm(t).replace(/\bwi fi\b/g, 'wifi').replace(/\banti (virus|spam)/g, 'anti$1').replace(/\bpare feu/g, 'parefeu');
+const motsDe = q => unMot(q).split(' ').filter(Boolean).map(m => (m.length > 3 ? m.replace(/[sx]$/, '') : ' ' + m));
+const contient = (t, mots) => mots.every(m => t.includes(m));
+// Le rayon qui porte les mots cherchés passe devant, puis l'ordre des familles, puis les produits dont le nom commence par le premier mot, puis ceux dont le nom les porte.
+const chercher = q => { const mots = motsDe(q); if (!mots.length) return []; const R = rangerRayons().place;
+  return CAT.produits.filter(p => contient(texteDe(p), mots)).map(p => { const r = (R.get(p.id) || {}).rayon;
+    const nom = ' ' + unMot(p.nom), n = !contient(nom, mots) ? 0 : nom.trim().startsWith(mots[0].trim()) ? 2 : 1;
+    return { p, r: contient(' ' + unMot(r), mots) && r !== 'Impression mobile', f: CAT.familles.findIndex(x => x[0] === p.f), n }; }).sort((a, b) => b.r - a.r || a.f - b.f || b.n - a.n).map(x => x.p); };
+
 // ---------- window.CAT ----------
 let index = new Map(), n = 0;
 const CAT = window.CAT = {
   TABLES,
   produit: id => index.get(String(id)),
+  // Sélecteur : rayons d'une famille, place d'un produit { rayon, section }, recherche dans tout le catalogue.
+  rayons: f => rangerRayons().par.get(f) || [],
+  placeDe: p => rangerRayons().place.get(p.id) || rayonDe(p),
+  chercher,
   metierDe: p => (CAT.familles.find(f => f[0] === p.f) || CAT.familles[0])[2],
   palier: (pal, q) => pal.reduce((v, [min, prix]) => q >= min ? prix : v, pal[0][1]),
   parMois: (montant, per) => per === 'mois' ? montant : per === 'trim' ? montant / 3 : per === 'an' ? montant / 12 : 0,

@@ -684,7 +684,7 @@ const feuille = () => {
     <tr><td>${hm(p.fin)}</td><td><b>${esc(finLigne(t, p))}</b></td><td></td><td></td></tr></tbody></table></div>
     ${fiches && C.terrain.feuilleCompte ? [...new Map(p.etapes.filter(x => x.p.compte).map(x => [x.p.compte.id, x.p.compte])).values()].map(c => C.terrain.feuilleCompte(c, dateDe(t.date), " fr-fiche")).join("") : ""}
     ${fiches ? `<label class="check"><input type="checkbox" id="avecfiches" checked> Joindre une fiche de prospection pré-remplie par compte visité (${fiches}) : ce que l'on sait déjà est imprimé, le reste en blanc</label>` : ''}
-    <div class="acts"><button class="btn pri" id="imprimerroute">${C.icon('print')}Imprimer ou PDF</button><button class="btn" data-close>Fermer</button></div>`, true);
+    <div class="acts">${C.boutonsPapier(['Feuille de route', dateDe(t.date)])}<button class="btn" data-close>Fermer</button></div>`, true);
 };
 
 // ---------- Événements ----------
@@ -714,8 +714,6 @@ document.addEventListener('click', e => {
   if (b.dataset.trdomicile) reglerDomicile();
   if (b.id === 'tour-dom-oublier') St().local.ecrire('domicile', null).then(() => { C.close(); C.toast('Domicile oublié sur ce poste'); }).catch(err => C.toast(err.message));
   if (b.id === 'feuille') feuille();
-  // Les fiches jointes sont dans la fenêtre : l'impression les prend si la case est cochée (ecrans.css, @media print).
-  if (b.id === 'imprimerroute') window.Natif.imprimer().catch(err => C.toast(err && err.message ? err.message : 'Impression impossible'));
 });
 
 // Complétion au clavier : flèches pour parcourir, Entrée pour choisir, Échap pour fermer puis vider.

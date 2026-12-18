@@ -420,7 +420,7 @@ const ouvrirDocProd = (docId, edition) => {
     return; }
   C.modal(`<h2>${esc(d.titre)}</h2><p class="sub">${esc(d.libelle)}${d.compte ? ', ' + esc(d.compte.nom) : ''}${d.modifie ? ', modifié' : ''}</p>
     ${d.avertissements.map(a => `<div class="alerte warn">${C.icon('alerte')}<span>${esc(a)}</span></div>`).join('')}${C.ia.rendreDocument(d)}
-    <div class="acts" data-iadocid="${esc(docId)}"><button class="btn pri" id="iaimprimer">${C.icon('print')}Imprimer ou PDF</button><button class="btn" data-iaexp="docx">${C.icon('doc')}Exporter en Word</button><button class="btn" data-iaexp="md">Markdown</button><button class="btn" data-iacopie>${C.icon('copy')}Copier le texte</button>${d.mailto ? `<button class="btn" data-iamail>${C.icon('mail')}Ouvrir dans ma messagerie</button>` : ''}<button class="btn" data-iaedit="${esc(docId)}">Modifier</button><button class="btn" data-close>Fermer</button></div>`, true); };
+    <div class="acts" data-iadocid="${esc(docId)}">${C.boutonsPapier([d.titre, d.compte && d.compte.nom])}<button class="btn" data-iaexp="docx">${C.icon('doc')}Exporter en Word</button><button class="btn" data-iaexp="md">Markdown</button><button class="btn" data-iacopie>${C.icon('copy')}Copier le texte</button>${d.mailto ? `<button class="btn" data-iamail>${C.icon('mail')}Ouvrir dans ma messagerie</button>` : ''}<button class="btn" data-iaedit="${esc(docId)}">Modifier</button><button class="btn" data-close>Fermer</button></div>`, true); };
 // Classeur préparé par l'assistant : aperçu des premières lignes, puis enregistrement en .xlsx.
 const enregistrerTableur = (id, btn) => { if (!P.conv) return; if (btn) btn.disabled = true;
   C.ia.exporterTableur(P.conv.id, id).then(ch => { if (ch) C.toast('Classeur enregistré'); }, err => C.toast(`Enregistrement impossible : ${err.message || err}`)).finally(() => { if (btn) btn.disabled = false; }); };
@@ -484,7 +484,7 @@ const lancer = (f, arg, texte) => {
 };
 const envoyer = () => { const el = C.$('#askin'); if (!el) return; const v = el.value.trim(); if (!v && !S.chatPj.length) { el.focus(); return; } const [f, a] = v ? router(v) : ['libre']; lancer(f, a, v); };
 const ouvrirDoc = id => { const d = S.chatDocs[id], offre = id.startsWith('prop-');
-  C.modal(`<h2>${esc(d.titre)}</h2><p class="sub">${esc(d.sous)}</p>${d.html()}<div class="acts"><button class="btn pri" id="lancerimpression">${C.icon('print')}Imprimer ou PDF</button>${offre ? '' : `<button class="btn" id="exportword">${C.icon('doc')}Exporter en Word</button>`}<button class="btn" data-close>Fermer</button></div>`, true);
+  C.modal(`<h2>${esc(d.titre)}</h2><p class="sub">${esc(d.sous)}</p>${d.html()}<div class="acts">${C.boutonsPapier(d.titre)}${offre ? '' : `<button class="btn" id="exportword">${C.icon('doc')}Exporter en Word</button>`}<button class="btn" data-close>Fermer</button></div>`, true);
   if (offre && window.Config) window.Config.remplirImages(C.$('#sheet')); };
 
 document.addEventListener('click', e => {
@@ -537,7 +537,6 @@ document.addEventListener('click', e => {
   else if (d.iapj) ouvrirPiece(d.iapj, d.nom, d.source);
   else if (d.iapjx !== undefined) retirerPj(+d.iapjx);
   else if (d.iaedit) ouvrirDocProd(d.iaedit, true);
-  else if (t.id === 'iaimprimer') Promise.resolve(window.Natif.imprimer()).catch(err => C.toast(`Impression impossible : ${err.message || err}`));
   else if (d.iaexp) { const x = docOuvert(t); if (x) C.ia.exporter(x, d.iaexp).then(ch => { if (ch) C.toast('Document enregistré'); }, err => C.toast(`Export impossible : ${err.message || err}`)); }
   else if (d.iacopie !== undefined) { const x = docOuvert(t); if (x) copier(C.ia.texteDocument(x), 'Texte du document copié'); }
   else if (d.iamail !== undefined) { const x = docOuvert(t); if (x && x.mailto) window.Natif.ouvrirLien(x.mailto); }
